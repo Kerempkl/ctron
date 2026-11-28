@@ -184,7 +184,7 @@ group-write rules of §4.6, the `tee` lines become unnecessary.
 | Purpose | Exact invocation | Where |
 |---|---|---|
 | sysfs writes: fan curve points + `pwmN_enable` (asus-nb-wmi hwmon), PPT/panel-OD via asus-armoury attributes, `platform_profile`, per-core cpufreq `scaling_*` + global `boost`, charge threshold, kbd brightness | `sudo -n tee <path>` | `ut_priv_write` (util.c) / `cpufreq_write_all` (control.c) |
-| PPT fallback | if `/usr/local/bin/ctron-ppt` is installed and executable it is tried FIRST: `sudo -n /usr/local/bin/ctron-ppt <mW> <mW> <mW>`; otherwise `sudo -n <path> -a <mW> -c <mW> -b <mW>` — candidates in order `/usr/bin/ryzenadj`, `/usr/sbin/ryzenadj`, bare `ryzenadj`; values are integers validated in code | `ctrl_ppt_wrapper_argv` / `ctrl_ppt_ryzen_argv` (control.c) |
+| PPT & CPU temp limit (SMU) | when `ryzen_smu` is loaded on supported silicon, direct binary writes to `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` if writable, else `sudo -n /usr/local/bin/ctron-ppt <mW> <mW> <mW>` / `tctl <60..95>` if installed, else `sudo -n tee /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}`, else `sudo -n <ryzenadj> -a/-c/-b` / `-f` fallback (`ryzenadj` optional) | `ppt_write` / `tctl_write` (control.c) |
 | GPU clock lock / reset | `sudo -n /usr/sbin/nvidia-smi -lgc <m>,<m>` / `-rgc` — the absolute path comes from `command -v` at runtime | `ctrl_gpu_clock_*` (control.c) |
 | daeboard control (optional) | `sudo -n systemd-run --unit=daeboard --collect <bin>` and `sudo -n <install-script>` | daeboard.c |
 | capability probes | `sudo -n true` | `--doctor`, daeboard |
@@ -221,7 +221,8 @@ Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
                          /usr/sbin/tee /sys/firmware/acpi/platform_profile, \
                          /usr/sbin/tee /sys/class/power_supply/*, \
                          /usr/sbin/tee /sys/class/leds/*, \
-                         /usr/bin/ryzenadj *, \
+                         /usr/sbin/tee /sys/kernel/ryzen_smu_drv/smu_args, \
+                         /usr/sbin/tee /sys/kernel/ryzen_smu_drv/mp1_smu_cmd, \
                          /usr/sbin/nvidia-smi -lgc *, \
                          /usr/sbin/nvidia-smi -rgc
 youruser ALL=(root) NOPASSWD: CTRON_SYSFS

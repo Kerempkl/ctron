@@ -230,6 +230,13 @@ remembers the previous values; it is refused when the BIOS does not
 report them. \fBon\fP writes the remembered values back; it is a no\-op
 (exit 0) when there are none, which the event log says.
 .TP
+.BI \-\-cpu\-temp " 60..95|off"
+CPU thermal ceiling (SMU \fBTHM_LIMIT_CORE\fP / Tctl) in \(deC; \fBoff\fP
+(or \fBreset\fP) restores the 95 \(deC stock ceiling. Written natively
+through \fB/sys/kernel/ryzen_smu_drv\fP (read\-back verified via
+\fBpm_table\fP) when \fBryzen_smu\fP is loaded, falling back to
+\fBryzenadj \-f\fP.
+.TP
 .BI \-\-nv\-boost " 5..25"
 NVIDIA dynamic boost in watts.
 .TP

@@ -98,7 +98,7 @@ static void bar(char *out, size_t n, int used, int total, int cells)
 
 /* ---- detail-page charts ------------------------------------------------ */
 
-typedef enum { U_TEMP, U_MHZ, U_W, U_PCT, U_LOAD, U_MBPS, U_MB, U_RPM,
+typedef enum { U_TEMP, U_MHZ, U_W, U_VOLT, U_PCT, U_LOAD, U_MBPS, U_MB, U_RPM,
                U_PSI } unit_t;
 
 static void fmt_val(char *out, size_t n, unit_t u, double v)
@@ -110,6 +110,7 @@ static void fmt_val(char *out, size_t n, unit_t u, double v)
         case U_TEMP: snprintf(out, n, "%.1f °C", v); break;
         case U_MHZ:  snprintf(out, n, "%.0f MHz", v); break;
         case U_W:    snprintf(out, n, "%.2f W", v / 1000.0); break;
+        case U_VOLT: snprintf(out, n, "%.3f V", v / 1000.0); break;
         case U_PCT:  snprintf(out, n, "%.0f %%", v); break;
         case U_LOAD: snprintf(out, n, "%.2f", v); break;
         case U_MBPS: fmt_bs(out, n, v); break;
@@ -125,7 +126,7 @@ static void fmt_val(char *out, size_t n, unit_t u, double v)
 /* glances-style threshold zones (OK → CAREFUL → WARNING → CRITICAL):
  * the value AND the curve take the zone colour, so the screen shouts
  * when something is wrong. Fixed palette-independent warning colours. */
-enum { ZN_NONE, ZN_TEMP, ZN_UTIL, ZN_CHARGE };
+enum { ZN_NONE, ZN_TEMP, ZN_UTIL, ZN_CHARGE, ZN_VOLT };
 static uint32_t zone_color(int zn, double v, const palette_t *pal)
 {
     switch (zn) {
@@ -137,6 +138,8 @@ static uint32_t zone_color(int zn, double v, const palette_t *pal)
                : v >= 70 ? 0xd8b04cu : pal->accent;
     case ZN_CHARGE: /* inverted: low battery is the alarm */
         return v < 20 ? 0xe14b4bu : v < 40 ? 0xd8b04cu : pal->accent;
+    case ZN_VOLT: /* mV: sustained high VID >= 1.35 V amber, >= 1.45 V red */
+        return v >= 1450 ? 0xe14b4bu : v >= 1350 ? 0xd8b04cu : pal->accent;
     default:
         return pal->accent;
     }
@@ -203,6 +206,8 @@ static const chartdef_t CD_CPU_PERF[] = {
       "whole-APU package power: CPU + iGPU (amdgpu)", ZN_NONE, -1, NULL },
     { "CPU cores", U_W, TS_CPU_CORES_MW,
       "CPU cores power rail (ryzen_smu VDDCR_VDD)", ZN_NONE, -1, NULL },
+    { "Vcore", U_VOLT, TS_CPU_VOLT_MV,
+      "CPU cores rail voltage (ryzen_smu VDDCR_VDD)", ZN_VOLT, -1, NULL },
     { "SoC+iGPU", U_W, TS_CPU_SOC_MW,
       "SoC / I/O die + iGPU power rail (ryzen_smu VDDCR_SOC)", ZN_NONE, -1, NULL },
     { "avg util", U_PCT, TS_CPU_AVG_UTIL,
@@ -309,6 +314,7 @@ static void fmt_num(char *out, size_t n, unit_t u, double v)
     /* watts, not the stored mW — "8.11" beside "8.11 W" reads, raw
      * milliwatts next to a watt value did not */
     case U_W:    snprintf(out, n, "%.2f", v / 1000.0); break;
+    case U_VOLT: snprintf(out, n, "%.3f", v / 1000.0); break;
     case U_PCT:  snprintf(out, n, "%.0f", v); break;
     case U_LOAD: snprintf(out, n, "%.2f", v); break;
     case U_MBPS: snprintf(out, n, "%.0f", v / 1024.0); break; /* kB/s */
@@ -576,12 +582,14 @@ static void sec_cpu(struct ncplane *n, const rect_t *r)
         snprintf(topo, sizeof topo, "%dc", hw->core_n);
     else
         snprintf(topo, sizeof topo, "%dt", hw->cpu_n);
-    char fc[16], fg[16];
+    char fc[16], fg[16], vc[20] = "";
     fmt_int(fc, sizeof fc, "", hw->rpm_cpu);
     fmt_int(fg, sizeof fg, "", hw->rpm_gpu);
+    if (hw->cpu_vdd_mv > 0)
+        snprintf(vc, sizeof vc, " · %.3f V", hw->cpu_vdd_mv / 1000.0);
     snprintf(line, sizeof line,
-             " fan %s/%s rpm · %s · EPP %s%s",
-             fc, fg, topo, hw_epp_name(hw->epp), cc);
+             " fan %s/%s rpm · %s · EPP %s%s%s",
+             fc, fg, topo, hw_epp_name(hw->epp), vc, cc);
     const char *info[1] = { line };
     grid_rows(n, r, CD_CPU, CD_COUNT(CD_CPU), info, 1);
 }
@@ -896,6 +904,7 @@ typedef struct {
     int x_core;
     int x_temp_r;
     int x_pwr_r;
+    int x_volt_r;
     int x_util_r;
     int x_bar;
     int bar_w;
@@ -903,27 +912,35 @@ typedef struct {
     int x_cap_r;
     bool show_temp;
     bool show_pwr;
+    bool show_volt;
+    bool volt_3dec;
     bool show_mhz;
     bool show_cap;
 } core_cols_t;
 
 static void core_rich_layout(core_cols_t *cl, int cx, int col_w,
-                             bool has_temp, bool has_pwr)
+                             bool has_temp, bool has_pwr, bool has_volt)
 {
     cl->show_temp = has_temp;
     cl->show_pwr = has_pwr && col_w >= (has_temp ? 41 : 34);
+    cl->show_volt = has_volt && col_w >= 44;
+    cl->volt_3dec = cl->show_volt && col_w >= 54;
     cl->show_cap = (col_w >= 42);
-    cl->show_mhz = (col_w >= (has_temp ? 36 : 32));
+    cl->show_mhz = (col_w >= (cl->show_volt ? 54 : (has_temp ? 36 : 32)));
     cl->x_core = cx;
     int pos = cx + 4;
-    cl->x_temp_r = pos + 8;
+    bool tight = cl->show_volt && col_w < 50;
+    cl->x_temp_r = pos + (tight ? 7 : 8);
     if (cl->show_temp)
         pos = cl->x_temp_r;
-    cl->x_pwr_r = pos + 7;
+    cl->x_pwr_r = pos + (tight ? 6 : 7);
     if (cl->show_pwr)
         pos = cl->x_pwr_r;
+    cl->x_volt_r = pos + (cl->volt_3dec ? 7 : 6);
+    if (cl->show_volt)
+        pos = cl->x_volt_r;
     cl->x_util_r = pos + 5;
-    int left_end = cl->x_util_r + 2;
+    int left_end = cl->x_util_r + (tight ? 1 : 2);
     int clk_w = cl->show_mhz ? 8 : 5;
     int bar_gap = col_w >= 52 ? 3 : 2;
     int cap_gap = col_w >= 52 ? 3 : 2;
@@ -945,6 +962,8 @@ static void draw_core_rich_hdr(struct ncplane *n, int y,
         ui_putln(n, cl->x_temp_r - 4, y, 5, "TEMP", pal->muted, false);
     if (cl->show_pwr)
         ui_putln(n, cl->x_pwr_r - 3, y, 4, "PWR", pal->muted, false);
+    if (cl->show_volt)
+        ui_putln(n, cl->x_volt_r - 4, y, 5, "VOLT", pal->muted, false);
     ui_putln(n, cl->x_util_r - 4, y, 5, "UTIL", pal->muted, false);
     if (cl->bar_w > 0)
         ui_putln(n, cl->x_bar, y, 5, "LOAD", pal->muted, false);
@@ -961,10 +980,11 @@ static void draw_core_rich_row(struct ncplane *n, int y,
     int u = hw->core_util[ci], m = hw->core_mhz[ci];
     int tmc = hw->core_temp_mc[ci];
     int pmw = hw->core_pwr_mw[ci];
+    int vmv = hw->core_volt_mv[ci];
     int cap = (cpu_id >= 0 && cpu_id < HW_CPU_MAX) ? hw->cpu_mhz_core[cpu_id] : 0;
     bool clamped = (cap > 0 && hw->cpu_mhz_max > 0 && hw->cpu_mhz_max - cap > 50);
 
-    char id[16], tv[20], pv[16], uv[16], mv[24], cv[16];
+    char id[16], tv[20], pv[16], vv[16], uv[16], mv[24], cv[16];
     snprintf(id, sizeof id, "c%d", cpu_id);
     if (tmc > 0)
         snprintf(tv, sizeof tv, "%.1f°C", tmc / 1000.0);
@@ -974,6 +994,11 @@ static void draw_core_rich_row(struct ncplane *n, int y,
         snprintf(pv, sizeof pv, "%.1fW", pmw / 1000.0);
     else
         snprintf(pv, sizeof pv, "--");
+    if (vmv > 0)
+        snprintf(vv, sizeof vv, cl->volt_3dec ? "%.3fV" : "%.2fV",
+                 vmv / 1000.0);
+    else
+        snprintf(vv, sizeof vv, "--");
     if (u >= 0)
         snprintf(uv, sizeof uv, "%d%%", u);
     else
@@ -1002,6 +1027,11 @@ static void draw_core_rich_row(struct ncplane *n, int y,
         int pc = utf_cells(pv);
         ui_putln(n, cl->x_pwr_r - pc, y, pc, pv,
                  pmw >= 0 ? pal->text : pal->muted, false);
+    }
+    if (cl->show_volt) {
+        int vc = utf_cells(vv);
+        ui_putln(n, cl->x_volt_r - vc, y, vc, vv,
+                 vmv > 0 ? zone_color(ZN_VOLT, vmv, pal) : pal->muted, false);
     }
     int uc = utf_cells(uv);
     ui_putln(n, cl->x_util_r - uc, y, uc, uv,
@@ -1118,9 +1148,9 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
         if (rows >= 2 + max_c) {
             core_cols_t cl_l, cl_r;
             core_rich_layout(&cl_l, lx, col_w, hw->has_core_temp,
-                             hw->has_core_pwr);
+                             hw->has_core_pwr, hw->has_core_volt);
             core_rich_layout(&cl_r, rx, rw, hw->has_core_temp,
-                             hw->has_core_pwr);
+                             hw->has_core_pwr, hw->has_core_volt);
             dt_ccd_hdr(n, lx, y, col_w, 0, hw, true);
             dt_ccd_hdr(n, rx, y, rw, 1, hw, true);
             draw_core_rich_hdr(n, y + 1, &cl_l, pal);
@@ -1175,9 +1205,10 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
             int half = (grp_cnt[0] + 1) / 2;
             core_cols_t cl_l, cl_r;
             core_rich_layout(&cl_l, x, col_w, hw->has_core_temp,
-                             hw->has_core_pwr);
+                             hw->has_core_pwr, hw->has_core_volt);
             core_rich_layout(&cl_r, x + col_w + gap, w - col_w - gap,
-                             hw->has_core_temp, hw->has_core_pwr);
+                             hw->has_core_temp, hw->has_core_pwr,
+                             hw->has_core_volt);
             draw_core_rich_hdr(n, y + used, &cl_l, pal);
             draw_core_rich_hdr(n, y + used, &cl_r, pal);
             used++;
@@ -1192,8 +1223,8 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
         }
         if (w >= 36 && rows >= 2 + grp_cnt[0]) {
             core_cols_t cl;
-            core_rich_layout(&cl, x, w > 64 ? 64 : w, hw->has_core_temp,
-                             hw->has_core_pwr);
+            core_rich_layout(&cl, x, w > 68 ? 68 : w, hw->has_core_temp,
+                             hw->has_core_pwr, hw->has_core_volt);
             draw_core_rich_hdr(n, y + used, &cl, pal);
             used++;
             for (int r = 0; r < grp_cnt[0] && used < rows; r++, used++)
@@ -1262,21 +1293,25 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
     bool has_smu_pwr = (hw->cpu_cores_mw >= 0 || hw->cpu_soc_mw >= 0 ||
                         telem_count(TS_CPU_CORES_MW) > 0 ||
                         telem_count(TS_CPU_SOC_MW) > 0);
-    /* Build the Performance & Power rows: include ryzen_smu CPU CORES and
-     * SOC+IGPU rails whenever available and height >= 18; on ultra-short
-     * 80x24 terminals (avail < 18), swap APU PPT -> CPU CORES so all 16
-     * cores still fit without clipping. */
-    const chartdef_t *perf[8];
+    bool has_smu_volt = (hw->cpu_vdd_mv > 0 || telem_count(TS_CPU_VOLT_MV) > 0);
+    /* Build the Performance & Power rows: include ryzen_smu CPU CORES, VCORE,
+     * and SOC+IGPU rails whenever available; on shorter heights drop APU PPT
+     * / SoC+iGPU first so all physical cores always fit without clipping. */
+    const chartdef_t *perf[10];
     int np = 0;
     for (int i = 0; i < CD_COUNT(CD_CPU_PERF); i++) {
         int sidx = CD_CPU_PERF[i].sidx;
         if (sidx == TS_CPU_CORES_MW) {
             if (!has_smu_pwr)
                 continue;
-        } else if (sidx == TS_CPU_SOC_MW) {
-            if (!has_smu_pwr || avail < 18)
+        } else if (sidx == TS_CPU_VOLT_MV) {
+            if (!has_smu_volt || avail < 19)
                 continue;
-        } else if (sidx == TS_IGPU_MW && has_smu_pwr && avail < 18) {
+        } else if (sidx == TS_CPU_SOC_MW) {
+            if (!has_smu_pwr || avail < 20)
+                continue;
+        } else if (sidx == TS_IGPU_MW && has_smu_pwr &&
+                   avail < (has_smu_volt ? 29 : 18)) {
             continue;
         }
         perf[np++] = &CD_CPU_PERF[i];
@@ -1381,12 +1416,20 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             snprintf(ld, sizeof ld, "load 1m: %.2f", hw->load1);
         else
             snprintf(ld, sizeof ld, "load --");
+        char tlim[40] = "";
+        if (hw->cpu_temp_lim > 0)
+            snprintf(tlim, sizeof tlim, " · Tctl lim %d°C", hw->cpu_temp_lim);
+        else if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
+            snprintf(tlim, sizeof tlim, " · Tctl lim %d°C (set)", hw->cpu_temp_set_c);
+        char socv[24] = "";
+        if (hw->cpu_soc_mv > 0)
+            snprintf(socv, sizeof socv, " · SoC %.3f V", hw->cpu_soc_mv / 1000.0);
         if (hw->cpu_pkg_mw >= 0)
-            snprintf(l1, sizeof l1, " %s · SMU pkg %.1f W · fans %s/%s rpm · %s",
-                     ppt, hw->cpu_pkg_mw / 1000.0, fc, fg, ld);
+            snprintf(l1, sizeof l1, " %s%s · SMU pkg %.1f W%s · fans %s/%s rpm · %s",
+                     ppt, tlim, hw->cpu_pkg_mw / 1000.0, socv, fc, fg, ld);
         else
-            snprintf(l1, sizeof l1, " %s · fans %s/%s rpm · %s",
-                     ppt, fc, fg, ld);
+            snprintf(l1, sizeof l1, " %s%s · fans %s/%s rpm · %s",
+                     ppt, tlim, fc, fg, ld);
 
         int clo = 0, chi = 0, at_max = 0, seen = 0;
         for (int i = 0; i < hw->cpu_n; i++) {
@@ -1987,6 +2030,7 @@ void telem_poll(hw_state_t *hw, long now_ms)
                                                      : (double)hw->cpu_temp_ccd2);
     telem_push(TS_CPU_CORES_MW, hw->cpu_cores_mw);
     telem_push(TS_CPU_SOC_MW, hw->cpu_soc_mw);
+    telem_push(TS_CPU_VOLT_MV, hw->cpu_vdd_mv > 0 ? hw->cpu_vdd_mv : -1);
     telem_push(TS_CPU_MHZ, hw->cpu_mhz_cur);
     telem_push(TS_CPU_LOAD, hw->load1);
     telem_push(TS_BUSIEST_UTIL, hw->busiest_util);

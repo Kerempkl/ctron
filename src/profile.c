@@ -212,6 +212,10 @@ void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m)
         m->ppt_sppt = hw->ppt_sppt;
         m->ppt_fppt = hw->ppt_fppt;
     }
+    if (hw->cpu_temp_lim > 0)
+        m->cpu_temp = hw->cpu_temp_lim;
+    else if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
+        m->cpu_temp = hw->cpu_temp_set_c;
     if (hw->gpu_clock_lock > 0)
         m->gpu_clock = hw->gpu_clock_lock;
     m->panel_od = hw->panel_od ? 1 : 0;
@@ -280,6 +284,8 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
         fprintf(f, "ppt = off\n");
     else if (m->ppt_spl > 0 && m->ppt_sppt > 0 && m->ppt_fppt > 0)
         fprintf(f, "ppt = %d,%d,%d\n", m->ppt_spl, m->ppt_sppt, m->ppt_fppt);
+    if (m->cpu_temp > 0)
+        fprintf(f, "cpu-temp = %d\n", m->cpu_temp);
     if (m->gpu_clock == 0)
         fprintf(f, "gpu-clock = reset\n");
     else if (m->gpu_clock > 0)
@@ -338,11 +344,17 @@ void profile_capture_line(const hw_state_t *hw, char *out, size_t n)
             off += (size_t)w;
     }
     if (hw->ppt_off && off < n) {
-        snprintf(out + off, n - off, " · ppt off");
+        w = snprintf(out + off, n - off, " · ppt off");
+        if (w > 0 && (size_t)w < n - off)
+            off += (size_t)w;
     } else if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0 && off < n) {
-        snprintf(out + off, n - off, " · ppt %d/%d/%d",
-                 hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt);
+        w = snprintf(out + off, n - off, " · ppt %d/%d/%d",
+                     hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt);
+        if (w > 0 && (size_t)w < n - off)
+            off += (size_t)w;
     }
+    if (hw->cpu_temp_lim > 0 && off < n)
+        snprintf(out + off, n - off, " · tctl %d°C", hw->cpu_temp_lim);
 }
 
 int profile_export(const char *name, const hw_state_t *hw)
@@ -386,6 +398,8 @@ int profile_export(const char *name, const hw_state_t *hw)
             fprintf(f, "ppt = off\n");
         else if (m.ppt_spl > 0 && m.ppt_sppt > 0 && m.ppt_fppt > 0)
             fprintf(f, "ppt = %d,%d,%d\n", m.ppt_spl, m.ppt_sppt, m.ppt_fppt);
+        if (m.cpu_temp > 0)
+            fprintf(f, "cpu-temp = %d\n", m.cpu_temp);
         if (m.gpu_clock > 0)
             fprintf(f, "gpu-clock = %d\n", m.gpu_clock);
         fprintf(f, "panel-od = %s\n", m.panel_od ? "on" : "off");
@@ -485,6 +499,9 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
     char fc_t[128] = {0}, fc_p[128] = {0}, fg_t[128] = {0}, fg_p[128] = {0};
     char freq_replay[HW_CPU_MAX + 1][64];
     int n_freq = 0;
+    bool profile_switched = false;
+    char ppt_replay[64] = "";
+    char cputemp_replay[32] = "";
     int failed = 0;
 
     int r;
@@ -551,8 +568,15 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
             ut_log("snapshot '%s': step '%s' failed (%s)", name, key, serr);
             failed++;
         }
+        if ((ut_ascii_ieq(key, "profile") || ut_ascii_ieq(key, "ac-profile") ||
+             ut_ascii_ieq(key, "battery-profile")) && step_rc == 0)
+            profile_switched = true;
         if (!strcasecmp(key, "freq") && step_rc == 0 && n_freq < HW_CPU_MAX + 1)
             snprintf(freq_replay[n_freq++], sizeof(freq_replay[0]), "%s", val);
+        if (ut_ascii_ieq(key, "ppt") && step_rc == 0)
+            snprintf(ppt_replay, sizeof(ppt_replay), "%s", val);
+        if (ut_ascii_ieq(key, "cpu-temp") && step_rc == 0)
+            snprintf(cputemp_replay, sizeof(cputemp_replay), "%s", val);
     }
     fclose(f);
 
@@ -564,6 +588,15 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
             if (cmd_run(hw, "freq", freq_replay[i], serr, sizeof(serr)) == 0)
                 ut_log("snapshot '%s': freq re-asserted (%s)", name, freq_replay[i]);
         }
+    } else if (profile_switched && (ppt_replay[0] || cputemp_replay[0])) {
+        usleep(300000);
+    }
+    if (profile_switched && (ppt_replay[0] || cputemp_replay[0])) {
+        char serr[128];
+        if (ppt_replay[0])
+            cmd_run(hw, "ppt", ppt_replay, serr, sizeof(serr));
+        if (cputemp_replay[0])
+            cmd_run(hw, "cpu-temp", cputemp_replay, serr, sizeof(serr));
     }
 
     if (fc_t[0] && fc_p[0])
@@ -800,6 +833,10 @@ void profile_meta_summary(const profile_meta_t *m, char *out, size_t n)
         snprintf(ppt, sizeof(ppt), " · %d/%d/%dW",
                  m->ppt_spl, m->ppt_sppt, m->ppt_fppt);
 
+    char tctl[28] = "";
+    if (m->cpu_temp > 0)
+        snprintf(tctl, sizeof(tctl), " · tctl %d°C", m->cpu_temp);
+
     char aura[16] = "";
     if (m->aura[0]) {
         char hex[16];
@@ -807,9 +844,9 @@ void profile_meta_summary(const profile_meta_t *m, char *out, size_t n)
             snprintf(aura, sizeof(aura), " · #%.6s", hex);
     }
 
-    snprintf(out, n, "%s%s · %s · %s · kbd %s%s%s", head,
+    snprintf(out, n, "%s%s · %s · %s · kbd %s%s%s%s", head,
              m->profile[0] ? m->profile : "-", hz, bat,
-             m->kbd[0] ? m->kbd : "-", aura, ppt);
+             m->kbd[0] ? m->kbd : "-", aura, ppt, tctl);
 }
 
 int profile_summary(const char *name, char *out, size_t n)
@@ -1028,6 +1065,14 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                     if (gc > 0)
                         m->gpu_clock = gc;
                 }
+            } else if (ut_ascii_ieq(key, "cpu-temp")) {
+                if (ut_ascii_ieq(val, "off") || ut_ascii_ieq(val, "reset")) {
+                    m->cpu_temp = CTRL_CPU_TEMP_MAX;
+                } else {
+                    int ct = atoi(val);
+                    if (ct >= CTRL_CPU_TEMP_MIN && ct <= CTRL_CPU_TEMP_MAX)
+                        m->cpu_temp = ct;
+                }
             } else if (!strcasecmp(key, "ppt")) {
                 int a, b, c;
                 if (!strcasecmp(val, "off")) {
@@ -1156,6 +1201,12 @@ static int diff_collect(const hw_state_t *hw, const profile_meta_t *m,
              (m->ppt_spl != hw->ppt_spl || m->ppt_sppt != hw->ppt_sppt ||
               m->ppt_fppt != hw->ppt_fppt))
         ADD_LABEL("ppt");
+    if (m->cpu_temp > 0) {
+        int live_ct = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim
+                    : (hw->cpu_temp_set_valid ? hw->cpu_temp_set_c : -1);
+        if (live_ct > 0 && live_ct != m->cpu_temp)
+            ADD_LABEL("cpu-temp");
+    }
     if (m->fan_cpu_on >= 0 && m->fan_cpu_on != (int)hw->fan_cpu_on)
         ADD_LABEL("fan-cpu");
     if (m->fan_gpu_on >= 0 && m->fan_gpu_on != (int)hw->fan_gpu_on)

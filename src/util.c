@@ -149,6 +149,33 @@ int ut_write_file(const char *path, const char *val)
     return ok ? 0 : -1;
 }
 
+int ut_write_bin(const char *path, const void *data, size_t len)
+{
+    if (!path || (!data && len > 0)) {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = open(path, O_WRONLY | O_TRUNC);
+    if (fd < 0)
+        return -1;
+    ssize_t w;
+    do {
+        w = write(fd, data, len);
+    } while (w < 0 && errno == EINTR);
+    int saved = errno;
+    bool ok = (w >= 0 && (size_t)w == len);
+    if (close(fd) != 0) {
+        if (ok)
+            saved = errno;
+        ok = false;
+    }
+    if (!ok) {
+        errno = saved ? saved : EIO;
+        return -1;
+    }
+    return 0;
+}
+
 int ut_write_int(const char *path, long v)
 {
     char buf[32];
@@ -163,9 +190,10 @@ __attribute__((weak)) int ut_sudo_fallback_allowed(void)
     return 1;
 }
 
-int ut_write_via_argv(const char *const argv[], const char *data)
+int ut_write_bytes_via_argv(const char *const argv[], const void *data,
+                            size_t len)
 {
-    if (!argv || !argv[0])
+    if (!argv || !argv[0] || (!data && len > 0))
         return -1;
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) != 0)
@@ -197,10 +225,10 @@ int ut_write_via_argv(const char *const argv[], const char *data)
     memset(&ign, 0, sizeof ign);
     ign.sa_handler = SIG_IGN;
     sigaction(SIGPIPE, &ign, &old);
-    size_t len = data ? strlen(data) : 0;
+    const unsigned char *bytes = (const unsigned char *)data;
     size_t off = 0;
     while (off < len) {
-        ssize_t w = write(fds[1], data + off, len - off);
+        ssize_t w = write(fds[1], bytes + off, len - off);
         if (w < 0) {
             if (errno == EINTR)
                 continue;
@@ -219,6 +247,11 @@ int ut_write_via_argv(const char *const argv[], const char *data)
     if (w != pid)
         return -1;
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+int ut_write_via_argv(const char *const argv[], const char *data)
+{
+    return ut_write_bytes_via_argv(argv, data, data ? strlen(data) : 0);
 }
 
 static bool s_priv_denied;
@@ -248,6 +281,27 @@ int ut_priv_write(const char *path, const char *val)
         return 0;
     if (perm_err)
         ut_priv_denied_mark();
+    return -1;
+}
+
+int ut_priv_write_bin(const char *path, const void *data, size_t len)
+{
+    if (ut_write_bin(path, data, len) == 0)
+        return 0;
+    int saved_err = errno;
+    bool perm_err = (saved_err == EACCES || saved_err == EPERM);
+    if (!perm_err)
+        return -1;
+
+    if (!ut_sudo_fallback_allowed()) {
+        ut_priv_denied_mark();
+        return -1;
+    }
+
+    const char *av[] = { "timeout", "-k1", "3", "sudo", "-n", "tee", path, NULL };
+    if (ut_write_bytes_via_argv(av, data, len) == 0)
+        return 0;
+    ut_priv_denied_mark();
     return -1;
 }
 

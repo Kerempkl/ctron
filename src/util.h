@@ -36,6 +36,11 @@ int ut_read_int(const char *path);
  * Returns 0 on success, -1 otherwise. */
 int ut_write_file(const char *path, const char *val);
 
+/* Write exact raw binary bytes in a single write() to an existing file
+ * (binary sysfs attributes such as ryzen_smu smu_args / mp1_smu_cmd).
+ * Returns 0 on success, -1 otherwise (errno preserved). */
+int ut_write_bin(const char *path, const void *data, size_t len);
+
 int ut_write_int(const char *path, long v);
 
 /* Privileged write chain: direct write first, then `sudo -n tee`.
@@ -45,6 +50,7 @@ int ut_write_int(const char *path, long v);
  * The fallback is a pure argv exec — no shell ever parses the path or
  * the value, so quotes/metacharacters are safe to write. */
 int ut_priv_write(const char *path, const char *val);
+int ut_priv_write_bin(const char *path, const void *data, size_t len);
 int ut_sudo_fallback_allowed(void);
 
 /* Sticky privilege-denial indicator for the CLI exit code contract
@@ -58,6 +64,8 @@ bool ut_priv_denied(void);
  * when it could not be started/reaped. The writer survives a child
  * that exits before reading (EPIPE is not fatal). */
 int ut_write_via_argv(const char *const argv[], const char *data);
+int ut_write_bytes_via_argv(const char *const argv[], const void *data,
+                            size_t len);
 
 /* ---- process helpers (shell-free; zero popen / sh) ------------------- */
 

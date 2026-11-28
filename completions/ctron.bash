@@ -62,7 +62,7 @@ _ctron() {
            --follow --daeboard-start --daeboard-stop --daeboard-reload --json
            --dry-run --config-dir --apply-startup --mode --profile --ac-profile
            --battery-profile --epp --freq --hz --battery --battery-oneshot --ppt
-           --nv-boost --nv-temp --gpu-clock --panel-od --cpu-boost --kbd --aura
+           --cpu-temp --nv-boost --nv-temp --gpu-clock --panel-od --cpu-boost --kbd --aura
            --fan --fan-curve --fan-write)
 
     # first word that is neither a modifier nor the value of --config-dir
@@ -141,6 +141,7 @@ _ctron() {
     --hz) values='max' ;;
     --battery) values='20 30 40 50 60 70 80 90 100' ;;
     --ppt) values='Q45 B60 P80 45,55,55 60,75,75 80,80,80 off on' ;;
+    --cpu-temp) values='65 70 75 80 85 90 95 off' ;;
     --nv-boost) values='5 10 15 20 25' ;;
     --nv-temp) values='75 80 85 87' ;;
     --gpu-clock) values='reset' ;;

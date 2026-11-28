@@ -336,25 +336,68 @@ def flow_power_stage_apply():
             s.close()
 
 
+def host_cpu_info():
+    """Return (ccd_n, ccd0_threads, cpu_mhz_limit) for live topology-agnostic assertions."""
+    l3_sets = []
+    lim_khz = 0
+    for entry in sorted(os.listdir("/sys/devices/system/cpu")):
+        if not entry.startswith("cpu") or not entry[3:].isdigit():
+            continue
+        cpath = os.path.join("/sys/devices/system/cpu", entry)
+        try:
+            with open(os.path.join(cpath, "cpufreq/scaling_max_freq")) as f:
+                v = int(f.read().strip())
+                if v > lim_khz:
+                    lim_khz = v
+        except OSError:
+            pass
+        for idx in range(16):
+            lv_p = os.path.join(cpath, f"cache/index{idx}/level")
+            sh_p = os.path.join(cpath, f"cache/index{idx}/shared_cpu_list")
+            try:
+                with open(lv_p) as f:
+                    if f.read().strip() == "3":
+                        with open(sh_p) as sf:
+                            sh = sf.read().strip()
+                        if sh not in l3_sets:
+                            l3_sets.append(sh)
+                        break
+            except OSError:
+                continue
+    ccd_n = max(1, len(l3_sets))
+    ccd0_threads = 0
+    if l3_sets:
+        for part in l3_sets[0].split(","):
+            if "-" in part:
+                lo, hi = part.split("-", 1)
+                ccd0_threads += int(hi) - int(lo) + 1
+            elif part.strip():
+                ccd0_threads += 1
+    return ccd_n, ccd0_threads, (lim_khz // 1000 if lim_khz > 0 else 5386)
+
+
 def flow_corefreq_overlay():
     """Inline CORE LIMITS pane right inside 1 Power: visible without a
     popup modal, 'c' focuses it, stages a core, Esc returns to Power."""
+    ccd_n, _, _ = host_cpu_info()
     with IsolatedConfig():
         s = Session("corefreq")
         try:
             s.wait_render()
             init_frame = s.bytes_since(0)
-            if b"CORE LIMITS" not in init_frame or b"CCD1" not in init_frame:
-                fail("corefreq", "inline CORE LIMITS / CCD1 not visible inside Power")
+            want_hdr = b"CCD1" if ccd_n > 1 else b"c0"
+            if b"CORE LIMITS" not in init_frame or want_hdr not in init_frame:
+                fail("corefreq", "inline CORE LIMITS not visible inside Power")
                 return
-            ok("corefreq", "inline CORE LIMITS + CCD1 visible directly inside Power")
+            ok("corefreq", "inline CORE LIMITS visible directly inside Power")
             m = s.mark()
             s.key(b"c")            # focus inline CORE LIMITS pane
             if not s.wait_for(b"Esc power", since=m, timeout=6.0):
                 fail("corefreq", "'c' did not focus inline CORE LIMITS pane")
                 return
             ok("corefreq", "'c' focuses inline CORE LIMITS pane")
-            s.key(b"j")            # move from CCD1 header to core c0·16
+            if ccd_n > 1:
+                s.key(b"j")        # move from CCD1 header to core 0
             m2 = s.mark()
             s.key(b"h")            # stage -100 below max -> live preview updates
             if not s.wait_for(b"cores: 1 staged", since=m2, timeout=6.0):
@@ -547,9 +590,11 @@ def flow_telemetry():
                 fail("telemetry", "expanded CPU detail missing thermals/TCCD1/CCD1")
                 return
             if os.path.exists("/sys/kernel/ryzen_smu_drv/pm_table") and (
-                b"TEMP" not in cpu_frame or b"PWR" not in cpu_frame or b"CPU CORES" not in cpu_frame
+                b"TEMP" not in cpu_frame or b"PWR" not in cpu_frame or
+                b"VOLT" not in cpu_frame or b"CPU CORES" not in cpu_frame or
+                b"VCORE" not in cpu_frame
             ):
-                fail("telemetry", "ryzen_smu present but per-core TEMP/PWR or CPU CORES missing")
+                fail("telemetry", "ryzen_smu present but TEMP/PWR/VOLT or CPU CORES/VCORE missing")
                 return
             ok("telemetry", "expanded CPU detail renders TCTL/TCCD1 + CCD-grouped cores")
             s.key(b"\x1b")
@@ -680,8 +725,10 @@ def flow_snapshots():
                 return
             ok("snapshots", "'w' saves selective snapshot (skipped field omitted on disk)")
 
-            # snapshot scope: per-core grid, ccd rule, keyboard colour.
+            # snapshot scope: per-core grid, ccd rule, cpu-temp, keyboard colour.
             # 'w' keeps the editor open with the cursor on the EPP row.
+            ccd_n, ccd0_threads, live_lim = host_cpu_info()
+            stepped_mhz = str(live_lim - 100).encode()
             s.key(b"j"); s.key(b"j")                 # CPU ceiling row
             m_c = s.mark()
             s.key(b"c")
@@ -690,9 +737,11 @@ def flow_snapshots():
                 return
             ok("snapshots", "'c' on the CPU ceiling row opens the per-core grid")
             m_k = s.mark()
-            s.key(b"h")            # selected CCD header: every thread of it -100
+            s.key(b"h")            # CCD header (2-CCD) or core 0 (1-CCD): -100 MHz
+            if ccd_n == 1:
+                s.key(b"a")        # propagate staged value across the whole CCD
             # the terminal only repaints changed cells, so look for a new value
-            if not s.wait_for(b"5286", since=m_k, timeout=6.0):
+            if not s.wait_for(stepped_mhz, since=m_k, timeout=6.0):
                 fail("snapshots", "'h' in the snapshot grid did not stage the CCD")
                 return
             ok("snapshots", "grid stages a whole CCD for the snapshot (no hardware write)")
@@ -721,7 +770,15 @@ def flow_snapshots():
                 fail("snapshots", "manual watts + step did not land on the PPT row")
                 return
             ok("snapshots", "PPT row takes typed watts and steps 5 W (no preset snap)")
-            for _ in range(8):     # keyboard colour row (field 12, 8 rows down)
+            # CPU temp limit row (field 5): type 85 °C
+            s.key(b"j")
+            s.key(b"e")
+            time.sleep(0.2)
+            s.key(b"\x15")
+            s.key(b"85")
+            s.key(b"\r")
+            time.sleep(0.2)
+            for _ in range(8):     # keyboard colour row (field 13, 8 rows down)
                 s.key(b"j")
             s.key(b"l")            # Ice -> Red
             time.sleep(0.2)
@@ -729,16 +786,16 @@ def flow_snapshots():
             time.sleep(1.5)
             with open(ctr_path, "r") as cf:
                 cbody3 = cf.read()
-            # one CCD = 8 cores / 16 threads rewritten to the rule's value
             core_lines = [ln for ln in cbody3.splitlines() if ln.startswith("freq = core ")]
             ccd0_lines = [ln for ln in core_lines if ln.endswith(" 3000")]
-            if (len(ccd0_lines) != 16 or
-                    "\nfreq = 5386\n" not in cbody3 or
+            if (len(ccd0_lines) != ccd0_threads or
+                    f"\nfreq = {live_lim}\n" not in cbody3 or
                     "\nppt = 67,82,82\n" not in cbody3 or
+                    "\ncpu-temp = 85\n" not in cbody3 or
                     "\naura = static ff0000\n" not in cbody3):
-                fail("snapshots", f"core rule / watts / colour not saved: {cbody3!r}")
+                fail("snapshots", f"core rule / watts / cpu-temp / colour not saved: {cbody3!r}")
                 return
-            ok("snapshots", "ccd rule + manual watts + colour saved to .ctr")
+            ok("snapshots", "ccd rule + manual watts + cpu-temp + colour saved to .ctr")
             s.key(b"\x1b")         # Esc returns focus to Snapshot list
             time.sleep(0.2)
             # double-u overwrite from live hardware (preserves note 'n1')
@@ -939,7 +996,7 @@ def flow_saved_fan_curves():
             time.sleep(0.3)
             s.key(b"e")            # EDIT SNAPSHOT
             time.sleep(0.25)
-            for _ in range(13):    # row 13 = SF_FAN_CPU
+            for _ in range(14):    # row 14 = SF_FAN_CPU
                 s.key(b"j")
             time.sleep(0.2)
             s.key(b"e")            # type saved fan curve name 'fc2'
@@ -1052,31 +1109,35 @@ def flow_power_revert_and_boot_snap():
                 "[perf]\nprofile = balanced\nepp = balance_performance\n"
                 "[power]\nppt = 60,75,75\n"
             )
+        has_live_smu = os.path.exists("/sys/kernel/ryzen_smu_drv/pm_table")
+        ccd_n, _, _ = host_cpu_info()
         s = Session("power_boot")
         try:
             if not s.wait_render(6.0):
                 fail("power_boot", "no frame rendered")
                 return
             frame = s.bytes_since(0)
-            if b"60 W (set)" not in frame or b"1400 MHz (set)" not in frame:
+            if b"1400 MHz (set)" not in frame or (not has_live_smu and b"60 W (set)" not in frame):
                 fail("power_boot", "same-boot PPT/GPU memory not shown as (set)")
                 return
             if b"synced" not in frame:
                 fail("power_boot", "remembered boot memory must not mark edits dirty")
                 return
-            ok("power_boot", "same-boot PPT/GPU memory displayed honestly as (set) and synced")
+            ok("power_boot", "same-boot GPU/PPT memory displayed honestly and synced")
 
-            # Stage P80 preset on left Power list, then stage a core in CORE LIMITS,
+            # Stage preset on left Power list, then stage a core in CORE LIMITS,
             # then press 'r' inside CORE LIMITS -> BOTH must revert to baseline.
             for _ in range(5):     # PW_PRESET
                 s.key(b"j")
             m_st = s.mark()
-            s.key(b"l")            # B60 -> P80 (80/80/80)
-            if not s.wait_for(b"80 W", since=m_st, timeout=6.0):
-                fail("power_boot", "staging P80 did not update SPL to 80 W")
+            s.key(b"l")            # custom->Q45 (when live SMU) or B60->P80 (when boot mem)
+            want_w = b"45 W" if has_live_smu else b"80 W"
+            if not s.wait_for(want_w, since=m_st, timeout=6.0):
+                fail("power_boot", f"staging preset did not update SPL to {want_w!r}")
                 return
             s.key(b"c")            # focus inline CORE LIMITS
-            s.key(b"j")            # core 0
+            if ccd_n > 1:
+                s.key(b"j")        # core 0
             s.key(b"h")            # stage -100 MHz
             time.sleep(0.25)
             m_rv = s.mark()
@@ -1084,11 +1145,9 @@ def flow_power_revert_and_boot_snap():
             if not s.wait_for(b"reverted", since=m_rv, timeout=6.0):
                 fail("power_boot", "'r' inside CORE LIMITS did not show revert toast")
                 return
-            # notcurses only repaints changed cells: "60 W → 80 W ●" -> "60 W (set) (15–90)"
-            # keeps the "60 W " prefix and repaints "(set)" + rail "synced"
-            if not s.wait_for(b"(set)", since=m_rv, timeout=6.0) or \
+            if (not has_live_smu and not s.wait_for(b"(set)", since=m_rv, timeout=6.0)) or \
                not s.wait_for(b"synced", since=m_rv, timeout=6.0):
-                fail("power_boot", "'r' did not revert PPT back to (set) and rail to synced")
+                fail("power_boot", "'r' did not revert Power and rail to synced")
                 return
             ok("power_boot", "'r' reverts both Power PPT/Presets and CORE LIMITS to baseline")
 

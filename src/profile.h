@@ -47,6 +47,7 @@ typedef struct {
     int core_mhz[HW_CPU_MAX];
     int ppt_off;                     /* -1 omitted, 1 limits removed */
     int ppt_spl, ppt_sppt, ppt_fppt; /* 0 omitted, >0 W */
+    int cpu_temp;                    /* 0 omitted, 60..95 °C (Tctl ceiling) */
     int gpu_clock;                   /* -1 omitted, 0 reset, >0 MHz */
     int panel_od;                    /* -1 omitted, 0 off, 1 on */
     int hz;                          /* 0 omitted, >0 Hz */

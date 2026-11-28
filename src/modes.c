@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 const char *modes_path(char *out, size_t n)
 {
@@ -173,6 +174,7 @@ static unsigned key_to_mask(const char *key, const char *val)
     if (!strcasecmp(key, "nv-temp"))       return MS_NVT;
     if (!strcasecmp(key, "freq"))          return MS_FREQ;
     if (!strcasecmp(key, "gpu-clock"))     return MS_GPUCLOCK;
+    if (ut_ascii_ieq(key, "cpu-temp"))     return MS_CPUTEMP;
     if (!strcasecmp(key, "fan"))           return MS_FAN_CPU | MS_FAN_GPU;
     if (!strcasecmp(key, "fan-curve")) {
         char side[8] = {0};
@@ -320,6 +322,12 @@ unsigned mode_snapshot(const hw_state_t *hw, unsigned want, mode_snap_t *snap)
         if (hw->cpu_mhz_limit > 0) { kept |= MS_FREQ; snap->mhz = hw->cpu_mhz_limit; }
     }
     if (want & MS_GPUCLOCK) { kept |= MS_GPUCLOCK; snap->gclock = hw->gpu_clock_lock; }
+    if (want & MS_CPUTEMP) {
+        if (hw->cpu_temp_lim > 0) {
+            kept |= MS_CPUTEMP;
+            snap->cputemp = hw->cpu_temp_lim;
+        }
+    }
     if (want & MS_FAN_CPU) {
         if (hw->fan_cpu.n > 0) {
             kept |= MS_FAN_CPU;
@@ -401,6 +409,10 @@ int mode_drift_count(const hw_state_t *hw, unsigned mask,
         if (hw->gpu_clock_lock != snap->gclock)
             drift++;
     }
+    if (mask & MS_CPUTEMP) {
+        if (hw->cpu_temp_lim > 0 && hw->cpu_temp_lim != snap->cputemp)
+            drift++;
+    }
     if (mask & MS_FAN_CPU) {
         if (fan_curve_differs(&hw->fan_cpu, &snap->fan_cpu))
             drift++;
@@ -422,6 +434,10 @@ int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
         return -1;
     }
 
+    bool profile_switched = false;
+    char ppt_replay[64] = "";
+    char cputemp_replay[32] = "";
+
     for (int i = 0; i < n; i++) {
         char *step = got[i];
         if (!*step)
@@ -432,6 +448,16 @@ int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
         step_key_val(step, key, sizeof(key), &val);
         val = ut_trim((char *)val);
 
+        bool is_prof = ut_ascii_ieq(key, "profile") ||
+                       ut_ascii_ieq(key, "ac-profile") ||
+                       ut_ascii_ieq(key, "battery-profile");
+        bool is_ppt = ut_ascii_ieq(key, "ppt");
+        bool is_ct  = ut_ascii_ieq(key, "cpu-temp");
+
+        /* Let EC finish applying profile limits before overriding SMU caps */
+        if (profile_switched && (is_ppt || is_ct))
+            usleep(250000);
+
         char serr[128];
         if (cmd_run(hw, key, val, serr, sizeof(serr)) != 0) {
             if (err && errn)
@@ -439,6 +465,22 @@ int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
             ut_log("mode step FAILED: %s", step);
             return -1;
         }
+        if (is_prof)
+            profile_switched = true;
+        else if (is_ppt)
+            snprintf(ppt_replay, sizeof(ppt_replay), "%s", val);
+        else if (is_ct)
+            snprintf(cputemp_replay, sizeof(cputemp_replay), "%s", val);
+    }
+
+    /* Re-assert SMU limits if a profile switch ran after or alongside them */
+    if (profile_switched && (ppt_replay[0] || cputemp_replay[0])) {
+        usleep(250000);
+        char serr[128];
+        if (ppt_replay[0])
+            cmd_run(hw, "ppt", ppt_replay, serr, sizeof(serr));
+        if (cputemp_replay[0])
+            cmd_run(hw, "cpu-temp", cputemp_replay, serr, sizeof(serr));
     }
     return 0;
 }

@@ -1,5 +1,5 @@
 #!/bin/sh
-# ctron-ppt: the least-privilege door for ctron's CPU watt limits.
+# ctron-ppt: the least-privilege door for ctron's CPU watt & Tctl limits.
 #
 # Root-owned, mode 0755, installed at /usr/local/bin/ctron-ppt (the path
 # ctron probes first), and allowed through sudoers as exactly this
@@ -7,31 +7,84 @@
 #
 #     youruser ALL=(root) NOPASSWD: /usr/local/bin/ctron-ppt
 #
-# With that rule ctron never runs ryzenadj itself, and what sudo can
-# reach as root shrinks from "ryzenadj with any flag" (--tctl-temp
-# included) to three watt values. ctron calls it as
+# Accepted invocations (validated strictly here; anything else exits 2):
 #
 #     ctron-ppt <SPL mW> <SPPT mW> <FPPT mW>
+#     ctron-ppt tctl <60..95>
 #
-# with three integers it validated itself. Nothing here trusts that:
-# anything but exactly three positive decimal integers is refused, and
-# the program that runs is the one named below, by absolute path.
+# Writes natively through /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}
+# when ryzen_smu is loaded on supported silicon (no ryzenadj needed), and
+# falls back to /usr/bin/ryzenadj only when ryzen_smu is absent.
 #
 # SECURITY.md section 4.3; contrib/sudoers.ctron.example has the rule.
 
-# Arch/CachyOS: /usr/bin/ryzenadj. Anywhere else put the LITERAL path
-# here (`command -v ryzenadj`); this script does not search PATH.
+SMU_DIR=/sys/kernel/ryzen_smu_drv
 RYZENADJ=/usr/bin/ryzenadj
+
+is_uint() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+le32_oct() {
+    v=$1
+    printf '\\%03o\\%03o\\%03o\\%03o' \
+        "$(( v & 255 ))" "$(( (v >> 8) & 255 ))" \
+        "$(( (v >> 16) & 255 ))" "$(( (v >> 24) & 255 ))"
+}
+
+smu_mp1_send() {
+    op=$1
+    arg0=$2
+    a_oct=$(le32_oct "$arg0")
+    c_oct=$(le32_oct "$op")
+    # smu_args expects 6 * u32 = 24 bytes in one write; mp1_smu_cmd expects 4 bytes
+    printf "${a_oct}\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000" \
+        > "$SMU_DIR/smu_args" || return 1
+    printf "${c_oct}" > "$SMU_DIR/mp1_smu_cmd" || return 1
+    return 0
+}
+
+resolve_smu_ops() {
+    [ -w "$SMU_DIR/smu_args" ] && [ -w "$SMU_DIR/mp1_smu_cmd" ] || return 1
+    [ -r "$SMU_DIR/codename" ] && [ -r "$SMU_DIR/mp1_if_version" ] || return 1
+    read -r cn < "$SMU_DIR/codename" || return 1
+    read -r mv < "$SMU_DIR/mp1_if_version" || return 1
+    is_uint "$cn" && is_uint "$mv" || return 1
+    cn=${cn#"${cn%%[!0]*}"}; [ -n "$cn" ] || cn=0
+    mv=${mv#"${mv%%[!0]*}"}; [ -n "$mv" ] || mv=0
+    if [ "$cn" -eq 20 ] && [ "$mv" -eq 2 ]; then
+        OP_SPL=79; OP_SPPT=95; OP_FPPT=62; OP_TCTL=63
+        return 0
+    fi
+    if { [ "$cn" -eq 14 ] && [ "$mv" -eq 3 ]; } || \
+       { { [ "$cn" -eq 11 ] || [ "$cn" -eq 21 ] || [ "$cn" -eq 24 ]; } && [ "$mv" -eq 4 ]; }; then
+        OP_SPL=20; OP_SPPT=22; OP_FPPT=21; OP_TCTL=25
+        return 0
+    fi
+    return 1
+}
+
+if [ "$#" -eq 2 ] && [ "$1" = "tctl" ]; then
+    is_uint "$2" && [ "${#2}" -le 3 ] && [ "$2" -ge 60 ] && [ "$2" -le 95 ] || exit 2
+    if resolve_smu_ops && smu_mp1_send "$OP_TCTL" "$2"; then
+        exit 0
+    fi
+    [ -x "$RYZENADJ" ] || exit 3
+    exec "$RYZENADJ" -f "$2"
+fi
 
 [ "$#" -eq 3 ] || exit 2
 for mw in "$1" "$2" "$3"; do
-    # decimal digits only: no sign, no space, nothing a parser would
-    # read twice. At most six of them (999 W is past any laptop), and a
-    # limit of zero is not a limit
-    case "$mw" in
-        ''|*[!0-9]*) exit 2 ;;
-    esac
-    [ "${#mw}" -le 6 ] && [ "$mw" -gt 0 ] || exit 2
+    is_uint "$mw" && [ "${#mw}" -le 6 ] && [ "$mw" -gt 0 ] || exit 2
 done
+if resolve_smu_ops && \
+   smu_mp1_send "$OP_SPL" "$1" && \
+   smu_mp1_send "$OP_SPPT" "$2" && \
+   smu_mp1_send "$OP_FPPT" "$3"; then
+    exit 0
+fi
 [ -x "$RYZENADJ" ] || exit 3
 exec "$RYZENADJ" -a "$1" -c "$2" -b "$3"

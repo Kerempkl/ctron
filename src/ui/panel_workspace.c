@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Right workspace views:
  *   VIEW_POWER  — Platform profile, asusd auto-profiles, EPP, Quick mode,
@@ -98,31 +99,39 @@ static void fmt_val_int(char *out, size_t n, int live, int staged,
         snprintf(out, n, "%s", lb);
 }
 
-static void fmt_val_ppt(char *out, size_t n, int live, int set_val,
-                        bool set_valid, int staged, bool touched,
-                        const char *range)
+static void fmt_val_mem_int(char *out, size_t n, int live, int set_val,
+                            bool set_valid, int staged, bool touched,
+                            const char *unit, const char *range)
 {
     if (live > 0) {
-        fmt_val_int(out, n, live, staged, " W", range);
+        fmt_val_int(out, n, live, staged, unit, range);
         return;
     }
     if (set_valid && set_val > 0) {
         if (touched && staged != set_val)
-            snprintf(out, n, "%d W → %d W ●", set_val, staged);
+            snprintf(out, n, "%d%s → %d%s ●", set_val, unit, staged, unit);
         else if (touched)
-            snprintf(out, n, "%d W (set) ●", staged);
+            snprintf(out, n, "%d%s (set) ●", staged, unit);
         else if (range && range[0])
-            snprintf(out, n, "%d W (set) (%s)", set_val, range);
+            snprintf(out, n, "%d%s (set) (%s)", set_val, unit, range);
         else
-            snprintf(out, n, "%d W (set)", set_val);
+            snprintf(out, n, "%d%s (set)", set_val, unit);
         return;
     }
     if (touched && staged > 0)
-        snprintf(out, n, "-- → %d W ●", staged);
+        snprintf(out, n, "-- → %d%s ●", staged, unit);
     else if (range && range[0])
         snprintf(out, n, "-- (%s)", range);
     else
         snprintf(out, n, "--");
+}
+
+static void fmt_val_ppt(char *out, size_t n, int live, int set_val,
+                        bool set_valid, int staged, bool touched,
+                        const char *range)
+{
+    fmt_val_mem_int(out, n, live, set_val, set_valid, staged, touched,
+                    " W", range);
 }
 
 static void fmt_val_bool(char *out, size_t n, bool live, bool staged)
@@ -174,6 +183,7 @@ enum {
     PW_GPUCLOCK,
     PW_CPUBOOST,
     PW_CPUFREQ,
+    PW_CPUTEMP,
     PW_ROWS
 };
 
@@ -206,6 +216,7 @@ static const char *const PW_DESCS[PW_ROWS] = {
     "dGPU clock lock; driver default = no lock (session-only)",
     "off disables turbo frequencies entirely",
     "MHz ceiling for all cores; per-core / CCD ceilings via 'c' or Enter",
+    "SMU Tctl thermal ceiling (60–95 °C; 95 °C = stock default)",
 };
 
 static const char *pw_group_name(int row)
@@ -274,11 +285,32 @@ enum {
     PW_W_BOOST   = 1 << 8,
     PW_W_CPUFREQ = 1 << 9,
     PW_W_CORES   = 1 << 10,
+    PW_W_CPUTEMP = 1 << 11,
 };
 
 static int pw_smin, pw_smax, pw_pmin, pw_pmax, pw_fmin, pw_fmax;
 static bool pw_lim_known;
 static long pw_lim_ms;
+
+static void pw_ppt_base(const hw_state_t *hw, int *spl, int *sppt, int *fppt);
+static int pw_cputemp_base(const hw_state_t *hw);
+
+static void pw_sync_untouched(const hw_state_t *hw)
+{
+    if (!hw)
+        return;
+    if (!(g_ui.pw_touched & PW_T_PROFILE))
+        g_ui.pwv_profile = (int)hw->profile;
+    if (!(g_ui.pw_touched & (PW_T_PPT | PW_T_PPT_OFF))) {
+        pw_ppt_base(hw, &g_ui.pwv_spl, &g_ui.pwv_sppt, &g_ui.pwv_fppt);
+        int m = pw_preset_match(g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+        g_ui.pw_preset_sel = m >= 0 ? m : -1;
+    }
+    if (!(g_ui.pw_touched & PW_T_CPUFREQ))
+        g_ui.pwv_mhz = hw->cpu_mhz_limit > 0 ? hw->cpu_mhz_limit : hw->cpu_mhz_max;
+    if (!(g_ui.pw_touched & PW_T_CPUTEMP))
+        g_ui.pwv_cputemp = pw_cputemp_base(hw);
+}
 
 static void pw_refresh_limits(void)
 {
@@ -318,6 +350,9 @@ static unsigned pw_write_mask(const hw_state_t *hw)
         g_ui.pwv_mhz > 0 && g_ui.pwv_mhz != hw->cpu_mhz_limit &&
         !(hw->cpu_mhz_limit <= 0 && g_ui.pwv_mhz >= hw->cpu_mhz_max))
         m |= PW_W_CPUFREQ;
+    if ((g_ui.pw_touched & PW_T_CPUTEMP) && g_ui.pwv_cputemp > 0 &&
+        (hw->cpu_temp_lim <= 0 || g_ui.pwv_cputemp != hw->cpu_temp_lim))
+        m |= PW_W_CPUTEMP;
     if (cf_staged_n() > 0)
         m |= PW_W_CORES;
     return m;
@@ -325,6 +360,7 @@ static unsigned pw_write_mask(const hw_state_t *hw)
 
 void pw_recompute_dirty(void)
 {
+    pw_sync_untouched(g_ui.hw);
     g_ui.pw_dirty = pw_write_mask(g_ui.hw) != 0;
 }
 
@@ -358,6 +394,15 @@ static void pw_ppt_base(const hw_state_t *hw, int *spl, int *sppt, int *fppt)
     }
 }
 
+static int pw_cputemp_base(const hw_state_t *hw)
+{
+    if (hw->cpu_temp_lim > 0)
+        return hw->cpu_temp_lim;
+    if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
+        return hw->cpu_temp_set_c;
+    return 0;
+}
+
 void pw_sync_from_hw(void)
 {
     const hw_state_t *hw = g_ui.hw;
@@ -371,6 +416,7 @@ void pw_sync_from_hw(void)
     pw_ppt_base(hw, &g_ui.pwv_spl, &g_ui.pwv_sppt, &g_ui.pwv_fppt);
     g_ui.pwv_gpuclock = hw->gpu_clock_lock;
     g_ui.pwv_mhz = hw->cpu_mhz_limit > 0 ? hw->cpu_mhz_limit : hw->cpu_mhz_max;
+    g_ui.pwv_cputemp = pw_cputemp_base(hw);
     g_ui.pwv_cpuboost = hw->cpu_boost;
     g_ui.pwv_ppt_off = pw_lim_known ? hw->ppt_off : false;
     g_ui.ctl_mode_pick = false;
@@ -522,6 +568,7 @@ static void pw_nudge_row(int row, int dir)
     }
     case PW_CPUBOOST:
         g_ui.pwv_cpuboost = !g_ui.pwv_cpuboost;
+        g_ui.pw_touched |= PW_T_CPUBOOST;
         break;
     case PW_CPUFREQ: {
         int v = g_ui.pwv_mhz + 100 * dir;
@@ -531,6 +578,14 @@ static void pw_nudge_row(int row, int dir)
         g_ui.pw_touched |= PW_T_CPUFREQ;
         break;
     }
+    case PW_CPUTEMP:
+        if (g_ui.pwv_cputemp <= 0)
+            g_ui.pwv_cputemp = dir < 0 ? 85 : 90;
+        else
+            g_ui.pwv_cputemp = ut_clamp_i(g_ui.pwv_cputemp + dir,
+                                          CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+        g_ui.pw_touched |= PW_T_CPUTEMP;
+        break;
     default:
         break;
     }
@@ -614,6 +669,14 @@ static void pw_diff_summary(char *out, size_t n)
             snprintf(e, sizeof(e), "CPU →%d MHz", g_ui.pwv_mhz);
         sum_app(out, n, &off, e);
     }
+    if (wm & PW_W_CPUTEMP) {
+        int bct = pw_cputemp_base(hw);
+        if (bct > 0 && bct != g_ui.pwv_cputemp)
+            snprintf(e, sizeof(e), "Tctl %d→%d °C", bct, g_ui.pwv_cputemp);
+        else
+            snprintf(e, sizeof(e), "Tctl →%d °C", g_ui.pwv_cputemp);
+        sum_app(out, n, &off, e);
+    }
     if (wm & PW_W_CORES) {
         snprintf(e, sizeof(e), "cores: %d staged", cf_staged_n());
         sum_app(out, n, &off, e);
@@ -623,29 +686,34 @@ static void pw_diff_summary(char *out, size_t n)
 void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
 {
     int fails = 0;
+    unsigned wm = pw_write_mask(hw);
     pw_diff_summary(sum, sumn);
     ut_progress("power: applying");
 
-    if (pw_write_mask(hw) & PW_W_PROFILE) {
+    /* 1. Platform profile & asusd auto-profiles MUST run BEFORE SMU PPT /
+     * Tctl writes: both platform_profile and ctrl_set_asusd_auto (which
+     * invokes `asusctl profile set`) trigger ASUS EC to reset SMU limits. */
+    bool prof_changed = (wm & (PW_W_PROFILE | PW_W_AC | PW_W_BAT)) != 0;
+    if (wm & PW_W_PROFILE) {
         if (ctrl_set_profile(hw, (hw_profile_t)g_ui.pwv_profile) != 0)
             fails++;
+    }
+    if (wm & (PW_W_AC | PW_W_BAT)) {
+        int ac = (wm & PW_W_AC) ? g_ui.pwv_asusd_ac : -2;
+        int bat = (wm & PW_W_BAT) ? g_ui.pwv_asusd_bat : -2;
+        if (ctrl_set_asusd_auto(hw, ac, bat) != 0)
+            fails++;
+    }
+    if (wm & PW_W_PROFILE) {
         int enf = hw_asusd_enforced(hw);
         if (enf >= 0 && g_ui.pwv_profile != enf)
             strncat(sum, " · asusd will revert (auto on)", sumn - strlen(sum) - 1);
     }
-    if (pw_write_mask(hw) & PW_W_EPP) {
+    if (wm & PW_W_EPP) {
         if (ctrl_set_epp(hw, (hw_epp_t)g_ui.pwv_epp) != 0)
             fails++;
     }
-    if (pw_write_mask(hw) & PW_W_PPT_OFF) {
-        if (g_ui.pwv_ppt_off ? ctrl_ppt_off(hw) != 0 : ctrl_ppt_restore(hw) != 0)
-            fails++;
-    }
-    if (pw_write_mask(hw) & PW_W_PPT) {
-        if (ctrl_set_ppt(hw, g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt) != 0)
-            fails++;
-    }
-    if (pw_write_mask(hw) & PW_W_GPU) {
+    if (wm & PW_W_GPU) {
         if (g_ui.pwv_gpuclock > 0) {
             if (ctrl_gpu_clock_lock(hw, g_ui.pwv_gpuclock) != 0)
                 fails++;
@@ -653,13 +721,13 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
             fails++;
         }
     }
-    if (pw_write_mask(hw) & PW_W_BOOST) {
+    if (wm & PW_W_BOOST) {
         if (ctrl_set_cpu_boost(hw, g_ui.pwv_cpuboost) != 0)
             fails++;
     }
     int cf_ids[HW_CPU_MAX], cf_vals[HW_CPU_MAX], cf_n = 0;
     cf_capture_staged(hw, cf_ids, cf_vals, &cf_n);
-    if (pw_write_mask(hw) & PW_W_CPUFREQ) {
+    if (wm & PW_W_CPUFREQ) {
         if (ctrl_set_cpu_max_mhz(hw, g_ui.pwv_mhz) != 0)
             fails++;
     }
@@ -669,12 +737,31 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
         cf_apply_list(hw, cf_ids, cf_vals, cf_n, &cfails);
         fails += cfails;
     }
-    if (pw_write_mask(hw) & (PW_W_AC | PW_W_BAT)) {
-        int ac = (hw->asusd_ac != -2 && g_ui.pwv_asusd_ac != hw->asusd_ac)
-                     ? g_ui.pwv_asusd_ac : -2;
-        int bat = (hw->asusd_bat != -2 && g_ui.pwv_asusd_bat != hw->asusd_bat)
-                      ? g_ui.pwv_asusd_bat : -2;
-        if (ctrl_set_asusd_auto(hw, ac, bat) != 0)
+
+    /* 2. Settle EC profile transition before applying SMU PPT / Tctl caps */
+    if (prof_changed && (wm & (PW_W_PPT_OFF | PW_W_PPT | PW_W_CPUTEMP)))
+        usleep(250000);
+
+    if (wm & PW_W_PPT_OFF) {
+        if (g_ui.pwv_ppt_off ? ctrl_ppt_off(hw) != 0 : ctrl_ppt_restore(hw) != 0)
+            fails++;
+    }
+    if (wm & PW_W_PPT) {
+        int prc = ctrl_set_ppt(hw, g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+        if (prc != 0 && prof_changed) {
+            usleep(200000);
+            prc = ctrl_set_ppt(hw, g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+        }
+        if (prc != 0)
+            fails++;
+    }
+    if (wm & PW_W_CPUTEMP) {
+        int trc = ctrl_set_cpu_temp(hw, g_ui.pwv_cputemp);
+        if (trc != 0 && prof_changed) {
+            usleep(200000);
+            trc = ctrl_set_cpu_temp(hw, g_ui.pwv_cputemp);
+        }
+        if (trc != 0)
             fails++;
     }
     hw_refresh_live(hw);
@@ -699,6 +786,9 @@ static void pw_row_range(int row, char *out, size_t n)
         else
             out[0] = '\0';
         break;
+    case PW_CPUTEMP:
+        snprintf(out, n, "%d–%d °C", CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+        break;
     default:
         out[0] = '\0';
     }
@@ -707,7 +797,7 @@ static void pw_row_range(int row, char *out, size_t n)
 static bool pw_row_numeric(int row)
 {
     return row == PW_SPL || row == PW_SPPT || row == PW_FPPT ||
-           row == PW_GPUCLOCK || row == PW_CPUFREQ;
+           row == PW_GPUCLOCK || row == PW_CPUFREQ || row == PW_CPUTEMP;
 }
 
 static int pw_staged_value(int row)
@@ -718,6 +808,7 @@ static int pw_staged_value(int row)
     case PW_FPPT:     return g_ui.pwv_fppt;
     case PW_GPUCLOCK: return g_ui.pwv_gpuclock;
     case PW_CPUFREQ:  return g_ui.pwv_mhz;
+    case PW_CPUTEMP:  return g_ui.pwv_cputemp > 0 ? g_ui.pwv_cputemp : 85;
     default:          return 0;
     }
 }
@@ -761,6 +852,10 @@ static void pw_commit_typed(void)
         g_ui.pwv_mhz = v;
         g_ui.pw_touched |= PW_T_CPUFREQ;
         break;
+    case PW_CPUTEMP:
+        g_ui.pwv_cputemp = ut_clamp_i(v, CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+        g_ui.pw_touched |= PW_T_CPUTEMP;
+        break;
     default:
         return;
     }
@@ -775,9 +870,11 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
     if (w < 16 || r->h < 5)
         return;
 
-    char spl[56], sppt[56], fppt[56], gclk[56], cfq[56];
+    pw_sync_untouched(hw);
+
+    char spl[56], sppt[56], fppt[56], gclk[56], cfq[56], ctmp[56];
     char cb[32], lim[48], modev[80];
-    char rspl[24], rsppt[24], rfppt[24], rcfq[32];
+    char rspl[24], rsppt[24], rfppt[24], rcfq[32], rctmp[24];
     pw_refresh_limits();
     if (pw_lim_known) {
         snprintf(rspl,  sizeof(rspl),  "%d–%d", pw_smin, pw_smax);
@@ -790,14 +887,19 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
         snprintf(rcfq, sizeof(rcfq), "%d–%d", hw->cpu_mhz_min, hw->cpu_mhz_max);
     else
         rcfq[0] = '\0';
+    snprintf(rctmp, sizeof(rctmp), "%d–%d", CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
 
     bool ppt_touch = (g_ui.pw_touched & PW_T_PPT) != 0;
+    bool ct_touch  = (g_ui.pw_touched & PW_T_CPUTEMP) != 0;
     fmt_val_ppt(spl,  sizeof(spl),  hw->ppt_spl,  hw->ppt_set_spl,
                 hw->ppt_set_valid, g_ui.pwv_spl,  ppt_touch, rspl);
     fmt_val_ppt(sppt, sizeof(sppt), hw->ppt_sppt, hw->ppt_set_sppt,
                 hw->ppt_set_valid, g_ui.pwv_sppt, ppt_touch, rsppt);
     fmt_val_ppt(fppt, sizeof(fppt), hw->ppt_fppt, hw->ppt_set_fppt,
                 hw->ppt_set_valid, g_ui.pwv_fppt, ppt_touch, rfppt);
+    fmt_val_mem_int(ctmp, sizeof(ctmp), hw->cpu_temp_lim, hw->cpu_temp_set_c,
+                    hw->cpu_temp_set_valid, g_ui.pwv_cputemp, ct_touch,
+                    " °C", rctmp);
     {
         char lg[24], sg[24];
         if (hw->gpu_clock_lock > 0) snprintf(lg, sizeof(lg), "%d MHz", hw->gpu_clock_lock);
@@ -882,14 +984,14 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
     const char *vals[PW_ROWS] = {
         prof, acv, bav, epp, modev,
         "", spl, sppt, fppt, lim,
-        gclk, cb, cfq,
+        gclk, cb, cfq, ctmp,
     };
     static const char *const labels[PW_ROWS] = {
         "Platform profile", "AC auto-profile", "Battery auto-profile",
         "EPP preference", "Quick mode",
         "Presets", "SPL (sustained)", "SPPT (slow boost)", "FPPT (fast boost)",
         "PPT limits",
-        "GPU clock limit", "CPU boost", "CPU clock limit",
+        "GPU clock limit", "CPU boost", "CPU clock limit", "CPU temp limit",
     };
 
     char sum[160];

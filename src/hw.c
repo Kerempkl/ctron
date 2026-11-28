@@ -968,6 +968,41 @@ bool hw_ryzen_smu_ver_supported(unsigned ver)
     return ver == 0x00540208u;
 }
 
+int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
+                         unsigned *op_spl, unsigned *op_sppt,
+                         unsigned *op_fppt, unsigned *op_tctl)
+{
+    if (op_spl)  *op_spl  = 0;
+    if (op_sppt) *op_sppt = 0;
+    if (op_fppt) *op_fppt = 0;
+    if (op_tctl) *op_tctl = 0;
+
+    /* CODENAME_RAPHAEL (20) + IF_VERSION_11 (2): Zen 4 Dragon Range / Raphael
+     * (e.g. Ryzen 9 8940HX on FA608PP). MP1 opcodes verified against
+     * ryzenadj v0.19.0 FAM_RAPHAEL + ryzen_smu smu.c MP1_DETECT. */
+    if (codename == 20 && mp1_if_ver == 2) {
+        if (op_spl)  *op_spl  = 0x4fu;
+        if (op_sppt) *op_sppt = 0x5fu;
+        if (op_fppt) *op_fppt = 0x3eu;
+        if (op_tctl) *op_tctl = 0x3fu;
+        return 0;
+    }
+
+    /* Cezanne (14, IF_VERSION_12 = 3) and Rembrandt (11, e.g. Ryzen 7 7435HS
+     * on FA507NVR), Phoenix (21), HawkPoint (24) (IF_VERSION_13 = 4). */
+    if ((codename == 14 && mp1_if_ver == 3) ||
+        ((codename == 11 || codename == 21 || codename == 24) &&
+         mp1_if_ver == 4)) {
+        if (op_spl)  *op_spl  = 0x14u;
+        if (op_sppt) *op_sppt = 0x16u;
+        if (op_fppt) *op_fppt = 0x15u;
+        if (op_tctl) *op_tctl = 0x19u;
+        return 0;
+    }
+
+    return -1;
+}
+
 static int pm_read_w_mw(const unsigned char *pm, size_t off, float max_w)
 {
     float f = 0.0f;
@@ -978,38 +1013,77 @@ static int pm_read_w_mw(const unsigned char *pm, size_t off, float max_w)
     return -1;
 }
 
-/* ryzen_smu PM table parser (power rails + per-core temps & power).
+static int pm_read_v_mv(const unsigned char *pm, size_t off)
+{
+    float f = 0.0f;
+    memcpy(&f, pm + off, sizeof f);
+    /* Sleeping / disabled CCD cores read 0.000 V in pm_table — reject < 0.2 V
+     * so unpowered cores stay honest -1 ("--") instead of fake 0.00 V. */
+    if (f >= 0.2f && f <= 2.2f)
+        return (int)(f * 1000.0f + 0.5f);
+    return -1;
+}
+
+static int pm_read_lim_int(const unsigned char *pm, size_t off,
+                           float lo, float hi)
+{
+    float f = 0.0f;
+    memcpy(&f, pm + off, sizeof f);
+    if (f >= lo && f <= hi)
+        return (int)(f + 0.5f);
+    return -1;
+}
+
+/* ryzen_smu PM table parser (SMU limits + power/voltage rails + per-core).
  * Version-gated so an unknown AGESA layout never decodes garbage:
  *   0x00540208 (Raphael / Dragon Range / Dragon Range Refresh, 16-core):
- *     0x050 = VDDCR_VDD (CPU cores rail W), 0x054 = VDDCR_SOC (SoC/iGPU W),
- *     0x068 = SOCKET_POWER (total package W), 0x4a8 = CORE_POWER[16] (W),
- *     0x528 = CORE_TEMP[16] (°C) — all live-verified 2026-11-27 on FA608PP
- *     Ryzen 9 8940HX via core-pinned load tests. */
+ *     0x000 = STAPM_LIMIT (SPL W), 0x008 = PPT_LIMIT_FAST (FPPT W),
+ *     0x010 = PPT_LIMIT_SLOW (SPPT W), 0x028 = THM_LIMIT_CORE (Tctl °C),
+ *     0x050 = VDDCR_VDD (CPU cores W), 0x054 = VDDCR_SOC (SoC/iGPU W),
+ *     0x068 = SOCKET_POWER (package W), 0x0bc = VDDCR_VDD (V),
+ *     0x0d0 = VDDCR_SOC (V), 0x4a8 = CORE_POWER[16] (W),
+ *     0x4e8 = CORE_VOLTAGE[16] (V), 0x528 = CORE_TEMP[16] (°C) —
+ *     all live-verified on FA608PP Ryzen 9 8940HX. */
 int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
                           size_t pm_len, hw_smu_pm_t *out)
 {
     if (!out)
         return -1;
     out->pkg_mw = out->cores_mw = out->soc_mw = -1;
-    out->valid_temps = out->valid_pwrs = 0;
+    out->vdd_mv = out->soc_mv = -1;
+    out->spl_w = out->sppt_w = out->fppt_w = out->tctl_lim_c = -1;
+    out->valid_temps = out->valid_pwrs = out->valid_volts = 0;
     for (int i = 0; i < 16; i++) {
         out->core_temp_mc[i] = -1;
         out->core_pwr_mw[i] = -1;
+        out->core_volt_mv[i] = -1;
     }
     if (!pm || ver != 0x00540208u)
         return -1;
     if (pm_len < 0x528u + 16u * sizeof(float))
         return -1;
 
+    out->spl_w      = pm_read_lim_int(pm, 0x000u, 5.0f, 300.0f);
+    out->fppt_w     = pm_read_lim_int(pm, 0x008u, 5.0f, 350.0f);
+    out->sppt_w     = pm_read_lim_int(pm, 0x010u, 5.0f, 350.0f);
+    out->tctl_lim_c = pm_read_lim_int(pm, 0x028u, 40.0f, 115.0f);
+
     out->cores_mw = pm_read_w_mw(pm, 0x050u, 500.0f);
     out->soc_mw   = pm_read_w_mw(pm, 0x054u, 200.0f);
     out->pkg_mw   = pm_read_w_mw(pm, 0x068u, 500.0f);
+    out->vdd_mv   = pm_read_v_mv(pm, 0x0bcu);
+    out->soc_mv   = pm_read_v_mv(pm, 0x0d0u);
 
     for (int i = 0; i < 16; i++) {
         int pw = pm_read_w_mw(pm, 0x4a8u + (size_t)i * sizeof(float), 100.0f);
         if (pw >= 0) {
             out->core_pwr_mw[i] = pw;
             out->valid_pwrs++;
+        }
+        int mv = pm_read_v_mv(pm, 0x4e8u + (size_t)i * sizeof(float));
+        if (mv >= 0) {
+            out->core_volt_mv[i] = mv;
+            out->valid_volts++;
         }
         float f = 0.0f;
         memcpy(&f, pm + 0x528u + (size_t)i * sizeof(float), sizeof f);
@@ -1466,6 +1540,50 @@ static ssize_t read_bin_file(const char *path, unsigned char *buf, size_t cap)
     return (ssize_t)got;
 }
 
+int hw_smu_mp1_rsp(void)
+{
+    unsigned char rb[8];
+    if (read_bin_file("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd", rb, sizeof rb) < 4)
+        return -1;
+    uint32_t rsp = 0;
+    memcpy(&rsp, rb, sizeof rsp);
+    return (int)(rsp & 0x7fffffffu);
+}
+
+int hw_smu_limits_read_live(int *spl_w, int *sppt_w, int *fppt_w,
+                            int *tctl_c)
+{
+    if (spl_w)  *spl_w  = -1;
+    if (sppt_w) *sppt_w = -1;
+    if (fppt_w) *fppt_w = -1;
+    if (tctl_c) *tctl_c = -1;
+
+    unsigned char vb[8];
+    if (read_bin_file("/sys/kernel/ryzen_smu_drv/pm_table_version",
+                      vb, sizeof vb) < 4)
+        return -1;
+    uint32_t ver = 0;
+    memcpy(&ver, vb, sizeof ver);
+    if (!hw_ryzen_smu_ver_supported((unsigned)ver))
+        return -1;
+
+    unsigned char pm[4096];
+    ssize_t n = read_bin_file("/sys/kernel/ryzen_smu_drv/pm_table",
+                              pm, sizeof pm);
+    if (n <= 0)
+        return -1;
+
+    hw_smu_pm_t parsed;
+    if (hw_parse_ryzen_smu_pm((unsigned)ver, pm, (size_t)n, &parsed) != 0)
+        return -1;
+
+    if (spl_w)  *spl_w  = parsed.spl_w;
+    if (sppt_w) *sppt_w = parsed.sppt_w;
+    if (fppt_w) *fppt_w = parsed.fppt_w;
+    if (tctl_c) *tctl_c = parsed.tctl_lim_c;
+    return 0;
+}
+
 static void read_ryzen_smu_core_temps(hw_state_t *hw)
 {
     static unsigned s_ver;
@@ -1473,11 +1591,14 @@ static void read_ryzen_smu_core_temps(hw_state_t *hw)
 
     hw->has_core_temp = false;
     hw->has_core_pwr = false;
+    hw->has_core_volt = false;
     hw->cpu_pkg_mw = hw->cpu_cores_mw = hw->cpu_soc_mw = -1;
+    hw->cpu_vdd_mv = hw->cpu_soc_mv = -1;
     hw->ryzen_smu_pm_ver = s_ver;
     for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
         hw->core_temp_mc[i] = -1;
         hw->core_pwr_mw[i] = -1;
+        hw->core_volt_mv[i] = -1;
     }
     if (hw->core_n <= 0)
         return;
@@ -1509,6 +1630,7 @@ static void read_ryzen_smu_core_temps(hw_state_t *hw)
     if (n <= 0) {
         s_ver = 0; /* module unloaded or gone: re-probe later */
         hw->ryzen_smu_pm_ver = 0;
+        hw->smu_limits_live = false;
         s_retry_ms = ut_mono_ms();
         return;
     }
@@ -1520,6 +1642,19 @@ static void read_ryzen_smu_core_temps(hw_state_t *hw)
     hw->cpu_pkg_mw = parsed.pkg_mw;
     hw->cpu_cores_mw = parsed.cores_mw;
     hw->cpu_soc_mw = parsed.soc_mw;
+    hw->cpu_vdd_mv = parsed.vdd_mv;
+    hw->cpu_soc_mv = parsed.soc_mv;
+
+    if (parsed.spl_w > 0 && parsed.sppt_w > 0 && parsed.fppt_w > 0) {
+        hw->ppt_spl = parsed.spl_w;
+        hw->ppt_sppt = parsed.sppt_w;
+        hw->ppt_fppt = parsed.fppt_w;
+        hw->smu_limits_live = true;
+    }
+    if (parsed.tctl_lim_c > 0) {
+        hw->cpu_temp_lim = parsed.tctl_lim_c;
+        hw->smu_limits_live = true;
+    }
 
     for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
         int cid = hw->core_phys[i];
@@ -1531,6 +1666,10 @@ static void read_ryzen_smu_core_temps(hw_state_t *hw)
             if (parsed.core_pwr_mw[cid] >= 0) {
                 hw->core_pwr_mw[i] = parsed.core_pwr_mw[cid];
                 hw->has_core_pwr = true;
+            }
+            if (parsed.core_volt_mv[cid] >= 0) {
+                hw->core_volt_mv[i] = parsed.core_volt_mv[cid];
+                hw->has_core_volt = true;
             }
         }
     }
@@ -1913,6 +2052,9 @@ void hw_init(hw_state_t *hw)
     hw->bat_a_ma = -1;
     hw->nv_boost = -1;
     hw->nv_temp = -1;
+    hw->cpu_temp_lim = -1;
+    hw->smu_codename = -1;
+    hw->smu_mp1_ver = -1;
     hw->asusd_ac = -2;   /* unknown until asusd.ron is parsed */
     hw->asusd_bat = -2;
     hw->load1 = hw->load5 = hw->load15 = -1;
@@ -1971,15 +2113,24 @@ void hw_init(hw_state_t *hw)
     hw->has_kbd_led    = ut_path_exists("/sys/class/leds/asus::kbd_backlight/brightness");
 
     /* PPT write interface (probe, no sudo): official armoury attribute
-     * first; on FA608PP it is ENODEV and the legacy nb-wmi nodes are
-     * accepted-but-ignored, so ryzenadj (field-verified 2026-10-08) is
-     * the working fallback when installed */
+     * first; next native ryzen_smu MP1 mailbox when loaded on supported
+     * silicon (kernel amd_smu_mutex + live pm_table read-back, no external
+     * binary needed); then ryzenadj fallback; else legacy nb-wmi. */
     hw->ppt_mode = HW_PPT_LEGACY;
+    hw->smu_codename = ut_read_int("/sys/kernel/ryzen_smu_drv/codename");
+    hw->smu_mp1_ver  = ut_read_int("/sys/kernel/ryzen_smu_drv/mp1_if_version");
     {
         char probe[32];
+        unsigned op_spl, op_sppt, op_fppt, op_tctl;
         if (hw_armoury_read("ppt_pl1_spl", probe, sizeof(probe)) == 0 &&
             probe[0])
             hw->ppt_mode = HW_PPT_ARMOURY;
+        else if (ut_path_exists("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd") &&
+                 ut_path_exists("/sys/kernel/ryzen_smu_drv/smu_args") &&
+                 hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
+                                      &op_spl, &op_sppt, &op_fppt,
+                                      &op_tctl) == 0)
+            hw->ppt_mode = HW_PPT_RYZEN_SMU;
         else if (ut_have_cmd("ryzenadj"))
             hw->ppt_mode = HW_PPT_RYZENADJ;
     }
@@ -1994,21 +2145,26 @@ void hw_init(hw_state_t *hw)
     cpu_limits_sweep(hw, true);
     for (int i = 0; i < HW_CPU_MAX; i++) {
         hw->core_util[i] = hw->core_mhz[i] = -1;
-        hw->core_temp_mc[i] = hw->core_pwr_mw[i] = -1;
+        hw->core_temp_mc[i] = hw->core_pwr_mw[i] = hw->core_volt_mv[i] = -1;
     }
     hw->has_core_temp = false;
     hw->has_core_pwr = false;
+    hw->has_core_volt = false;
     hw->cpu_pkg_mw = hw->cpu_cores_mw = hw->cpu_soc_mw = -1;
+    hw->cpu_vdd_mv = hw->cpu_soc_mv = -1;
     hw->busiest_util = -1;
     hw_topology_build(hw);
+    read_ryzen_smu_core_temps(hw);
 
     fan_hwmon_read(hw);
     hw->fan_cpu_stock = hw->fan_cpu;
     hw->fan_gpu_stock = hw->fan_gpu;
 
-    hw->ppt_spl  = ppt_from_node("ppt_pl1_spl");
-    hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
-    hw->ppt_fppt = ppt_from_node("ppt_fppt");
+    if (!hw->smu_limits_live) {
+        hw->ppt_spl  = ppt_from_node("ppt_pl1_spl");
+        hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
+        hw->ppt_fppt = ppt_from_node("ppt_fppt");
+    }
     int v = nbwmi_read("nv_dynamic_boost");
     hw->nv_boost = (v >= 5 && v <= 90) ? v : -1;
     v = nbwmi_read("nv_temp_target");
@@ -2628,9 +2784,11 @@ void hw_refresh_live(hw_state_t *hw)
     fan_hwmon_read(hw);
     hw_asusd_auto_read(hw);
 
-    hw->ppt_spl  = ppt_from_node("ppt_pl1_spl");
-    hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
-    hw->ppt_fppt = ppt_from_node("ppt_fppt");
+    if (!hw->smu_limits_live) {
+        hw->ppt_spl  = ppt_from_node("ppt_pl1_spl");
+        hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
+        hw->ppt_fppt = ppt_from_node("ppt_fppt");
+    }
     int v = nbwmi_read("nv_dynamic_boost");
     if (v >= 5 && v <= 90)
         hw->nv_boost = v;

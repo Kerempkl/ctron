@@ -5,7 +5,34 @@
 
 ---
 
-## Latest session — 2026-11-27 (Expanded `5 Telemetry` CPU detail: `ryzen_smu` CPU/SoC power rails + per-core watts)
+## Latest session — 2026-11-28 (Native `ryzen_smu` SMU write backend + live limit read-back + `--cpu-temp` (`Tctl`) + per-core/rail voltage telemetry + profile-order clobber fix)
+
+**Antigravity / Kerempkl / FA608PP** — user reported severe CPU overheating under heavy multi-core load on 2-CCD (`97–99 °C` on Linux vs `95 °C` @ `0.815 V` / `105 W` on Windows), intermittent PPT enforcement ("watt limitler bazen uygulanıyormuş gibi hissettirmiyor"), asked to add a CPU temperature ceiling (`Tctl`), asked whether mandatory `ryzenadj` dependency could be eliminated, and requested CPU core voltage telemetry in `ctron`. Live hardware audit on FA608PP (`ryzen_smu` `0.1.7`, `codename = 20`, `mp1_if_version = 2`, `pm_table_version = 0x00540208`) uncovered all root causes and verified exact `pm_table` + MP1 mailbox contracts:
+
+- **Root causes found & fixed:**
+  1. On FA608PP, `asus-armoury` returns `ENODEV` and `amd_pmf` is absent, leaving SMU at `135 W FPPT / 115 W SPPT / 100 W SPL` + `95 °C THM_LIMIT_CORE` PI overshoot (`97–99 °C`) unless capped via SMU `PPT` + `Tctl`.
+  2. `pw_apply_writes()` (`src/ui/panel_workspace.c`) previously called `ctrl_set_asusd_auto()` (`asusctl profile set`) *after* `ctrl_set_ppt()`, and `profile_import()` / `mode_apply()` did not re-assert SMU limits after EC profile transitions — silently clobbering freshly written PPT limits! In addition, `hw_refresh_live()` overwrote `hw->ppt_*` with `-1` from `asus-nb-wmi` (`5`).
+  3. GPU fan at idle (`53 °C`) was pinned to `2800 RPM` because `pwm2_auto_point*` held a flat `53 PWM` custom curve (`ctron --fan stock` or `2 Fans` → `m` restores factory curve).
+- **Native `ryzen_smu` SMU backend & live read-back (`src/util.{h,c}`, `src/hw.{h,c}`, `src/control.{h,c}`, `contrib/ctron-ppt`):**
+  - Added `ut_write_bin()`, `ut_priv_write_bin()`, `ut_write_bytes_via_argv()`, pure `hw_ryzen_smu_mp1_ops()` (codename-gated for Raphael/Dragon Range `20/2` → `0x4f/0x5f/0x3e/0x3f` and Rembrandt/Cezanne/Phoenix/HawkPoint `11|14|21|24` → `0x14/0x16/0x15/0x19`), `ctrl_smu_mp1_pack()`, and `HW_PPT_RYZEN_SMU` (direct binary sysfs → `ctron-ppt` → `sudo -n tee` → optional `ryzenadj` fallback).
+  - Extended `hw_parse_ryzen_smu_pm()` (`0x00540208`) with live `SPL` (`0x000`), `FPPT` (`0x008`), `SPPT` (`0x010`), and `THM_LIMIT_CORE` (`0x028`), plus `hw_smu_limits_read_live()` so `ctrl_set_ppt()` and `ctrl_set_cpu_temp()` verify writes by reading back (`±1 W` / `±1 °C` across `pm_jiffies` gate). Raised fallback clamp maxima to `120/135/150 W` so stock `100/115/135 W` is representable.
+- **CPU temperature limit (`--cpu-temp <60..95|off>`) & profile-order fix (`src/cmds.c`, `src/modes.{h,c}`, `src/profile.{h,c}`, `src/settings.c`, `src/ui/panel_workspace.c`, `src/ui/panel_profiles.c`, `src/main.c`, `man/ctron.1`, `completions/`):**
+  - Added `PW_CPUTEMP` (`CPU temp limit`) in `1 Power`, `SF_CPU_TEMP` in `4 Snapshots`, `cpu-temp` in `cmds.c` / `modes.ini` (`MS_CPUTEMP`) / `.ctr` `[power]`, same-boot `last_cpu_temp` in `settings.ini`, and `pw_sync_untouched()` so external `Fn+F5` transitions update live SMU limits in `1 Power` without phantom dirty flags.
+  - Reordered `pw_apply_writes()` and added post-profile settle/re-assert in `pw_apply_writes()`, `profile_import()`, and `mode_apply()` so SMU `PPT` and `Tctl` always land *after* `platform_profile` / `asusctl`.
+- **CPU core & rail voltage telemetry (`src/hw.{h,c}`, `src/telem.h`, `src/ui/panel_telem_full.c`, `src/main.c`):**
+  - Added live `VDDCR_VDD` (`0x0bc`), `VDDCR_SOC` (`0x0d0`), and `CORE_VOLTAGE[0..15]` (`0x4e8`, mapping `0.000 V` sleeping/disabled cores honestly to `-1` / `--`).
+  - Added `TS_CPU_VOLT_MV` (`VCORE` `%.3f V` with `MIN / AVG / MAX` + `ZN_VOLT`), `SoC %.3f V` + `Tctl lim` in `── hardware ──`, per-core `VOLT` column (`%.3fV` at `160×50`, `%.2fV` at `120×36`), and `CPU SMU` / `cpu_smu` voltage output in `--status [--json]`.
+- **Verification:**
+  - `make`, `make HARDEN=1 LTO=1`, `make CC=clang`, UBSan+ASan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green (`core tests ok`, `test_daeboard ok`).
+  - `clang --analyze` 0 findings; `nm -u build/ctron` 0 `popen`/`pclose`/`system` symbols; `make check-help`, `make check-version` (`0.14.0`), `make comptest` (bash/zsh/fish 3 × 61/61) green; live `--doctor [--json]` and `--status [--json]` verified on FA608PP; `make tuitest` **15/15 flows PASS** (including 1-CCD topology compatibility).
+
+Signed: **Antigravity** — native `ryzen_smu` SMU writes + live read-back, `--cpu-temp` (`Tctl`), core/rail voltage telemetry, and profile-clobber fix.
+
+**Independent verification before commit (ZCode / Kerempkl / FA608PP, 2026-11-28):** clean rebuild warning-free (`-Wall -Wextra`); `make test` green (`core tests ok`, `test_daeboard ok`, incl. new `check_smu_native_cputemp_and_volt`); live `--doctor` resolves `ppt iface = ryzen_smu MP1 mailbox (live pm_table read-back)`, `--status` shows live PPT `100/115/135 W`, Tctl `limit 95 °C`, `CPU SMU pkg/cores/SoC + V`, and `--status --json` parses with `cpu_limit_c` / `cpu_smu`; `make check-version` (`0.14.0`), `make check-help`, `make comptest` (bash/zsh/fish 3 × 61/61) and `make tuitest` (all flows) PASS; `nm -u build/ctron` still zero `popen`/`pclose`/`system`. No SMU writes were performed during verification (read-only probes + unit tests only). Committed as one feature commit.
+
+---
+
+## Previous session — 2026-11-27 (Expanded `5 Telemetry` CPU detail: `ryzen_smu` CPU/SoC power rails + per-core watts)
 
 **Antigravity / Kerempkl / FA608PP** — following up on `e141501`, the user noticed `btop` reporting separate CPU and iGPU watt readings (via `cap_dac_read_search,cap_perfmon=ep` on `/usr/bin/btop` reading root-only `0400` RAPL `energy_uj` plus `amdgpu` `power1_input`) and asked to add honest rootless CPU power breakdown to `ctron`. Live audit of the already-loaded `ryzen_smu` PM table (`0x00540208`, `0x8d0` B, mode `0444`, zero sudo) cross-checked against `V × A` rail telemetry and core-pinned load tests (`cpu2` → `9.81 W`, `cpu12` → `9.96 W`, idle cores `0.05–0.09 W`) verified five additional power fields: `0x050` `VDDCR_VDD` (CPU cores rail), `0x054` `VDDCR_SOC` (SoC / I/O-die + iGPU rail), `0x068` `SOCKET_POWER` (total package), and `0x4a8` `CORE_POWER[0..15]`.
 

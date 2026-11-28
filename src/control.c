@@ -9,6 +9,7 @@
 
 #include <errno.h>
 #include <glob.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -485,12 +486,178 @@ void ctrl_ppt_wrapper_argv(const char *path, int spl, int sppt, int fppt,
     av[6] = NULL;
 }
 
+void ctrl_smu_mp1_pack(unsigned op, unsigned arg0,
+                       unsigned char args_out[24],
+                       unsigned char cmd_out[4])
+{
+    uint32_t a0 = (uint32_t)arg0;
+    uint32_t cmd = (uint32_t)op;
+    memset(args_out, 0, 24);
+    memcpy(args_out, &a0, sizeof a0);
+    memcpy(cmd_out, &cmd, sizeof cmd);
+}
+
+void ctrl_tctl_ryzen_argv(const char *path, int celsius,
+                          const char *av[6], char buf[16])
+{
+    snprintf(buf, 16, "%d", celsius);
+    av[0] = "sudo";
+    av[1] = "-n";
+    av[2] = path && path[0] ? path : "ryzenadj";
+    av[3] = "-f";
+    av[4] = buf;
+    av[5] = NULL;
+}
+
+void ctrl_tctl_wrapper_argv(const char *path, int celsius,
+                            const char *av[6], char buf[16])
+{
+    snprintf(buf, 16, "%d", celsius);
+    av[0] = "sudo";
+    av[1] = "-n";
+    av[2] = path && path[0] ? path : CTRON_PPT_WRAPPER;
+    av[3] = "tctl";
+    av[4] = buf;
+    av[5] = NULL;
+}
+
+#define RYZEN_SMU_ARGS "/sys/kernel/ryzen_smu_drv/smu_args"
+#define RYZEN_SMU_MP1  "/sys/kernel/ryzen_smu_drv/mp1_smu_cmd"
+
+static bool s_smu_tee_dead;
+
+static int smu_mp1_check_rsp(void)
+{
+    int rsp = hw_smu_mp1_rsp();
+    /* rsp == 1 is SMU_Return_OK; < 0 means unreadable (defer to pm_table) */
+    return (rsp < 0 || rsp == 1) ? 0 : -1;
+}
+
+static int smu_mp1_send_direct(unsigned op, unsigned arg0)
+{
+    unsigned char args_buf[24], cmd_buf[4];
+    ctrl_smu_mp1_pack(op, arg0, args_buf, cmd_buf);
+    if (ut_write_bin(RYZEN_SMU_ARGS, args_buf, sizeof args_buf) != 0)
+        return -1;
+    if (ut_write_bin(RYZEN_SMU_MP1, cmd_buf, sizeof cmd_buf) != 0)
+        return -1;
+    return smu_mp1_check_rsp();
+}
+
+static int smu_mp1_send_tee(unsigned op, unsigned arg0)
+{
+    if (s_smu_tee_dead)
+        return -1;
+    unsigned char args_buf[24], cmd_buf[4];
+    ctrl_smu_mp1_pack(op, arg0, args_buf, cmd_buf);
+    const char *av_args[] = {
+        "timeout", "-k1", "3", "sudo", "-n", "tee", RYZEN_SMU_ARGS, NULL
+    };
+    const char *av_cmd[] = {
+        "timeout", "-k1", "3", "sudo", "-n", "tee", RYZEN_SMU_MP1, NULL
+    };
+    if (ut_write_bytes_via_argv(av_args, args_buf, sizeof args_buf) != 0) {
+        s_smu_tee_dead = true;
+        return -1;
+    }
+    if (ut_write_bytes_via_argv(av_cmd, cmd_buf, sizeof cmd_buf) != 0) {
+        s_smu_tee_dead = true;
+        return -1;
+    }
+    return smu_mp1_check_rsp();
+}
+
+static int ppt_try_ryzenadj(int spl, int sppt, int fppt)
+{
+    static const char *const paths[] = {
+        "/usr/bin/ryzenadj", "/usr/sbin/ryzenadj", "ryzenadj",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        if (paths[i][0] == '/' && access(paths[i], X_OK) != 0)
+            continue;
+        if (paths[i][0] != '/' && !ut_have_cmd(paths[i]))
+            continue;
+        const char *av[10];
+        char bufs[3][16];
+        ctrl_ppt_ryzen_argv(paths[i], spl, sppt, fppt, av, bufs);
+        if (ut_exec_argv(av, NULL, 0) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+static int tctl_try_ryzenadj(int celsius)
+{
+    static const char *const paths[] = {
+        "/usr/bin/ryzenadj", "/usr/sbin/ryzenadj", "ryzenadj",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        if (paths[i][0] == '/' && access(paths[i], X_OK) != 0)
+            continue;
+        if (paths[i][0] != '/' && !ut_have_cmd(paths[i]))
+            continue;
+        const char *av[6];
+        char buf[16];
+        ctrl_tctl_ryzen_argv(paths[i], celsius, av, buf);
+        if (ut_exec_argv(av, NULL, 0) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+/* Verify SMU PPT limits via live pm_table read-back (Rule 4).
+ * Returns 1 when verified, 0 when pm_table is absent/unverified version,
+ * -1 when live pm_table disagrees after retries. */
+static int smu_verify_ppt(int spl, int sppt, int fppt,
+                          int *ls_out, int *lp_out, int *lf_out)
+{
+    int ls = -1, lp = -1, lf = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        /* Clear ryzen_smu's 1-jiffy pm_jiffies refresh gate before reading */
+        usleep(attempt == 0 ? 20000 : 40000);
+        if (hw_smu_limits_read_live(&ls, &lp, &lf, NULL) != 0) {
+            if (ls_out) *ls_out = -1;
+            if (lp_out) *lp_out = -1;
+            if (lf_out) *lf_out = -1;
+            return 0;
+        }
+        if (ls <= 0 || lp <= 0 || lf <= 0)
+            return 0;
+        if (abs(ls - spl) <= 1 && abs(lp - sppt) <= 1 && abs(lf - fppt) <= 1) {
+            if (ls_out) *ls_out = ls;
+            if (lp_out) *lp_out = lp;
+            if (lf_out) *lf_out = lf;
+            return 1;
+        }
+    }
+    if (ls_out) *ls_out = ls;
+    if (lp_out) *lp_out = lp;
+    if (lf_out) *lf_out = lf;
+    return -1;
+}
+
+static int smu_verify_tctl(int celsius, int *lt_out)
+{
+    int lt = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        usleep(attempt == 0 ? 20000 : 40000);
+        if (hw_smu_limits_read_live(NULL, NULL, NULL, &lt) != 0) {
+            if (lt_out) *lt_out = -1;
+            return 0;
+        }
+        if (lt <= 0)
+            return 0;
+        if (abs(lt - celsius) <= 1) {
+            if (lt_out) *lt_out = lt;
+            return 1;
+        }
+    }
+    if (lt_out) *lt_out = lt;
+    return -1;
+}
+
 /* one PPT write through the resolved interface (hw->ppt_mode). Values
- * arrive already clamped and ordered. ryzenadj invocation paths are
- * tried in order: the sudoers rule must match the invoked path
- * LITERALLY (Arch merged-usr keeps /usr/sbin a symlink to bin — same
- * inode, but sudoers matching is by string), then the bare name as a
- * portable last resort (sudo resolves it via its own secure_path). */
+ * arrive already clamped and ordered. */
 static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
 {
     switch (hw->ppt_mode) {
@@ -509,16 +676,21 @@ static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
         }
         return rc;
     }
-    case HW_PPT_RYZENADJ: {
+    case HW_PPT_RYZEN_SMU: {
+        unsigned op_spl, op_sppt, op_fppt;
+        if (hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
+                                 &op_spl, &op_sppt, &op_fppt, NULL) != 0)
+            return -1;
+        /* 1. Direct group-writable sysfs (ctron.tmpfiles.conf: 0 forks) */
+        if (smu_mp1_send_direct(op_spl,  (unsigned)(spl  * 1000)) == 0 &&
+            smu_mp1_send_direct(op_sppt, (unsigned)(sppt * 1000)) == 0 &&
+            smu_mp1_send_direct(op_fppt, (unsigned)(fppt * 1000)) == 0)
+            return 0;
         if (!ut_sudo_fallback_allowed()) {
             ut_priv_denied_mark();
             return -1;
         }
-        /* SECURITY.md §4.3: the three-integers wrapper is tried first
-         * when installed and executable — the sudoers surface then
-         * shrinks to exactly three watt values instead of every
-         * ryzenadj flag. Missing wrapper or a denied sudo rule falls
-         * through to the direct candidates below. */
+        /* 2. Root-owned ctron-ppt wrapper (SECURITY.md §4.3) */
         if (access(CTRON_PPT_WRAPPER, X_OK) == 0) {
             const char *av[7];
             char bufs[3][16];
@@ -527,16 +699,32 @@ static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
             if (ut_exec_argv(av, NULL, 0) == 0)
                 return 0;
         }
-        static const char *const paths[] = {
-            "/usr/bin/ryzenadj", "/usr/sbin/ryzenadj", "ryzenadj",
-        };
-        for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
-            const char *av[10];
+        /* 3. Binary-safe sudo -n tee to ryzen_smu_drv/{smu_args,mp1_smu_cmd} */
+        if (smu_mp1_send_tee(op_spl,  (unsigned)(spl  * 1000)) == 0 &&
+            smu_mp1_send_tee(op_sppt, (unsigned)(sppt * 1000)) == 0 &&
+            smu_mp1_send_tee(op_fppt, (unsigned)(fppt * 1000)) == 0)
+            return 0;
+        /* 4. Legacy sudoers fallback to ryzenadj when installed */
+        if (ppt_try_ryzenadj(spl, sppt, fppt) == 0)
+            return 0;
+        ut_priv_denied_mark();
+        return -1;
+    }
+    case HW_PPT_RYZENADJ: {
+        if (!ut_sudo_fallback_allowed()) {
+            ut_priv_denied_mark();
+            return -1;
+        }
+        if (access(CTRON_PPT_WRAPPER, X_OK) == 0) {
+            const char *av[7];
             char bufs[3][16];
-            ctrl_ppt_ryzen_argv(paths[i], spl, sppt, fppt, av, bufs);
+            ctrl_ppt_wrapper_argv(CTRON_PPT_WRAPPER, spl, sppt, fppt,
+                                  av, bufs);
             if (ut_exec_argv(av, NULL, 0) == 0)
                 return 0;
         }
+        if (ppt_try_ryzenadj(spl, sppt, fppt) == 0)
+            return 0;
         ut_priv_denied_mark();
         return -1;
     }
@@ -550,19 +738,26 @@ static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
     }
 }
 
-static void ppt_log_ok(const hw_state_t *hw, int spl, int sppt, int fppt)
+static void ppt_log_ok(const hw_state_t *hw, int spl, int sppt, int fppt,
+                       bool verified)
 {
     switch (hw->ppt_mode) {
     case HW_PPT_ARMOURY:
         ut_log("ppt: %d/%d/%d W via armoury", spl, sppt, fppt);
         break;
+    case HW_PPT_RYZEN_SMU:
+        if (verified)
+            ut_log("ppt: %d/%d/%d W via ryzen_smu (verified)", spl, sppt, fppt);
+        else
+            ut_log("ppt: %d/%d/%d W via ryzen_smu (re-apply after reboot/profile change)",
+                   spl, sppt, fppt);
+        break;
     case HW_PPT_RYZENADJ:
-        /* Dragon Range exposes no SMU read-back (monitoring table
-         * unsupported): field-verified 2026-10-08, never claimed live.
-         * SMU limits are volatile — a reboot, suspend or platform
-         * profile change can silently clear them; re-apply after. */
-        ut_log("ppt: %d/%d/%d W via ryzenadj (no read-back on this platform "
-               "— re-apply after reboot/profile change)", spl, sppt, fppt);
+        if (verified)
+            ut_log("ppt: %d/%d/%d W via ryzenadj (verified)", spl, sppt, fppt);
+        else
+            ut_log("ppt: %d/%d/%d W via ryzenadj (no read-back on this platform "
+                   "— re-apply after reboot/profile change)", spl, sppt, fppt);
         break;
     default:
         ut_log("ppt: %d/%d/%d W via legacy nb-wmi (unverifiable on this "
@@ -576,11 +771,12 @@ bool ctrl_ppt_limits(const hw_state_t *hw,
                      int *fppt_min, int *fppt_max)
 {
     (void)hw;
-    /* Try firmware-attributes limits first. */
+    /* Try firmware-attributes limits first; generic fallback maxima cover
+     * Dragon Range stock Performance limits (100/115/135 W on FA608PP). */
     struct { const char *attr; int *min, *max; int dmin, dmax; } req[] = {
-        { "ppt_pl1_spl",  spl_min,  spl_max,  15,  90 },
-        { "ppt_pl2_sppt", sppt_min, sppt_max, 35, 120 },
-        { "ppt_pl3_fppt", fppt_min, fppt_max, 35, 120 },
+        { "ppt_pl1_spl",  spl_min,  spl_max,  15, 120 },
+        { "ppt_pl2_sppt", sppt_min, sppt_max, 35, 135 },
+        { "ppt_pl3_fppt", fppt_min, fppt_max, 35, 150 },
     };
     int fw_max_n = 0;
     for (size_t i = 0; i < sizeof(req) / sizeof(req[0]); i++) {
@@ -622,20 +818,105 @@ int ctrl_set_ppt(hw_state_t *hw, int spl, int sppt, int fppt)
 
     int rc = ppt_write(hw, spl, sppt, fppt);
     if (rc == 0) {
-        hw->ppt_spl = spl;
-        hw->ppt_sppt = sppt;
-        hw->ppt_fppt = fppt;
+        int ls = -1, lp = -1, lf = -1;
+        int vrc = smu_verify_ppt(spl, sppt, fppt, &ls, &lp, &lf);
+        if (vrc < 0) {
+            if (ls > 0 && lp > 0 && lf > 0) {
+                hw->ppt_spl = ls;
+                hw->ppt_sppt = lp;
+                hw->ppt_fppt = lf;
+                hw->smu_limits_live = true;
+            }
+            ut_log("ppt: %d/%d/%d W verify FAILED (SMU live %d/%d/%d W)",
+                   spl, sppt, fppt, ls, lp, lf);
+            return -1;
+        }
+        hw->ppt_spl  = (vrc > 0 && ls > 0) ? ls : spl;
+        hw->ppt_sppt = (vrc > 0 && lp > 0) ? lp : sppt;
+        hw->ppt_fppt = (vrc > 0 && lf > 0) ? lf : fppt;
+        if (vrc > 0)
+            hw->smu_limits_live = true;
         hw->ppt_off = false;
         hw->ppt_set_valid = true;
-        hw->ppt_set_spl = spl;
-        hw->ppt_set_sppt = sppt;
-        hw->ppt_set_fppt = fppt;
+        hw->ppt_set_spl = hw->ppt_spl;
+        hw->ppt_set_sppt = hw->ppt_sppt;
+        hw->ppt_set_fppt = hw->ppt_fppt;
         hw->ppt_set_off = false;
-        ppt_log_ok(hw, spl, sppt, fppt);
+        ppt_log_ok(hw, hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt, vrc > 0);
     } else if (!ut_sudo_fallback_allowed()) {
         ut_log("ppt: FAILED (disabled by write_pref=no sudo)");
     } else {
         ut_log("ppt: FAILED (needs the sudoers rule for the write path — see --doctor)");
+    }
+    return rc;
+}
+
+static int tctl_write(hw_state_t *hw, int celsius)
+{
+    unsigned op_tctl = 0;
+    bool have_smu = ut_path_exists(RYZEN_SMU_MP1) &&
+                    ut_path_exists(RYZEN_SMU_ARGS) &&
+                    hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
+                                         NULL, NULL, NULL, &op_tctl) == 0;
+    if (have_smu && smu_mp1_send_direct(op_tctl, (unsigned)celsius) == 0)
+        return 0;
+
+    if (!ut_sudo_fallback_allowed()) {
+        if (have_smu || ut_have_cmd("ryzenadj") || access(CTRON_PPT_WRAPPER, X_OK) == 0)
+            ut_priv_denied_mark();
+        return -1;
+    }
+
+    if (access(CTRON_PPT_WRAPPER, X_OK) == 0) {
+        const char *av[6];
+        char buf[16];
+        ctrl_tctl_wrapper_argv(CTRON_PPT_WRAPPER, celsius, av, buf);
+        if (ut_exec_argv(av, NULL, 0) == 0)
+            return 0;
+    }
+    if (have_smu && smu_mp1_send_tee(op_tctl, (unsigned)celsius) == 0)
+        return 0;
+    if (tctl_try_ryzenadj(celsius) == 0)
+        return 0;
+
+    if (have_smu || ut_have_cmd("ryzenadj") || access(CTRON_PPT_WRAPPER, X_OK) == 0)
+        ut_priv_denied_mark();
+    return -1;
+}
+
+int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
+{
+    celsius = ut_clamp_i(celsius, CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+    int rc = tctl_write(hw, celsius);
+    if (rc == 0) {
+        int lt = -1;
+        int vrc = smu_verify_tctl(celsius, &lt);
+        if (vrc < 0) {
+            if (lt > 0) {
+                hw->cpu_temp_lim = lt;
+                hw->smu_limits_live = true;
+            }
+            ut_log("cpu temp limit: %d°C verify FAILED (SMU live %d°C)",
+                   celsius, lt);
+            return -1;
+        }
+        hw->cpu_temp_lim = (vrc > 0 && lt > 0) ? lt : celsius;
+        if (vrc > 0)
+            hw->smu_limits_live = true;
+        hw->cpu_temp_set_valid = true;
+        hw->cpu_temp_set_c = hw->cpu_temp_lim;
+        if (vrc > 0)
+            ut_log("cpu temp limit: %d°C via ryzen_smu (verified)",
+                   hw->cpu_temp_lim);
+        else
+            ut_log("cpu temp limit: %d°C (re-apply after reboot/profile change)",
+                   celsius);
+    } else if (!ut_sudo_fallback_allowed()) {
+        ut_log("cpu temp limit: FAILED (disabled by write_pref=no sudo)");
+    } else if (hw->ppt_mode != HW_PPT_RYZEN_SMU && !ut_have_cmd("ryzenadj")) {
+        ut_log("cpu temp limit: FAILED (needs ryzen_smu kernel module or ryzenadj)");
+    } else {
+        ut_log("cpu temp limit: FAILED (needs the sudoers rule — see --doctor)");
     }
     return rc;
 }

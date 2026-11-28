@@ -184,6 +184,7 @@ ctron --fan-curve cpu 40,60,80 80,140,220
 ctron --fan cpu on                # custom curve on that fan
 ctron --ppt Q45                   # quick presets, or B60 / P80
 ctron --ppt 45,35,54              # explicit SPL,SPPT,FPPT (W)
+ctron --cpu-temp 85               # CPU thermal ceiling (60..95 °C, or off = 95)
 ctron --gpu-clock 1400            # NVIDIA core-clock lock
 ctron --freq ccd 1 3500           # per-CCD ceiling (or: core 4 5386)
 ctron --battery-oneshot           # charge to full once
@@ -225,6 +226,7 @@ Hardware (key = value pairs, same as mode steps):
   --battery <20..100>     charge limit
   --battery-oneshot       charge to full once
   --ppt Q45|B60|P80|<spl>,<sppt>,<fppt>|off|on
+  --cpu-temp <60..95|off> CPU thermal limit (Tctl)
   --nv-boost <5..25 W>    NVIDIA dynamic boost
   --nv-temp <75..87 C>    NVIDIA temp target
   --gpu-clock <mhz>|reset NVIDIA core-clock lock
@@ -255,15 +257,17 @@ edited from the TUI (**`,` → CLI SHORTCUTS**) or with `ctron mode add`:
 steps = profile performance, ppt P80, fan cool, hz max
 ```
 
-PPT notes: on locked-PPT laptops writing needs `ryzenadj` (the sudoers
-rule must name the literal path, e.g. `/usr/bin/ryzenadj`), and SMU
-limits are **volatile** — re-apply after reboot / profile changes.
-Within the same boot (`boot_id`), `ctron` remembers the last applied PPT
-and GPU clock lock and displays them as `(set)` without auto-writing on
-TUI open; to apply a snapshot automatically at login or resume, select a
-**Boot snapshot** in `,` Preferences (off by default) and enable the
-optional oneshot unit `contrib/ctron-startup.service` (or
-`contrib/ctron-resume@.service`).
+PPT & Tctl notes: on locked-PPT laptops (`asus-armoury` returning
+`ENODEV`), `ctron` writes SMU watt limits and `--cpu-temp` directly
+through the `ryzen_smu` kernel module's MP1 mailbox (with live
+`pm_table` read-back verification) when loaded, falling back to
+`ryzenadj` only when `ryzen_smu` is absent. SMU limits are **volatile** —
+re-apply after reboot / profile changes. Within the same boot (`boot_id`),
+`ctron` remembers the last applied PPT, Tctl limit and GPU clock lock and
+displays them as `(set)` when kernel read-back is unavailable; to apply a
+snapshot automatically at login or resume, select a **Boot snapshot** in
+`,` Preferences (off by default) and enable the optional oneshot unit
+`contrib/ctron-startup.service` (or `contrib/ctron-resume@.service`).
 `--gpu-clock` similarly needs sudoers for `nvidia-smi`. See
 [SECURITY.md](SECURITY.md) for the privilege model and recommended
 sudoers rules.
@@ -288,7 +292,7 @@ leaves sudo for the CPU watt limits and the GPU clock lock only.
 PPT limits come from the `asus-armoury` firmware-attribute `min_value`/`max_value`
 files when the firmware exposes them. When it does not (the FA608PP
 answers `ENODEV`), ctron steps and clamps inside built-in windows
-(SPL 15–90 W, SPPT and FPPT 35–120 W) and refuses `--ppt off`, since
+(SPL 15–120 W, SPPT 35–135 W, FPPT 35–150 W) and refuses `--ppt off`, since
 lifting the limits needs the BIOS maxima — `1 Power` then says
 `-- (BIOS limits unavailable)`. Values reported as `0`/`5` by the stale
 kernel cache are printed as `--` (unknown), never faked.

@@ -17,7 +17,7 @@ int cmd_is_key(const char *key)
 {
     static const char *const keys[] = {
         "profile", "ac-profile", "battery-profile", "epp", "freq", "hz",
-        "battery", "battery-oneshot", "ppt", "nv-boost", "nv-temp",
+        "battery", "battery-oneshot", "ppt", "cpu-temp", "nv-boost", "nv-temp",
         "gpu-clock", "panel-od", "cpu-boost", "kbd", "aura", "fan",
         "fan-curve", "fan-write", NULL
     };
@@ -258,6 +258,21 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         return dry ? 0 : ctrl_battery_oneshot();
     if (!strcasecmp(key, "ppt"))
         return cmd_ppt(hw, val, dry, err, errn);
+    if (ut_ascii_ieq(key, "cpu-temp")) {
+        if (ut_ascii_ieq(val, "off") || ut_ascii_ieq(val, "reset"))
+            return dry ? 0 : ctrl_set_cpu_temp(hw, CTRL_CPU_TEMP_MAX);
+        char *end = NULL;
+        long t = strtol(val, &end, 10);
+        while (end && (*end == ' ' || *end == '\t'))
+            end++;
+        if (!val[0] || end == val || (end && *end != '\0') ||
+            t < CTRL_CPU_TEMP_MIN || t > CTRL_CPU_TEMP_MAX) {
+            errf(err, errn, "cpu-temp: %d..%d °C | off",
+                 CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+            return -1;
+        }
+        return dry ? 0 : ctrl_set_cpu_temp(hw, (int)t);
+    }
     if (!strcasecmp(key, "nv-boost")) {
         int w = atoi(val);
         if (w < 5 || w > 25) {

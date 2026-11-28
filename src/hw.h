@@ -89,15 +89,25 @@ typedef struct {
     int pkg_mw;             /* SOCKET_POWER, mW (-1 unknown) */
     int cores_mw;           /* VDDCR_VDD (CPU cores rail), mW (-1 unknown) */
     int soc_mw;             /* VDDCR_SOC (SoC / I/O die / iGPU rail), mW (-1) */
+    int vdd_mv;             /* VDDCR_VDD rail voltage, mV (-1 unknown) */
+    int soc_mv;             /* VDDCR_SOC rail voltage, mV (-1 unknown) */
+    int spl_w;              /* STAPM_LIMIT / SPL, W (-1 unknown) */
+    int sppt_w;             /* PPT_LIMIT_SLOW / SPPT, W (-1 unknown) */
+    int fppt_w;             /* PPT_LIMIT_FAST / FPPT, W (-1 unknown) */
+    int tctl_lim_c;         /* THM_LIMIT_CORE / Tctl ceiling, °C (-1 unknown) */
     int core_temp_mc[16];   /* per-core temperature, millidegrees °C (-1) */
     int core_pwr_mw[16];    /* per-core power, mW (-1) */
+    int core_volt_mv[16];   /* per-core voltage, mV (-1 unknown/sleeping) */
     int valid_temps;
     int valid_pwrs;
+    int valid_volts;
 } hw_smu_pm_t;
 
 /* parse ryzen_smu PM table blob (0x00540208 = Zen 4 Dragon Range 16-core:
- * VDDCR_VDD @ 0x050, VDDCR_SOC @ 0x054, SOCKET_POWER @ 0x068,
- * CORE_POWER[16] @ 0x4a8, CORE_TEMP[16] @ 0x528). Returns 0 on supported
+ * SPL/FPPT/SPPT @ 0x000/0x008/0x010, THM_LIMIT_CORE @ 0x028,
+ * VDDCR_VDD/SOC W @ 0x050/0x054, SOCKET_POWER @ 0x068,
+ * VDDCR_VDD/SOC V @ 0x0bc/0x0d0, CORE_POWER[16] @ 0x4a8,
+ * CORE_VOLTAGE[16] @ 0x4e8, CORE_TEMP[16] @ 0x528). Returns 0 on supported
  * table, -1 when unsupported/truncated. Pure. */
 int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
                           size_t pm_len, hw_smu_pm_t *out);
@@ -106,6 +116,19 @@ int hw_parse_ryzen_smu_core_temps(unsigned ver, const unsigned char *pm,
                                   size_t pm_len, int *out_mc, int max_cores);
 /* true when `ver` is a PM table version with verified offsets */
 bool hw_ryzen_smu_ver_supported(unsigned ver);
+/* Resolve MP1 SMU mailbox command IDs for ryzen_smu_drv codename +
+ * mp1_if_version. Returns 0 when supported, -1 when unknown so unsupported
+ * silicon never guesses SMU mailbox opcodes. Pure, unit-tested. */
+int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
+                         unsigned *op_spl, unsigned *op_sppt,
+                         unsigned *op_fppt, unsigned *op_tctl);
+/* Read /sys/kernel/ryzen_smu_drv/mp1_smu_cmd 4-byte response (0x01 == OK),
+ * or -1 on read error. */
+int hw_smu_mp1_rsp(void);
+/* Unconditional live read of SMU limits from /sys/kernel/ryzen_smu_drv/pm_table
+ * (any output pointer may be NULL). Returns 0 on supported PM table read. */
+int hw_smu_limits_read_live(int *spl_w, int *sppt_w, int *fppt_w,
+                            int *tctl_c);
 
 /* pstate/throttle-reason labels, bit i = 1u<<i in hw->gpu_throttle,
  * in the same order as the nvidia-smi query field list */
@@ -140,12 +163,14 @@ int hw_gpu_temp_allowed(int pref_on, const char *runtime_status);
 #include "fan.h"
 
 /* PPT write interface, resolved once at init (probe order):
- *   ARMOURY  asus-armoury firmware-attributes current_value (official)
- *   RYZENADJ sudo -n ryzenadj SMU mailbox (no read-back on Dragon Range)
- *   LEGACY   asus-nb-wmi sysfs (accepted but ignored on FA608PP) */
+ *   ARMOURY    asus-armoury firmware-attributes current_value (official)
+ *   RYZEN_SMU  native /sys/kernel/ryzen_smu_drv MP1 mailbox + pm_table read-back
+ *   RYZENADJ   sudo -n ryzenadj SMU mailbox fallback
+ *   LEGACY     asus-nb-wmi sysfs (accepted but ignored on FA608PP) */
 typedef enum {
     HW_PPT_LEGACY = 0,
     HW_PPT_ARMOURY,
+    HW_PPT_RYZEN_SMU,
     HW_PPT_RYZENADJ,
 } hw_ppt_mode_t;
 
@@ -245,12 +270,19 @@ typedef struct hw_state {
     int core_temp_mc[HW_CPU_MAX]; /* per-core temp, millidegrees °C (-1 unknown),
                                      from ryzen_smu pm_table when loaded */
     int core_pwr_mw[HW_CPU_MAX];  /* per-core power, mW (-1 unknown) */
+    int core_volt_mv[HW_CPU_MAX]; /* per-core voltage, mV (-1 unknown/sleeping) */
     bool has_core_temp;           /* true when at least one core_temp_mc >= 0 */
     bool has_core_pwr;            /* true when at least one core_pwr_mw >= 0 */
+    bool has_core_volt;           /* true when at least one core_volt_mv >= 0 */
     int cpu_pkg_mw;               /* ryzen_smu SOCKET_POWER, mW (-1 unknown) */
     int cpu_cores_mw;             /* ryzen_smu VDDCR_VDD (CPU cores), mW (-1) */
     int cpu_soc_mw;               /* ryzen_smu VDDCR_SOC (SoC/iGPU), mW (-1) */
+    int cpu_vdd_mv;               /* ryzen_smu VDDCR_VDD rail voltage, mV (-1) */
+    int cpu_soc_mv;               /* ryzen_smu VDDCR_SOC rail voltage, mV (-1) */
     unsigned ryzen_smu_pm_ver;    /* ryzen_smu pm_table_version, 0 when absent */
+    int smu_codename;             /* ryzen_smu codename, -1 when absent */
+    int smu_mp1_ver;              /* ryzen_smu mp1_if_version, -1 when absent */
+    bool smu_limits_live;         /* ppt_* / cpu_temp_lim backed by live pm_table */
     int busiest_util;          /* highest thread utilisation, % (-1) */
     hw_paths_t paths;                         /* cached device paths */
     int rpm_cpu, rpm_gpu;  /* -1 unknown (0 = fan stopped, honest) */
@@ -277,6 +309,9 @@ typedef struct hw_state {
     bool ppt_set_valid;
     int ppt_set_spl, ppt_set_sppt, ppt_set_fppt;
     bool ppt_set_off;
+    int cpu_temp_lim;      /* SMU THM_LIMIT_CORE / Tctl ceiling, °C (-1 unknown) */
+    bool cpu_temp_set_valid;
+    int cpu_temp_set_c;
     int nv_boost;          /* W, -1 unknown */
     int nv_temp;           /* °C, -1 unknown */
 

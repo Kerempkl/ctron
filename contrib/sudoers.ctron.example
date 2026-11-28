@@ -20,7 +20,7 @@
 # Everything ctron runs with sudo -n, and nothing else:
 #   tee <sysfs path>          a sysfs write the direct write could not do
 #   nvidia-smi -lgc / -rgc    the GPU core-clock lock
-#   /usr/local/bin/ctron-ppt  the CPU watt limits, through the wrapper
+#   /usr/local/bin/ctron-ppt  CPU PPT watts & Tctl limit (native ryzen_smu first, ryzenadj fallback)
 # asusctl, busctl, kscreen-doctor and hyprctl are called WITHOUT sudo.
 
 Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
@@ -32,11 +32,12 @@ Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
                          /usr/sbin/nvidia-smi -lgc *, \
                          /usr/sbin/nvidia-smi -rgc
 
-# CPU watt limits through the three-integer wrapper (SECURITY.md 4.3,
-# contrib/ctron-ppt). Without the wrapper, ctron needs ryzenadj itself:
-# replace the CTRON_PPT line below by
-#     youruser ALL=(root) NOPASSWD: /usr/bin/ryzenadj *
-# and accept that every ryzenadj flag is then allowed (SECURITY.md 2.1).
+# CPU watt & Tctl limits through the validated wrapper (SECURITY.md 4.3,
+# contrib/ctron-ppt — writes /sys/kernel/ryzen_smu_drv natively with no
+# ryzenadj dependency, falling back to ryzenadj only if ryzen_smu is absent).
+# Without the wrapper, allow either native ryzen_smu tee:
+#     /usr/sbin/tee /sys/kernel/ryzen_smu_drv/smu_args, /usr/sbin/tee /sys/kernel/ryzen_smu_drv/mp1_smu_cmd
+# or /usr/bin/ryzenadj * (accepting that raw SMU / ryzenadj flags are wider — SECURITY.md 2.1).
 
 youruser ALL=(root) NOPASSWD: CTRON_SYSFS, /usr/local/bin/ctron-ppt
 

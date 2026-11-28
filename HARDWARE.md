@@ -61,29 +61,23 @@ Notes:
   (`make install` puts it in `~/.local/bin`) as the command: a desktop
   shortcut only spawns, so a bare `konsole -e ctron` opened a new
   window per key press; the toggle closes the running ctron instead.
-- **CPU PPT watt limits (FA608PP, 2026-10-08)**: the legacy nb-wmi
+- **CPU PPT watt & Tctl limits (FA608PP, updated 2026-11-28)**: the legacy nb-wmi
   `ppt_*` nodes accept writes (readback echoes them) but the SMU
-  ignores them under load — an OCCT test with 30/40/50 W set pinned
-  the package at 80 W. The official asus-armoury attributes report
-  ppt_* (and nv_*) "unavailable" (ENODEV). The only working interface
-  is **ryzenadj** (SMU mailbox via /dev/mem as root; without the
-  ryzen_smu module): user-verified pinning limits under load. ctron
-  probes the interface once at init (`--doctor` → "ppt iface") and
-  maps SPL→stapm(-a), SPPT→slow(-c), FPPT→fast(-b). Requires a
-  sudoers rule naming the path LITERALLY (`/usr/bin/ryzenadj` —
-  sudoers cannot see through the merged-usr /usr/sbin→bin symlink).
-  Honesty limits: Dragon Range exposes no SMU read-back, so writes are
-  logged as unverified; SMU limits are VOLATILE — a reboot, suspend or
-  platform-profile change can clear them, re-apply after. Security
-  note: NOPASSWD ryzenadj also unlocks `--tctl-temp` (raising the
-  thermal cap) for anything running as the user; argument-constrained
-  sudoers rules are weak protection (`*` spans argument boundaries).
-  Optional hardening — a root-owned wrapper that only ever forwards
-  three integers:
-  `/usr/local/bin/ctron-ppt`:
-  `#!/bin/sh\n[ $# -eq 3 ] || exit 2\ncase "$1$2$3" in *[!0-9]*) exit 2;; esac\nexec /usr/bin/ryzenadj -a "$1" -c "$2" -b "$3"\n`
-  + sudoers `NOPASSWD: /usr/local/bin/ctron-ppt` (probed first by ctron
-  when installed and executable — see `SECURITY.md §4.3`).
+  ignores them under load, and `asus-armoury` reports `ENODEV`. When the
+  `ryzen_smu` DKMS module is loaded (`/sys/kernel/ryzen_smu_drv/`), ctron
+  writes SPL, SPPT, FPPT and `--cpu-temp` (`THM_LIMIT_CORE`, 60–95 °C)
+  **natively** through the kernel's `amd_smu_mutex`-protected MP1 mailbox
+  (`smu_args` + `mp1_smu_cmd`, codename-gated for Raphael/Dragon Range `20/2`
+  and Rembrandt/Cezanne/Phoenix/HawkPoint) and verifies every write by reading
+  back `/sys/kernel/ryzen_smu_drv/pm_table` (`0x000`/`0x010`/`0x008`/`0x028`)
+  — no `ryzenadj` binary or `/dev/mem` access required. `ryzenadj` is kept
+  only as an optional fallback when `ryzen_smu` is not loaded. SMU limits are
+  still volatile across reboot, suspend and platform-profile transitions
+  (`1 Power` and `.ctr` / `mode` applies always write platform profiles
+  *before* SMU limits so `asusctl` / EC transitions do not clobber them).
+  Optional least-privilege hardening: install `contrib/ctron-ppt` at
+  `/usr/local/bin/ctron-ppt` + sudoers `NOPASSWD: /usr/local/bin/ctron-ppt`
+  (see `SECURITY.md §4.3`).
 - **GPU clock lock (FA608PP, verified 2026-10-04)**: laptop GPU power
   limits are locked (`power.limit` reads `[N/A]`) and the nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` rows apply without any
@@ -119,12 +113,14 @@ Notes:
     power, and separated CPU/SoC rails** when the out-of-tree
     `ryzen_smu` DKMS module is loaded
     (`/sys/kernel/ryzen_smu_drv/pm_table`, mode 0444, strictly
-    version-gated — `0x00540208`: `0x050` `VDDCR_VDD` CPU cores rail,
-    `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU rail, `0x068` `SOCKET_POWER`
-    package total, `0x4a8` `CORE_POWER[16]`, `0x528` `CORE_TEMP[16]`,
-    all live-verified 2026-11-27 on FA608PP Ryzen 9 8940HX via
+    version-gated — `0x00540208`: `0x000`/`0x008`/`0x010` live `SPL`/`FPPT`/`SPPT`
+    limits, `0x028` `THM_LIMIT_CORE` Tctl ceiling, `0x050` `VDDCR_VDD` CPU
+    cores W, `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU W, `0x068` `SOCKET_POWER`
+    package W, `0x0bc`/`0x0d0` `VDDCR_VDD`/`VDDCR_SOC` rail voltages,
+    `0x4a8` `CORE_POWER[16]`, `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
+    all live-verified on FA608PP Ryzen 9 8940HX via
     core-pinned load tests; unsupported versions or absent module omit
-    the `TEMP`/`PWR` columns and rail rows honestly); per-core ceilings from
+    the `TEMP`/`PWR`/`VOLT` columns and rail rows honestly); per-core ceilings from
     cpufreq `scaling_max_freq`; per-core NOW utilisation from
     `/proc/stat` jiffy deltas (busy = user+nice+system+irq+softirq+
     steal, the SMT pair merged by max — the total delta is itself
@@ -264,29 +260,21 @@ Notlar:
   `~/.local/bin`'e koyar): masaüstü kısayolu yalnızca süreç başlatır,
   çıplak `konsole -e ctron` her basışta yeni pencere açıyordu; toggle
   ayaktaki ctron'u kapatır.
-- **CPU PPT watt limitleri (FA608PP, 2026-10-08)**: eski nb-wmi `ppt_*`
-  düğümleri yazımı kabul ediyor (geri okuma değeri yansıtıyor) ama SMU
-  yük altında yok sayıyor — 30/40/50 W ayarlanan OCCT testinde paket
-  80 W'a çıktı. Resmi asus-armoury öznitelikleri ppt_* (ve nv_*) için
-  "unavailable" (ENODEV) diyor. Çalışan tek arayüz **ryzenadj**
-  (root'ta /dev/mem üzerinden SMU posta kutusu; ryzen_smu modülü
-  olmadan): kullanıcı tarafından yük altında doğrulandı. ctron arayüzü
-  init'te bir kez yoklar (`--doctor` → "ppt iface") ve
-  SPL→stapm(-a), SPPT→slow(-c), FPPT→fast(-b) eşler. Sudoers kuralı
-  yolu LITERAL yazmalıdır (`/usr/bin/ryzenadj` — sudoers, merged-usr
-  /usr/sbin→bin symlink'in içini göremez). Dürüstlük sınırları:
-  Dragon Range'te SMU geri okuması yok → yazımlar doğrulanmamış olarak
-  loglanır; SMU limitleri UÇUCUDUR — reboot, suspend veya platform
-  profili değişimi temizleyebilir, sonra yeniden uygula. Güvenlik
-  notu: NOPASSWD ryzenadj, kullanıcı adına çalışan her şeye
-  `--tctl-temp`'i (termal tavanı yükseltme) de açar; argüman-kısıtlı
-  sudoers kuralları zayıf korumadır (`*` argüman sınırlarını aşar).
-  İsteğe bağlı sertleştirme — yalnız üç tam sayıyı ileten root-sahipli
-  sarmalayıcı:
-  `/usr/local/bin/ctron-ppt`:
-  `#!/bin/sh\n[ $# -eq 3 ] || exit 2\ncase "$1$2$3" in *[!0-9]*) exit 2;; esac\nexec /usr/bin/ryzenadj -a "$1" -c "$2" -b "$3"\n`
-  + sudoers `NOPASSWD: /usr/local/bin/ctron-ppt` (kurulu ve
-  çalıştırılabilirse ctron önce bunu dener — bkz. `SECURITY.md §4.3`).
+- **CPU PPT watt ve Tctl limitleri (FA608PP, 2026-11-28 güncellendi)**: eski
+  nb-wmi `ppt_*` düğümleri yazımı kabul ediyor ama SMU yük altında yok sayıyor;
+  `asus-armoury` ise `ENODEV` dönüyor. `ryzen_smu` DKMS modülü yüklüyken
+  (`/sys/kernel/ryzen_smu_drv/`), ctron SPL, SPPT, FPPT ve `--cpu-temp`
+  (`THM_LIMIT_CORE`, 60–95 °C) değerlerini çekirdeğin `amd_smu_mutex` korumalı
+  MP1 posta kutusu üzerinden (`smu_args` + `mp1_smu_cmd`, Raphael/Dragon Range
+  `20/2` ve Rembrandt/Cezanne/Phoenix/HawkPoint için codename-kapılı)
+  **doğrudan** yazar ve `/sys/kernel/ryzen_smu_drv/pm_table` (`0x000`/`0x010`/
+  `0x008`/`0x028`) üzerinden canlı geri okumayla doğrular — harici `ryzenadj`
+  ikilisine veya `/dev/mem` erişimine gerek kalmaz. `ryzenadj` yalnızca
+  `ryzen_smu` yüklü değilken isteğe bağlı yedek olarak tutulur. SMU limitleri
+  reboot, suspend ve profil geçişlerinde yine uçucudur (`1 Power`, `.ctr` ve
+  `mode` uygulamaları her zaman önce platform profilini, ardından SMU
+  limitlerini yazar). İsteğe bağlı en-az-yetki sarmalayıcısı için bkz.
+  `contrib/ctron-ppt` ve `SECURITY.md §4.3`.
 - **GPU saat kilidi (FA608PP, 2026-10-04'te doğrulandı)**: laptop GPU
   watt limitleri kilitlidir (`power.limit` = `[N/A]`) ve nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` satırları bu makinede
@@ -322,12 +310,14 @@ Notlar:
     sıcaklık/güç ve ayrıştırılmış CPU/SoC güç rayları** — çekirdek dışı
     `ryzen_smu` DKMS modülü yüklüyse
     (`/sys/kernel/ryzen_smu_drv/pm_table`, 0444 izniyle, kesin sürüm
-    kapılı — `0x00540208`: `0x050` `VDDCR_VDD` CPU çekirdek rayı,
-    `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU rayı, `0x068` `SOCKET_POWER`
-    toplam paket, `0x4a8` `CORE_POWER[16]`, `0x528` `CORE_TEMP[16]`,
-    tümü 2026-11-27'de FA608PP Ryzen 9 8940HX üzerinde çekirdek-sabitli
+    kapılı — `0x00540208`: `0x000`/`0x008`/`0x010` canlı `SPL`/`FPPT`/`SPPT`
+    limitleri, `0x028` `THM_LIMIT_CORE` Tctl tavanı, `0x050` `VDDCR_VDD` CPU
+    çekirdek W, `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU W, `0x068` `SOCKET_POWER`
+    toplam paket W, `0x0bc`/`0x0d0` `VDDCR_VDD`/`VDDCR_SOC` ray voltajları,
+    `0x4a8` `CORE_POWER[16]`, `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
+    tümü FA608PP Ryzen 9 8940HX üzerinde çekirdek-sabitli
     yük testiyle canlı doğrulandı; desteklenmeyen sürümde veya modül
-    yokken `TEMP`/`PWR` sütunları ve ray satırları dürüstçe gizlenir);
+    yokken `TEMP`/`PWR`/`VOLT` sütunları ve ray satırları dürüstçe gizlenir);
     çekirdek başına tavanlar
     cpufreq `scaling_max_freq`'ten; çekirdek başına ANLIK kullanım
     `/proc/stat` jiffy delta'sından (busy = user+nice+system+irq+

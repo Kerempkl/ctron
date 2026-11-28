@@ -139,7 +139,7 @@ typedef struct ui_ctx {
     int pw_preset_sel;            /* 0..2: Q45/B60/P80 */
     int pw_top;
     int pwv_spl, pwv_sppt, pwv_fppt;
-    int pwv_gpuclock, pwv_mhz;
+    int pwv_gpuclock, pwv_mhz, pwv_cputemp;
     int pwv_profile;
     int pwv_asusd_ac, pwv_asusd_bat;
     int pwv_epp;
@@ -197,6 +197,7 @@ enum {
     PW_T_CPUFREQ   = 1 << 8,
     PW_T_AC_AUTO   = 1 << 9,
     PW_T_BAT_AUTO  = 1 << 10,
+    PW_T_CPUTEMP   = 1 << 11,
 };
 
 /* sys_touched bits */

@@ -2,7 +2,9 @@
 #define _GNU_SOURCE
 #endif
 #include <pthread.h>
+#include <errno.h>
 #include <limits.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3172,6 +3174,203 @@ static void check_boot_memory_and_startup_snap(void)
     rmdir(tmp);
 }
 
+static void check_smu_native_cputemp_and_volt(void)
+{
+    /* 1. Binary sysfs write helpers (embedded NUL bytes preserved) */
+    char tmp[] = "/tmp/ctron-test-smu-XXXXXX";
+    CHECK(mkdtemp(tmp) != NULL, "smu mkdtemp");
+    char bpath[320];
+    snprintf(bpath, sizeof(bpath), "%s/smu_args", tmp);
+    /* Missing file without O_CREAT must fail with ENOENT, never create */
+    unsigned char args24[24], cmd4[4], rbuf[32];
+    ctrl_smu_mp1_pack(0x4fu, 75000u, args24, cmd4);
+    CHECK(ut_write_bin(bpath, args24, sizeof args24) != 0 && errno == ENOENT,
+          "ut_write_bin does not create nonexistent sysfs files");
+    FILE *bf = fopen(bpath, "wb");
+    CHECK(bf != NULL, "pre-create smu_args file");
+    if (bf) {
+        fwrite("012345678901234567890123456789", 1, 30, bf);
+        fclose(bf);
+    }
+    CHECK(ut_write_bin(bpath, args24, sizeof args24) == 0, "ut_write_bin 24B ok");
+    bf = fopen(bpath, "rb");
+    size_t nr = bf ? fread(rbuf, 1, sizeof rbuf, bf) : 0;
+    if (bf)
+        fclose(bf);
+    uint32_t dec_arg0 = 0;
+    memcpy(&dec_arg0, rbuf, 4);
+    bool rest_zero = true;
+    for (int i = 4; i < 24; i++)
+        if (rbuf[i] != 0)
+            rest_zero = false;
+    CHECK(nr == 24 && dec_arg0 == 75000u && rest_zero,
+          "ut_write_bin writes exact 24B LE smu_args and truncates trailing bytes");
+
+    /* Binary pipe via tee preserves embedded 0x00 bytes */
+    char tpath[320];
+    snprintf(tpath, sizeof(tpath), "%s/mp1_cmd", tmp);
+    const char *av_tee[] = { "tee", tpath, NULL };
+    CHECK(ut_write_bytes_via_argv(av_tee, cmd4, sizeof cmd4) == 0,
+          "ut_write_bytes_via_argv tee 4B ok");
+    bf = fopen(tpath, "rb");
+    nr = bf ? fread(rbuf, 1, sizeof rbuf, bf) : 0;
+    if (bf)
+        fclose(bf);
+    uint32_t dec_cmd = 0;
+    memcpy(&dec_cmd, rbuf, 4);
+    CHECK(nr == 4 && dec_cmd == 0x4fu,
+          "ut_write_bytes_via_argv preserves NUL-padded LE u32");
+    unlink(bpath);
+    unlink(tpath);
+
+    /* 2. Codename + MP1 interface opcode gating */
+    unsigned os = 0, op = 0, of = 0, ot = 0;
+    CHECK(hw_ryzen_smu_mp1_ops(20, 2, &os, &op, &of, &ot) == 0 &&
+              os == 0x4fu && op == 0x5fu && of == 0x3eu && ot == 0x3fu,
+          "Raphael/Dragon Range (20/2) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(11, 4, &os, &op, &of, &ot) == 0 &&
+              os == 0x14u && op == 0x16u && of == 0x15u && ot == 0x19u,
+          "Rembrandt (11/4) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(14, 3, &os, &op, &of, &ot) == 0 &&
+              os == 0x14u && op == 0x16u && of == 0x15u && ot == 0x19u,
+          "Cezanne (14/3) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(21, 4, &os, NULL, NULL, &ot) == 0 &&
+              os == 0x14u && ot == 0x19u,
+          "Phoenix (21/4) MP1 opcodes + NULL out guards");
+    CHECK(hw_ryzen_smu_mp1_ops(24, 4, &os, &op, &of, &ot) == 0,
+          "HawkPoint (24/4) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(20, 4, &os, &op, &of, &ot) == -1 &&
+              hw_ryzen_smu_mp1_ops(11, 2, &os, &op, &of, &ot) == -1 &&
+              hw_ryzen_smu_mp1_ops(22, 4, &os, &op, &of, &ot) == -1 &&
+              hw_ryzen_smu_mp1_ops(-1, -1, &os, &op, &of, &ot) == -1,
+          "mismatched/unsupported codename refused without guessing");
+
+    /* 3. PM table 0x00540208 SMU limits + rail/core voltages */
+    unsigned char pm[0x8d0];
+    memset(pm, 0, sizeof pm);
+    float f_spl = 100.0f, f_fppt = 135.0f, f_sppt = 115.0f, f_tctl = 85.0f;
+    float f_vdd = 0.815f, f_soc = 1.115f;
+    memcpy(pm + 0x000, &f_spl, 4);
+    memcpy(pm + 0x008, &f_fppt, 4);
+    memcpy(pm + 0x010, &f_sppt, 4);
+    memcpy(pm + 0x028, &f_tctl, 4);
+    memcpy(pm + 0x0bc, &f_vdd, 4);
+    memcpy(pm + 0x0d0, &f_soc, 4);
+    float cvolts[16] = {
+        0.815f, 1.077f, 1.295f, 0.910f, 0.880f, 0.865f, 0.902f, 0.844f,
+        0.0f,   0.0f,   0.0f,   0.0f,   0.0f,   0.0f,   3.1f,   -0.5f
+    };
+    memcpy(pm + 0x4e8, cvolts, sizeof cvolts);
+    hw_smu_pm_t parsed;
+    CHECK(hw_parse_ryzen_smu_pm(0x00540208u, pm, sizeof pm, &parsed) == 0,
+          "pm_table parse limits + volts ok");
+    CHECK(parsed.spl_w == 100 && parsed.sppt_w == 115 &&
+              parsed.fppt_w == 135 && parsed.tctl_lim_c == 85,
+          "pm_table live SPL/SPPT/FPPT/Tctl limits decoded");
+    CHECK(parsed.vdd_mv == 815 && parsed.soc_mv == 1115,
+          "pm_table VDDCR_VDD (815 mV) and VDDCR_SOC (1115 mV) rails decoded");
+    CHECK(parsed.valid_volts == 8 && parsed.core_volt_mv[0] == 815 &&
+              parsed.core_volt_mv[1] == 1077 && parsed.core_volt_mv[8] == -1 &&
+              parsed.core_volt_mv[14] == -1 && parsed.core_volt_mv[15] == -1,
+          "pm_table per-core voltages keep sleeping 0.000V / out-of-range cores as -1");
+
+    /* 4. Tctl argv builders & cmd_validate / mode tracking / .ctr roundtrip */
+    const char *tav[6];
+    char tbuf[16];
+    ctrl_tctl_ryzen_argv("/usr/bin/ryzenadj", 85, tav, tbuf);
+    CHECK(!strcmp(tav[0], "sudo") && !strcmp(tav[1], "-n") &&
+              !strcmp(tav[2], "/usr/bin/ryzenadj") && !strcmp(tav[3], "-f") &&
+              !strcmp(tav[4], "85") && tav[5] == NULL,
+          "ctrl_tctl_ryzen_argv");
+    ctrl_tctl_wrapper_argv(CTRON_PPT_WRAPPER, 80, tav, tbuf);
+    CHECK(!strcmp(tav[2], CTRON_PPT_WRAPPER) && !strcmp(tav[3], "tctl") &&
+              !strcmp(tav[4], "80") && tav[5] == NULL,
+          "ctrl_tctl_wrapper_argv");
+
+    hw_state_t hw;
+    memset(&hw, 0, sizeof hw);
+    char err[128] = "";
+    CHECK(cmd_validate(&hw, "cpu-temp", "85", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "60", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "95", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "off", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "reset", err, sizeof err) == 0,
+          "cmd_validate accepts valid cpu-temp 60..95 and off/reset");
+    CHECK(cmd_validate(&hw, "cpu-temp", "59", err, sizeof err) != 0 &&
+              cmd_validate(&hw, "cpu-temp", "96", err, sizeof err) != 0 &&
+              cmd_validate(&hw, "cpu-temp", "85x", err, sizeof err) != 0 &&
+              cmd_validate(&hw, "cpu-temp", "", err, sizeof err) != 0,
+          "cmd_validate rejects out-of-range or malformed cpu-temp");
+
+    unsigned mm = mode_touch_mask("profile performance, ppt 80,95,105, cpu-temp 85");
+    CHECK((mm & (MS_PROFILE | MS_PPT | MS_CPUTEMP)) ==
+              (MS_PROFILE | MS_PPT | MS_CPUTEMP),
+          "mode_touch_mask tracks cpu-temp alongside multi-comma ppt");
+    hw.cpu_temp_lim = 85;
+    mode_snap_t msnap;
+    unsigned kept = mode_snapshot(&hw, MS_CPUTEMP, &msnap);
+    CHECK(kept == MS_CPUTEMP && msnap.cputemp == 85 &&
+              mode_drift_count(&hw, kept, &msnap) == 0,
+          "mode_snapshot captures cpu-temp");
+    hw.cpu_temp_lim = 95;
+    CHECK(mode_drift_count(&hw, kept, &msnap) == 1,
+          "mode_drift_count detects EC reset of cpu-temp to 95");
+
+    setenv("CTRON_CONFIG", tmp, 1);
+    profile_meta_t pm_in, pm_out;
+    profile_meta_init(&pm_in);
+    pm_in.ppt_spl = 80; pm_in.ppt_sppt = 95; pm_in.ppt_fppt = 105;
+    pm_in.cpu_temp = 85;
+    CHECK(profile_save_meta("cool85", &pm_in) == 0 &&
+              profile_meta_parse("cool85", &pm_out) == 0 &&
+              pm_out.cpu_temp == 85 && pm_out.ppt_fppt == 105,
+          ".ctr round-trips cpu-temp = 85 + 105W FPPT");
+    hw.ppt_spl = 80; hw.ppt_sppt = 95; hw.ppt_fppt = 105;
+    hw.cpu_temp_lim = 85;
+    CHECK(profile_meta_diff_count(&hw, &pm_out) == 0,
+          ".ctr diff is live when cpu_temp_lim == 85");
+    hw.cpu_temp_lim = 95;
+    char dstr[128] = "";
+    profile_meta_diff(&hw, &pm_out, dstr, sizeof dstr);
+    CHECK(profile_meta_diff_count(&hw, &pm_out) == 1 &&
+              strstr(dstr, "cpu-temp") != NULL,
+          ".ctr diff reports cpu-temp mismatch");
+
+    /* Same-boot last_cpu_temp persistence */
+    hw.cpu_temp_set_valid = true;
+    hw.cpu_temp_set_c = 82;
+    CHECK(settings_save(&hw) == 0, "settings_save last_cpu_temp");
+    hw_state_t hw2;
+    memset(&hw2, 0, sizeof hw2);
+    hw2.cpu_temp_lim = -1;
+    CHECK(settings_load(&hw2) == 0 && hw2.cpu_temp_set_valid &&
+              hw2.cpu_temp_set_c == 82 && hw2.cpu_temp_lim == -1,
+          "settings_load restores same-boot cpu_temp_set_c without faking live");
+
+    /* 5. contrib/ctron-ppt POSIX syntax + input rejection */
+    char out[64];
+    CHECK(ut_exec_argv((const char *[]){ "sh", "-n", "contrib/ctron-ppt", NULL },
+                       out, sizeof out) == 0,
+          "contrib/ctron-ppt passes POSIX sh -n syntax check");
+    CHECK(ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", NULL },
+                       out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "tctl", "59", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "tctl", "96", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "0", "50000", "50000", NULL },
+                           out, sizeof out) == 2,
+          "contrib/ctron-ppt rejects invalid arguments with exit 2");
+
+    profile_delete("cool85");
+    char sp[360];
+    settings_file(sp, sizeof sp); unlink(sp);
+    snprintf(sp, sizeof sp, "%s/modes.ini", tmp); unlink(sp);
+    snprintf(sp, sizeof sp, "%s/profiles", tmp); rmdir(sp);
+    snprintf(sp, sizeof sp, "%s/fan_curves", tmp); rmdir(sp);
+    rmdir(tmp);
+}
+
 int main(void)
 {
     check_fan_csv();
@@ -3216,6 +3415,7 @@ int main(void)
     check_tinput();
     check_fcurves_and_fan_fixes();
     check_boot_memory_and_startup_snap();
+    check_smu_native_cputemp_and_volt();
 
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);

@@ -57,6 +57,23 @@ void ctrl_ppt_ryzen_argv(const char *path, int spl, int sppt, int fppt,
 #define CTRON_PPT_WRAPPER "/usr/local/bin/ctron-ppt"
 void ctrl_ppt_wrapper_argv(const char *path, int spl, int sppt, int fppt,
                            const char *av[7], char bufs[3][16]);
+
+/* Build the 24-byte smu_args (arg0 = LE uint32, arg1..5 = 0) and 4-byte
+ * mp1_smu_cmd payload expected by /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}.
+ * Pure, unit-tested. */
+void ctrl_smu_mp1_pack(unsigned op, unsigned arg0,
+                       unsigned char args_out[24],
+                       unsigned char cmd_out[4]);
+
+/* CPU temperature ceiling (SMU THM_LIMIT_CORE / Tctl, clamped to 60..95 °C;
+ * stock AMD Zen 3+/4 ceiling is 95 °C). Pure argv helpers are unit-tested. */
+#define CTRL_CPU_TEMP_MIN 60
+#define CTRL_CPU_TEMP_MAX 95
+int ctrl_set_cpu_temp(hw_state_t *hw, int celsius);
+void ctrl_tctl_ryzen_argv(const char *path, int celsius,
+                          const char *av[6], char buf[16]);
+void ctrl_tctl_wrapper_argv(const char *path, int celsius,
+                            const char *av[6], char buf[16]);
 int ctrl_set_nv_boost(hw_state_t *hw, int watts);
 int ctrl_set_nv_temp(hw_state_t *hw, int celsius);
 int ctrl_set_panel_od(hw_state_t *hw, bool on);

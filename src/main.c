@@ -67,6 +67,7 @@ static void print_usage(const char *prog)
     printf("  --battery <20..100>     charge limit\n");
     printf("  --battery-oneshot       charge to full once\n");
     printf("  --ppt Q45|B60|P80|<spl>,<sppt>,<fppt>|off|on\n");
+    printf("  --cpu-temp <60..95|off> CPU thermal limit (Tctl)\n");
     printf("  --nv-boost <5..25 W>    NVIDIA dynamic boost\n");
     printf("  --nv-temp <75..87 C>    NVIDIA temp target\n");
     printf("  --gpu-clock <mhz>|reset NVIDIA core-clock lock\n");
@@ -165,16 +166,38 @@ static int cmd_status(hw_state_t *hw)
     char v1[16], v2[16], v3[16], v4[16], v5[16];
     printf("ctron — %s\n", hw->model);
     printf("  CPU            : %s\n", hw->cpu);
-    if (hw->cpu_temp_ccd1 > 0 && hw->cpu_temp_ccd2 > 0)
-        printf("  CPU temp       : %s °C (k10temp) · Tccd %d/%d °C\n",
-               dash_if(v1, sizeof(v1), hw->cpu_temp),
-               hw->cpu_temp_ccd1, hw->cpu_temp_ccd2);
-    else if (hw->cpu_temp_ccd1 > 0)
-        printf("  CPU temp       : %s °C (k10temp) · Tccd %d °C\n",
-               dash_if(v1, sizeof(v1), hw->cpu_temp), hw->cpu_temp_ccd1);
-    else
-        printf("  CPU temp       : %s °C (k10temp)\n",
-               dash_if(v1, sizeof(v1), hw->cpu_temp));
+    {
+        char tlim[40] = "";
+        if (hw->cpu_temp_lim > 0)
+            snprintf(tlim, sizeof(tlim), " · limit %d °C", hw->cpu_temp_lim);
+        else if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
+            snprintf(tlim, sizeof(tlim), " · limit %d °C (set)", hw->cpu_temp_set_c);
+        if (hw->cpu_temp_ccd1 > 0 && hw->cpu_temp_ccd2 > 0)
+            printf("  CPU temp       : %s °C (k10temp) · Tccd %d/%d °C%s\n",
+                   dash_if(v1, sizeof(v1), hw->cpu_temp),
+                   hw->cpu_temp_ccd1, hw->cpu_temp_ccd2, tlim);
+        else if (hw->cpu_temp_ccd1 > 0)
+            printf("  CPU temp       : %s °C (k10temp) · Tccd %d °C%s\n",
+                   dash_if(v1, sizeof(v1), hw->cpu_temp), hw->cpu_temp_ccd1, tlim);
+        else
+            printf("  CPU temp       : %s °C (k10temp)%s\n",
+                   dash_if(v1, sizeof(v1), hw->cpu_temp), tlim);
+    }
+    if (hw->cpu_pkg_mw >= 0 || hw->cpu_vdd_mv > 0) {
+        char sp[24] = "--", sc[24] = "--", ss[24] = "--", vc[24] = "", vs[24] = "";
+        if (hw->cpu_pkg_mw >= 0)
+            snprintf(sp, sizeof(sp), "%.1f W", hw->cpu_pkg_mw / 1000.0);
+        if (hw->cpu_cores_mw >= 0)
+            snprintf(sc, sizeof(sc), "%.1f W", hw->cpu_cores_mw / 1000.0);
+        if (hw->cpu_soc_mw >= 0)
+            snprintf(ss, sizeof(ss), "%.1f W", hw->cpu_soc_mw / 1000.0);
+        if (hw->cpu_vdd_mv > 0)
+            snprintf(vc, sizeof(vc), " @ %.3f V", hw->cpu_vdd_mv / 1000.0);
+        if (hw->cpu_soc_mv > 0)
+            snprintf(vs, sizeof(vs), " @ %.3f V", hw->cpu_soc_mv / 1000.0);
+        printf("  CPU SMU        : pkg %s · cores %s%s · SoC %s%s\n",
+               sp, sc, vc, ss, vs);
+    }
     printf("  GPU temp       : %s °C (nvidia-smi)\n", dash_if(v2, sizeof(v2), hw->gpu_temp));
     printf("  CPU clock      : %d MHz (limit %d MHz)\n", hw->cpu_mhz_cur, hw->cpu_mhz_limit);
     if (hw->gpu_mhz > 0 || hw->gpu_mw >= 0 || hw->gpu_util >= 0) {
@@ -284,10 +307,11 @@ static int cmd_status(hw_state_t *hw)
            hw->bat_status[0] ? hw->bat_status : "--",
            pwr, hw->ac_online ? " (AC)" : "",
            hw->bat_limit > 0 ? dash_if(v2, sizeof(v2), hw->bat_limit) : "--");
-    printf("  PPT            : %s / %s / %s W (SPL/SPPT/FPPT; -- until written)\n",
+    printf("  PPT            : %s / %s / %s W (SPL/SPPT/FPPT%s)\n",
            dash_if(v1, sizeof(v1), hw->ppt_spl),
            dash_if(v2, sizeof(v2), hw->ppt_sppt),
-           dash_if(v3, sizeof(v3), hw->ppt_fppt));
+           dash_if(v3, sizeof(v3), hw->ppt_fppt),
+           hw->smu_limits_live ? "; live ryzen_smu" : "; -- until written");
     printf("  NV boost/temp  : %s W / %s °C\n",
            dash_if(v4, sizeof(v4), hw->nv_boost), dash_if(v5, sizeof(v5), hw->nv_temp));
     printf("  Panel OD       : %s   CPU boost: %s\n",
@@ -335,6 +359,7 @@ static int cmd_status_json(const hw_state_t *hw)
     printf(",\n  \"cpu\": "); json_str(hw->cpu);
 
     printf(",\n  \"temps\": {\"cpu_c\": "); json_int_min(hw->cpu_temp, 0);
+    printf(", \"cpu_limit_c\": "); json_int_min(hw->cpu_temp_lim, 1);
     printf(", \"ccd1_c\": "); json_int_min(hw->cpu_temp_ccd1, 1);
     printf(", \"ccd2_c\": "); json_int_min(hw->cpu_temp_ccd2, 1);
     printf(", \"gpu_c\": "); json_int_min(hw->gpu_temp, 0);
@@ -357,6 +382,16 @@ static int cmd_status_json(const hw_state_t *hw)
     printf(", \"igpu_dpm\": "); json_int_min(hw->igpu_dpm, 0);
     printf(", \"igpu_dpm_n\": "); json_int_min(hw->igpu_dpm_n, 1);
     printf(", \"igpu_dpm_mhz\": "); json_int_min(hw->igpu_dpm_mhz, 1);
+    printf("}");
+
+    printf(",\n  \"cpu_smu\": {\"pkg_w\": ");
+    if (hw->cpu_pkg_mw >= 0) printf("%.3f", hw->cpu_pkg_mw / 1000.0); else fputs("null", stdout);
+    printf(", \"cores_w\": ");
+    if (hw->cpu_cores_mw >= 0) printf("%.3f", hw->cpu_cores_mw / 1000.0); else fputs("null", stdout);
+    printf(", \"soc_w\": ");
+    if (hw->cpu_soc_mw >= 0) printf("%.3f", hw->cpu_soc_mw / 1000.0); else fputs("null", stdout);
+    printf(", \"vdd_mv\": "); json_int_min(hw->cpu_vdd_mv, 1);
+    printf(", \"soc_mv\": "); json_int_min(hw->cpu_soc_mv, 1);
     printf("}");
 
     printf(",\n  \"gpu\": {\"power_w\": ");
@@ -678,6 +713,7 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     int smin, smax, pmin, pmax, fmin, fmax;
     bool ppt_bios_lim = ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
     const char *ppt_iface = hw->ppt_mode == HW_PPT_ARMOURY ? "armoury"
+                          : hw->ppt_mode == HW_PPT_RYZEN_SMU ? "ryzen_smu"
                           : hw->ppt_mode == HW_PPT_RYZENADJ ? "ryzenadj"
                           : "legacy";
     bool sudo_ok = ut_exec_argv((const char *[]){ "sudo", "-n", "true", NULL },
@@ -696,6 +732,8 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
         printf(", \"fan_rpm\": %s", hw->has_fan_rpm ? "true" : "false");
         printf(", \"k10temp_c\": "); json_int_min(hw->cpu_temp, 0);
         printf(", \"ryzen_smu_core_temp\": %s", hw->has_core_temp ? "true" : "false");
+        printf(", \"ryzen_smu_core_volt\": %s", hw->has_core_volt ? "true" : "false");
+        printf(", \"ryzen_smu_limits_live\": %s", hw->smu_limits_live ? "true" : "false");
         printf(", \"nvidia_smi\": %s", hw->has_nvidia_smi ? "true" : "false");
         printf(", \"gpu_temp_c\": "); json_int_min(hw->gpu_temp, 0);
         printf(", \"gpu_clock_lock\": "); json_int_min(hw->gpu_clock_lock, 1);
@@ -726,13 +764,13 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
         char t1[16], t2[16];
         printf("  k10temp       : %s °C\n", dash_if(t1, sizeof(t1), hw->cpu_temp));
         if (hw->has_core_temp)
-            printf("  ryzen_smu     : yes (pm_table 0x%06x; per-core temp & power)\n",
+            printf("  ryzen_smu     : yes (pm_table 0x%06x; per-core temp, power, voltage & SMU limits)\n",
                    hw->ryzen_smu_pm_ver);
         else if (hw->ryzen_smu_pm_ver != 0)
             printf("  ryzen_smu     : loaded (pm_table 0x%06x unsupported)\n",
                    hw->ryzen_smu_pm_ver);
         else
-            printf("  ryzen_smu     : not loaded (optional; per-core temp)\n");
+            printf("  ryzen_smu     : not loaded (optional; per-core temp, voltage & native SMU writes)\n");
         printf("  nvidia-smi    : %s (%s °C)\n", hw->has_nvidia_smi ? "yes" : "no",
                dash_if(t2, sizeof(t2), hw->gpu_temp));
         printf("  gpu clock lock: %s%s\n",
@@ -756,7 +794,11 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     printf("  ppt sysfs     : %s\n", ppt_sysfs ? "yes" : "no");
     printf("  ppt iface     : %s\n",
            hw->ppt_mode == HW_PPT_ARMOURY ? "armoury firmware-attributes"
-           : hw->ppt_mode == HW_PPT_RYZENADJ ? "ryzenadj (sudo -n; no read-back)"
+           : hw->ppt_mode == HW_PPT_RYZEN_SMU
+             ? (hw->smu_limits_live
+                    ? "ryzen_smu MP1 mailbox (live pm_table read-back)"
+                    : "ryzen_smu MP1 mailbox")
+           : hw->ppt_mode == HW_PPT_RYZENADJ ? "ryzenadj (sudo -n; fallback)"
            : "legacy nb-wmi (unverifiable)");
     if (ppt_bios_lim)
         printf("  ppt limits    : armoury BIOS (%d–%d / %d–%d / %d–%d W)\n",
