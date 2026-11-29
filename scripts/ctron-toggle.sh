@@ -182,34 +182,54 @@ if ! (set -C; printf '%s\n' "$now" > "$STAMP") 2>/dev/null; then
 fi
 log "branch: open (term follows)"
 
-if [ -n "$TERMINAL" ] && command -v "$TERMINAL" >/dev/null 2>&1; then
-    term=$TERMINAL
-elif command -v konsole >/dev/null 2>&1; then
-    term=konsole
-else
+term=""
+for t in "$TERMINAL" xdg-terminal-exec kitty foot alacritty wezterm ghostty konsole; do
+    if [ -n "$t" ] && command -v "$t" >/dev/null 2>&1; then
+        term=$t
+        break
+    fi
+done
+if [ -z "$term" ]; then
     rm -f "$STAMP"
-    echo "ctron-toggle: no terminal found (set \$TERMINAL or install konsole)" >&2
+    echo "ctron-toggle: no terminal found (set \$TERMINAL or install one of xdg-terminal-exec, kitty, foot, alacritty, wezterm, ghostty, konsole)" >&2
     exit 1
 fi
 
-# ctron itself: a user install lives in ~/.local/bin and that copy wins,
-# because it is the one `make install` maintains; a package installs to
-# /usr/bin instead, so fall back to whatever PATH resolves — the same
-# binary typing `ctron` would start.
-if [ -x "$HOME/.local/bin/ctron" ]; then
+# ctron itself: the copy installed next to this script wins (the same
+# install put both there, so a package's toggle starts the package's
+# ctron), then whatever PATH resolves — the binary typing `ctron` would
+# start — and the user-local ~/.local/bin copy last, so a stale
+# `make install` leftover can no longer shadow a packaged one.
+self=$(readlink -f -- "$0" 2>/dev/null) || self=$0
+[ -n "$self" ] || self=$0
+self_dir=$(dirname -- "$self")
+if [ -x "$self_dir/ctron" ]; then
+    ctron_bin="$self_dir/ctron"
+elif command -v ctron >/dev/null 2>&1; then
+    ctron_bin=$(command -v ctron)
+elif [ -x "$HOME/.local/bin/ctron" ]; then
     ctron_bin="$HOME/.local/bin/ctron"
 else
-    ctron_bin=$(command -v ctron 2>/dev/null)
+    ctron_bin=""
 fi
 if [ -z "$ctron_bin" ]; then
     rm -f "$STAMP"
-    echo "ctron-toggle: ctron not found (expected ~/.local/bin/ctron or on PATH)" >&2
+    echo "ctron-toggle: ctron not found (expected next to $self, on PATH or in ~/.local/bin)" >&2
     exit 1
 fi
 
 # Not exec: the toggle stays alive briefly to watch for the TUI and
 # clear the stamp itself. The terminal is backgrounded and survives.
-"$term" -e "$ctron_bin" &
+# Each terminal takes its own "run this program" form; an unknown
+# $TERMINAL gets the classic -e.
+case "${term##*/}" in
+    xdg-terminal-exec|kitty|foot)
+        "$term" "$ctron_bin" & ;;
+    wezterm)
+        "$term" start -- "$ctron_bin" & ;;
+    *)
+        "$term" -e "$ctron_bin" & ;;
+esac
 i=0
 while [ "$i" -lt 8 ]; do
     pgrep -x ctron >/dev/null 2>&1 && break
