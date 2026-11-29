@@ -19,9 +19,10 @@ LDLTO = -flto=auto
 endif
 
 # HARDEN=1 opts into explicit exploit mitigations (strong stack canary +
-# fortified libc calls). Distro CFLAGS usually add these already; Nix
-# stdenv and a plain `make` do not — the flag makes them deterministic
-# for release/packaging builds without touching the default path.
+# fortified libc calls). Distro CFLAGS and Nix stdenv (its default
+# hardening: fortify + stack protector) usually add these already; a
+# plain `make` does not — the flag makes them deterministic for
+# release/packaging builds without touching the default path.
 ifeq ($(HARDEN),1)
 CFLAGS += -fstack-protector-strong -D_FORTIFY_SOURCE=2
 endif
