@@ -164,8 +164,14 @@ Delete a mode.
 List the snapshots by name. Also spelled \fBprofile list\fP.
 .TP
 .BI "snapshot apply" " name"
-Apply a snapshot. Fields the snapshot leaves out are not touched. With
-\fB\-\-dry\-run\fP validate and print the steps instead.
+Apply a snapshot. Every line (and the \fB# topo:\fP topology fingerprint
+when per\-core \fBfreq = core\fP rules are present) is validated before
+any hardware write begins, so a bad or topology\-mismatched rule refuses
+the apply cleanly instead of leaving partial writes. CPU ceilings use
+three tiers (\fBfreq\fP aggregate, \fBfreq = ccd\fP \fIn mhz\fP, and
+physical\-core \fBfreq = core\fP \fIcpu\-id mhz\fP). Fields the snapshot
+leaves out are not touched. With \fB\-\-dry\-run\fP validate and print
+the steps instead.
 .TP
 .BI "snapshot diff" " name"
 Show how the snapshot differs from the live hardware.
@@ -206,7 +212,9 @@ Energy performance preference of the CPU.
 Frequency ceiling for every thread (\fImhz\fP is 100..10000).
 .TP
 .BI \-\-freq " core " cpu\-id " " mhz
-Ceiling for one thread, \fIcpu\-id\fP being the kernel cpu number.
+Ceiling for one physical core (both SMT threads when topology is known;
+otherwise the single thread), \fIcpu\-id\fP being any present kernel cpu
+number of that core.
 .TP
 .BI \-\-freq " ccd " n " " mhz
 Ceiling for every thread of CCD \fIn\fP.

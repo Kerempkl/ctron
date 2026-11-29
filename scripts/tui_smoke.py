@@ -727,7 +727,7 @@ def flow_snapshots():
 
             # snapshot scope: per-core grid, ccd rule, cpu-temp, keyboard colour.
             # 'w' keeps the editor open with the cursor on the EPP row.
-            ccd_n, ccd0_threads, live_lim = host_cpu_info()
+            ccd_n, _ccd0_threads, live_lim = host_cpu_info()
             stepped_mhz = str(live_lim - 100).encode()
             s.key(b"j"); s.key(b"j")                 # CPU ceiling row
             m_c = s.mark()
@@ -787,15 +787,22 @@ def flow_snapshots():
             with open(ctr_path, "r") as cf:
                 cbody3 = cf.read()
             core_lines = [ln for ln in cbody3.splitlines() if ln.startswith("freq = core ")]
-            ccd0_lines = [ln for ln in core_lines if ln.endswith(" 3000")]
-            if (len(ccd0_lines) != ccd0_threads or
-                    f"\nfreq = {live_lim}\n" not in cbody3 or
+            if ccd_n >= 2:
+                freq_ok = (f"\nfreq = {live_lim}\n" in cbody3 and
+                           "\nfreq = ccd 0 3000\n" in cbody3 and
+                           len(core_lines) == 0)
+            else:
+                freq_ok = ("\nfreq = 3000\n" in cbody3 and
+                           "\nfreq = ccd " not in cbody3 and
+                           len(core_lines) == 0)
+            if (not freq_ok or
+                    "# topo: " not in cbody3 or
                     "\nppt = 67,82,82\n" not in cbody3 or
                     "\ncpu-temp = 85\n" not in cbody3 or
                     "\naura = static ff0000\n" not in cbody3):
-                fail("snapshots", f"core rule / watts / cpu-temp / colour not saved: {cbody3!r}")
+                fail("snapshots", f"ccd rule / topo / watts / cpu-temp / colour not saved: {cbody3!r}")
                 return
-            ok("snapshots", "ccd rule + manual watts + cpu-temp + colour saved to .ctr")
+            ok("snapshots", "v2 ccd rule + # topo: + watts + cpu-temp + colour saved to .ctr")
             s.key(b"\x1b")         # Esc returns focus to Snapshot list
             time.sleep(0.2)
             # double-u overwrite from live hardware (preserves note 'n1')
@@ -839,6 +846,74 @@ def flow_snapshots():
                 fail("snapshots", f"q exit {rc!r}")
         finally:
             s.close()
+
+        # unmapped / foreign topology rules: rendered with '✗', preserved on
+        # untouched save, and consciously dropped with 'x'.
+        foreign_path = os.path.join(cfg, "profiles", "foreign.ctr")
+        os.makedirs(os.path.dirname(foreign_path), exist_ok=True)
+        with open(foreign_path, "w") as ff:
+            ff.write(
+                "# ctron snapshot\n"
+                "# topo: 20t/10c/5+5\n"
+                "[perf]\n"
+                f"freq = {live_lim}\n"
+                "freq = ccd 9 3300\n"
+                "freq = core 99 3100\n"
+            )
+        s2 = Session("snapshots")
+        try:
+            s2.wait_render()
+            m_f = s2.mark()
+            s2.key(b"4")
+            if not s2.wait_for(b"foreign", since=m_f, timeout=6.0):
+                fail("snapshots", "seeded foreign snapshot not listed")
+                return
+            m_ed2 = s2.mark()
+            s2.key(b"e")
+            if not s2.wait_for(b"EDIT SNAPSHOT", since=m_ed2, timeout=6.0):
+                fail("snapshots", "'e' did not open editor on foreign snapshot")
+                return
+            s2.key(b"j"); s2.key(b"j"); s2.key(b"j")   # CPU ceiling row
+            m_um = s2.mark()
+            s2.key(b"c")
+            if not s2.wait_for(b"unmapped", since=m_um, timeout=6.0):
+                fail("snapshots", "SNAPSHOT CORE LIMITS did not surface unmapped rules")
+                return
+            ok("snapshots", "SNAPSHOT CORE LIMITS renders unmapped foreign rules")
+            s2.key(b"\x1b")                            # leave grid without dropping
+            time.sleep(0.2)
+            s2.key(b"w")                               # save untouched
+            time.sleep(0.6)
+            with open(foreign_path, "r") as ff:
+                fbody1 = ff.read()
+            if ("# topo: 20t/10c/5+5\n" not in fbody1 or
+                    "freq = ccd 9 3300\n" not in fbody1 or
+                    "freq = core 99 3100\n" not in fbody1):
+                fail("snapshots", f"untouched foreign rules were lost: {fbody1!r}")
+                return
+            ok("snapshots", "untouched unmapped rules + foreign # topo: preserved on save")
+            s2.key(b"c")
+            time.sleep(0.25)
+            s2.key(b"k")                               # wrap to last unmapped entry
+            s2.key(b"x")                               # drop core 99
+            s2.key(b"x")                               # drop ccd 9
+            s2.key(b"\x1b")                            # back to fields
+            time.sleep(0.2)
+            s2.key(b"w")
+            time.sleep(0.6)
+            with open(foreign_path, "r") as ff:
+                fbody2 = ff.read()
+            if ("ccd 9" in fbody2 or "core 99" in fbody2 or
+                    "# topo: 20t/10c/5+5\n" in fbody2 or
+                    "# topo: " not in fbody2):
+                fail("snapshots", f"'x' did not drop unmapped rules / refresh topo: {fbody2!r}")
+                return
+            ok("snapshots", "'x' consciously drops unmapped rules and refreshes # topo:")
+            rc2 = s2.quit_expect0()
+            if rc2 != 0:
+                fail("snapshots", f"q exit {rc2!r}")
+        finally:
+            s2.close()
 
 
 def flow_log_and_help():

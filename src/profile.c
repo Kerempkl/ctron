@@ -187,10 +187,220 @@ static int asusd_value(const char *val)
     return v >= 0 ? v : -2;
 }
 
+bool profile_freq_incompatible(const hw_state_t *hw, const profile_meta_t *m,
+                               char *reason, size_t rlen)
+{
+    if (reason && rlen)
+        reason[0] = '\0';
+    if (!hw || !m || hw->cpu_n <= 0)
+        return false;
+
+    if (m->core_n > 0 && m->topo[0] != '\0') {
+        char live_topo[64];
+        hw_topology_fingerprint(hw, live_topo, sizeof(live_topo));
+        if (live_topo[0] != '\0' && strcmp(m->topo, live_topo) != 0) {
+            if (reason && rlen)
+                snprintf(reason, rlen, "topo %s != live %s",
+                         m->topo, live_topo);
+            return true;
+        }
+    }
+
+    for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
+        int g = m->ccd_ids[i];
+        if (hw->topo_odd || hw->ccd_n <= 0 || g < 0 || g >= hw->ccd_n) {
+            if (reason && rlen)
+                snprintf(reason, rlen, "ccd %d (CCD%d) absent", g, g + 1);
+            return true;
+        }
+        bool any = false;
+        for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+            if (hw->core_ccd[k] == g && hw_cpu_present(hw, hw->core_cpu[k])) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) {
+            if (reason && rlen)
+                snprintf(reason, rlen, "ccd %d has no present cores", g);
+            return true;
+        }
+    }
+
+    for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
+        int id = m->core_ids[i];
+        if (id < 0 || id >= HW_CPU_MAX || !hw_cpu_present(hw, id)) {
+            if (reason && rlen)
+                snprintf(reason, rlen, "core %d absent", id);
+            return true;
+        }
+    }
+    return false;
+}
+
+void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
+{
+    if (!hw || !m || hw->cpu_n <= 0)
+        return;
+    /* Never silently drop absent rules or forge a new # topo: onto a
+     * snapshot whose per-core entries came from another topology. */
+    if (profile_freq_incompatible(hw, m, NULL, 0))
+        return;
+
+    if (!hw->topo_odd && hw->core_n > 0 && hw->ccd_n > 0) {
+        int ncores = hw->core_n < HW_CPU_MAX ? hw->core_n : HW_CPU_MAX;
+        int nccds = hw->ccd_n < PROFILE_CCD_MAX ? hw->ccd_n : PROFILE_CCD_MAX;
+        bool orig_has_ccd[PROFILE_CCD_MAX] = {0};
+        bool orig_has_core_in_ccd[PROFILE_CCD_MAX] = {0};
+        int tgt[HW_CPU_MAX] = {0};
+
+        if (m->freq > 0) {
+            for (int k = 0; k < ncores; k++)
+                tgt[k] = m->freq;
+        }
+        for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
+            int g = m->ccd_ids[i];
+            if (g >= 0 && g < nccds && m->ccd_mhz[i] > 0) {
+                orig_has_ccd[g] = true;
+                for (int k = 0; k < ncores; k++)
+                    if (hw->core_ccd[k] == g)
+                        tgt[k] = m->ccd_mhz[i];
+            }
+        }
+        for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
+            if (m->core_mhz[i] <= 0)
+                continue;
+            int k = hw_cpu_to_core(hw, m->core_ids[i]);
+            if (k >= 0 && k < ncores) {
+                tgt[k] = m->core_mhz[i];
+                int g = hw->core_ccd[k];
+                if (g >= 0 && g < nccds)
+                    orig_has_core_in_ccd[g] = true;
+            }
+        }
+
+        m->ccd_n = 0;
+        m->core_n = 0;
+
+        /* When the snapshot already owns the aggregate ceiling (freq > 0) and
+         * every physical core on the CPU resolves to the exact same MHz,
+         * collapse directly into the aggregate ceiling. */
+        bool cpu_uniform = (m->freq > 0 && ncores >= 2 && tgt[0] > 0);
+        for (int k = 1; cpu_uniform && k < ncores; k++) {
+            if (tgt[k] != tgt[0])
+                cpu_uniform = false;
+        }
+        if (cpu_uniform) {
+            m->freq = tgt[0];
+        } else {
+            for (int g = 0; g < nccds; g++) {
+                int grp_cores = 0;
+                bool all_set = true;
+                for (int k = 0; k < ncores; k++) {
+                    if (hw->core_ccd[k] != g)
+                        continue;
+                    grp_cores++;
+                    if (tgt[k] <= 0)
+                        all_set = false;
+                }
+                if (grp_cores <= 0)
+                    continue;
+
+                int eff_ccd = 0;
+                if (all_set) {
+                    int best_v = 0, best_cnt = 0;
+                    for (int k = 0; k < ncores; k++) {
+                        if (hw->core_ccd[k] != g)
+                            continue;
+                        int cnt = 0;
+                        for (int j = 0; j < ncores; j++)
+                            if (hw->core_ccd[j] == g && tgt[j] == tgt[k])
+                                cnt++;
+                        if (cnt > best_cnt) {
+                            best_cnt = cnt;
+                            best_v = tgt[k];
+                        }
+                    }
+                    /* Emit a CCD rule when all cores in the CCD are assigned and:
+                     *   - multi-core CCD (>=2 cores) is uniform or strict majority
+                     *     (`best_cnt * 2 > grp_cores`), OR
+                     *   - 1-core CCD explicitly carried a CCD rule without an
+                     *     explicit per-core override on that single core;
+                     * and `best_v` differs from the aggregate ceiling. */
+                    bool fold_ccd = (grp_cores >= 2)
+                                        ? (best_cnt * 2 > grp_cores)
+                                        : (orig_has_ccd[g] && !orig_has_core_in_ccd[g]);
+                    if (fold_ccd && best_v > 0 && best_v != m->freq &&
+                        m->ccd_n < PROFILE_CCD_MAX) {
+                        m->ccd_ids[m->ccd_n] = g;
+                        m->ccd_mhz[m->ccd_n] = best_v;
+                        m->ccd_n++;
+                        eff_ccd = best_v;
+                    }
+                }
+
+                int parent = eff_ccd > 0 ? eff_ccd : m->freq;
+                for (int k = 0; k < ncores; k++) {
+                    if (hw->core_ccd[k] != g)
+                        continue;
+                    if (tgt[k] > 0 && tgt[k] != parent && m->core_n < HW_CPU_MAX) {
+                        m->core_ids[m->core_n] = hw->core_cpu[k];
+                        m->core_mhz[m->core_n] = tgt[k];
+                        m->core_n++;
+                    }
+                }
+            }
+        }
+    } else {
+        /* topo_odd fallback: keep unique thread overrides that differ from freq */
+        m->ccd_n = 0;
+        int ids[HW_CPU_MAX], mhz[HW_CPU_MAX], n = 0;
+        for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
+            int id = m->core_ids[i], v = m->core_mhz[i];
+            if (id < 0 || id >= HW_CPU_MAX || v <= 0)
+                continue;
+            int pos = -1;
+            for (int j = 0; j < n; j++) {
+                if (ids[j] == id) {
+                    pos = j;
+                    break;
+                }
+            }
+            if (pos >= 0) {
+                mhz[pos] = v;
+            } else if (n < HW_CPU_MAX) {
+                ids[n] = id;
+                mhz[n] = v;
+                n++;
+            }
+        }
+        m->core_n = 0;
+        for (int i = 0; i < n; i++) {
+            if (m->freq > 0 && mhz[i] == m->freq)
+                continue;
+            m->core_ids[m->core_n] = ids[i];
+            m->core_mhz[m->core_n] = mhz[i];
+            m->core_n++;
+        }
+    }
+
+    for (int i = m->ccd_n; i < PROFILE_CCD_MAX; i++) {
+        m->ccd_ids[i] = 0;
+        m->ccd_mhz[i] = 0;
+    }
+    for (int i = m->core_n; i < HW_CPU_MAX; i++) {
+        m->core_ids[i] = 0;
+        m->core_mhz[i] = 0;
+    }
+
+    hw_topology_fingerprint(hw, m->topo, sizeof(m->topo));
+}
+
 void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m)
 {
     profile_meta_init(m);
     snprintf(m->device, sizeof(m->device), "%s", hw->model);
+    hw_topology_fingerprint(hw, m->topo, sizeof(m->topo));
     snprintf(m->profile, sizeof(m->profile), "%s", hw_profile_name(hw->profile));
     snprintf(m->epp, sizeof(m->epp), "%s", hw_epp_name(hw->epp));
     m->cpu_boost = hw->cpu_boost ? 1 : 0;
@@ -205,6 +415,7 @@ void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m)
             m->core_n++;
         }
     }
+    profile_meta_compact(hw, m);
     if (hw->ppt_off) {
         m->ppt_off = 1;
     } else if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0) {
@@ -258,6 +469,8 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
     fprintf(f, "# saved: %s\n", saved[0] ? saved : (m->saved[0] ? m->saved : "unknown"));
     if (m->device[0])
         fprintf(f, "# device: %s\n", m->device);
+    if (m->topo[0])
+        fprintf(f, "# topo: %s\n", m->topo);
     if (m->note[0])
         fprintf(f, "# note: %s\n", m->note);
 
@@ -274,6 +487,10 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
         fprintf(f, "battery-profile = %s\n", asusd_name(m->asusd_bat));
     if (m->freq > 0)
         fprintf(f, "freq = %d\n", m->freq);
+    for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
+        if (m->ccd_mhz[i] > 0)
+            fprintf(f, "freq = ccd %d %d\n", m->ccd_ids[i], m->ccd_mhz[i]);
+    }
     for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
         if (m->core_mhz[i] > 0)
             fprintf(f, "freq = core %d %d\n", m->core_ids[i], m->core_mhz[i]);
@@ -368,56 +585,6 @@ int profile_export(const char *name, const hw_state_t *hw)
     if (profile_meta_parse(safe, &prev) == 0 && prev.note[0])
         snprintf(m.note, sizeof(m.note), "%s", prev.note);
 
-    /* backward-compat with test_core: export always writes freq line even
-     * when synthetic test structs leave cpu_mhz_limit == 0 */
-    if (m.freq == 0 && hw->cpu_mhz_limit == 0) {
-        char path[520];
-        profile_path(safe, path, sizeof(path));
-        mkdir_parent(path);
-        char tmp[544];
-        FILE *f = ut_atomic_begin(path, tmp, sizeof(tmp));
-        if (!f)
-            return -1;
-        char saved[24] = "";
-        time_t now = time(NULL);
-        struct tm tm_buf;
-        if (localtime_r(&now, &tm_buf))
-            strftime(saved, sizeof(saved), "%Y-%m-%d %H:%M", &tm_buf);
-        fprintf(f, "# ctron snapshot\n# saved: %s\n# device: %s\n",
-                saved[0] ? saved : "unknown", hw->model);
-        if (m.note[0])
-            fprintf(f, "# note: %s\n", m.note);
-        fprintf(f, "[perf]\nprofile = %s\nepp = %s\ncpu-boost = %s\nfreq = 0\n",
-                m.profile, m.epp, m.cpu_boost ? "on" : "off");
-        if (m.asusd_ac >= -1)
-            fprintf(f, "ac-profile = %s\n", asusd_name(m.asusd_ac));
-        if (m.asusd_bat >= -1)
-            fprintf(f, "battery-profile = %s\n", asusd_name(m.asusd_bat));
-        fprintf(f, "[power]\n");
-        if (m.ppt_off == 1)
-            fprintf(f, "ppt = off\n");
-        else if (m.ppt_spl > 0 && m.ppt_sppt > 0 && m.ppt_fppt > 0)
-            fprintf(f, "ppt = %d,%d,%d\n", m.ppt_spl, m.ppt_sppt, m.ppt_fppt);
-        if (m.cpu_temp > 0)
-            fprintf(f, "cpu-temp = %d\n", m.cpu_temp);
-        if (m.gpu_clock > 0)
-            fprintf(f, "gpu-clock = %d\n", m.gpu_clock);
-        fprintf(f, "panel-od = %s\n", m.panel_od ? "on" : "off");
-        if (m.hz > 0)
-            fprintf(f, "hz = %d\n", m.hz);
-        fprintf(f, "battery = %d\nfan_cpu = %d\nfan_gpu = %d\n",
-                m.bat, m.fan_cpu_on ? 1 : 0, m.fan_gpu_on ? 1 : 0);
-        fprintf(f, "fan-curve cpu = %s %s\nfan-curve gpu = %s %s\n",
-                m.fan_cpu_t, m.fan_cpu_p, m.fan_gpu_t, m.fan_gpu_p);
-        fprintf(f, "[light]\nkbd = %s\n", m.kbd);
-        if (m.aura[0])
-            fprintf(f, "aura = %s\n", m.aura);
-        if (ut_atomic_commit(f, tmp, path) != 0)
-            return -1;
-        ut_log("snapshot exported: %s", safe);
-        return 0;
-    }
-
     return profile_save_meta(safe, &m);
 }
 
@@ -480,10 +647,59 @@ int profile_aura_split(const char *aura, char *eff, size_t effn,
     return 0;
 }
 
-/* ---- import ----------------------------------------------------------- */
+/* ---- unified validation & import -------------------------------------- */
 
-int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
+#define PROFILE_STEPS_MAX (HW_CPU_MAX + 64)
+
+enum {
+    PSTEP_CMD = 0,
+    PSTEP_FAN_SW,
+    PSTEP_FAN_CURVE,
+};
+
+typedef struct {
+    int kind;
+    char key[32];
+    char val[224];
+} profile_step_t;
+
+typedef struct {
+    char topo[64];
+    bool has_core_freq;
+    bool has_freq;
+    int fan_cpu_on;
+    int fan_gpu_on;
+    bool has_curves;
+    char fc_t[128], fc_p[128];
+    char fg_t[128], fg_p[128];
+    int n_steps;
+    profile_step_t steps[PROFILE_STEPS_MAX];
+} profile_plan_t;
+
+static void plan_err_add(const char *snap, int *failed, char *agg, size_t aggn,
+                         size_t *off, const char *msg)
 {
+    (*failed)++;
+    ut_log("snapshot '%s': invalid — %s", snap, msg);
+    if (!agg || aggn == 0 || *off + 1 >= aggn)
+        return;
+    int w = snprintf(agg + *off, aggn - *off, "%s%s",
+                     *failed > 1 ? "; " : "", msg);
+    if (w > 0) {
+        size_t adv = (size_t)w;
+        *off = (*off + adv < aggn) ? (*off + adv) : (aggn - 1);
+    }
+}
+
+static int profile_plan_build(const char *name, const hw_state_t *hw,
+                              profile_plan_t *plan, char *err, size_t errn)
+{
+    if (err && errn)
+        err[0] = '\0';
+    memset(plan, 0, sizeof(*plan));
+    plan->fan_cpu_on = -1;
+    plan->fan_gpu_on = -1;
+
     char path[520];
     profile_path(name, path, sizeof(path));
     FILE *f = fopen(path, "r");
@@ -494,129 +710,348 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
     }
 
     char line[512];
-    int fan_cpu_on = -1, fan_gpu_on = -1;
-    bool has_curves = false;
-    char fc_t[128] = {0}, fc_p[128] = {0}, fg_t[128] = {0}, fg_p[128] = {0};
-    char freq_replay[HW_CPU_MAX + 1][64];
-    int n_freq = 0;
-    bool profile_switched = false;
-    char ppt_replay[64] = "";
-    char cputemp_replay[32] = "";
+    char agg[256] = "";
+    size_t agg_off = 0;
     int failed = 0;
-
+    int lineno = 0;
     int r;
+
     while ((r = ut_fgets_full(line, sizeof(line), f)) != 0) {
+        lineno++;
         if (r < 0) {
-            ut_log("snapshot '%s': overlong line skipped", name);
+            char m[64];
+            snprintf(m, sizeof(m), "line %d: overlong line", lineno);
+            plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
             continue;
         }
         char *s = ut_trim(line);
-        if (*s == '#' || *s == ';' || *s == '[' || !*s)
+        if (!*s)
             continue;
-        const char *key, *val;
+        if (!strncmp(s, "# topo:", 7)) {
+            snprintf(plan->topo, sizeof(plan->topo), "%.*s",
+                     (int)sizeof(plan->topo) - 1, ut_trim(s + 7));
+            continue;
+        }
+        if (*s == '#' || *s == ';')
+            continue;
+        if (*s == '[') {
+            if (!strchr(s, ']')) {
+                char m[64];
+                snprintf(m, sizeof(m), "line %d: unterminated section", lineno);
+                plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
+            }
+            continue;
+        }
+
+        const char *key = NULL, *val = NULL;
         char *eq = strchr(s, '=');
         if (!eq) {
-            if (!strncasecmp(s, "freq core ", 10)) {
+            if (!strncasecmp(s, "freq core ", 10) ||
+                !strncasecmp(s, "freq ccd ", 9)) {
                 key = "freq";
                 val = ut_trim(s + 5);
             } else {
+                char m[96];
+                snprintf(m, sizeof(m), "line %d: expected key = value ('%.40s')",
+                         lineno, s);
+                plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
                 continue;
             }
         } else {
             *eq = '\0';
             key = ut_trim(s);
             val = ut_trim(eq + 1);
+            if (!*key) {
+                char m[64];
+                snprintf(m, sizeof(m), "line %d: empty key", lineno);
+                plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
+                continue;
+            }
         }
 
-        if (!strcasecmp(key, "fan_cpu")) {
-            fan_cpu_on = (atoi(val) != 0) ? 1 : 0;
-            continue;
-        }
-        if (!strcasecmp(key, "fan_gpu")) {
-            fan_gpu_on = (atoi(val) != 0) ? 1 : 0;
-            continue;
-        }
-        if (!strncasecmp(key, "fan-curve", 9)) {
-            const char *side = key + 9;
-            while (*side == ' ' || *side == '\t')
-                side++;
-            char t[96] = {0}, p[96] = {0};
-            if (sscanf(val, "%95s %95s", t, p) != 2)
+        if (ut_ascii_ieq(key, "fan_cpu") || ut_ascii_ieq(key, "fan_gpu")) {
+            int b = cmd_parse_bool(val);
+            if (b < 0) {
+                char m[64];
+                snprintf(m, sizeof(m), "%s: expected 0|1|on|off", key);
+                plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
                 continue;
-            if (!strncasecmp(side, "cpu", 3)) {
-                snprintf(fc_t, sizeof(fc_t), "%s", t);
-                snprintf(fc_p, sizeof(fc_p), "%s", p);
-                has_curves = true;
-            } else if (!strncasecmp(side, "gpu", 3)) {
-                snprintf(fg_t, sizeof(fg_t), "%s", t);
-                snprintf(fg_p, sizeof(fg_p), "%s", p);
-                has_curves = true;
+            }
+            if (ut_ascii_ieq(key, "fan_cpu"))
+                plan->fan_cpu_on = b;
+            else
+                plan->fan_gpu_on = b;
+            if (plan->n_steps < PROFILE_STEPS_MAX) {
+                profile_step_t *st = &plan->steps[plan->n_steps++];
+                st->kind = PSTEP_FAN_SW;
+                snprintf(st->key, sizeof(st->key), "%s", key);
+                snprintf(st->val, sizeof(st->val), "%s", b ? "on" : "off");
             }
             continue;
         }
 
-        /* avoid needless sudo nvidia-smi -rgc if GPU is already unlocked */
-        if (!strcasecmp(key, "gpu-clock") &&
-            (!strcasecmp(val, "reset") || !strcasecmp(val, "off")) &&
-            hw->gpu_clock_lock == 0) {
+        if (!strncasecmp(key, "fan-curve", 9) &&
+            (key[9] == ' ' || key[9] == '\t')) {
+            char side_buf[32];
+            snprintf(side_buf, sizeof(side_buf), "%.31s", key + 9);
+            char *side = ut_trim(side_buf);
+            char t[96] = {0}, p[96] = {0}, extra[8] = {0};
+            fan_curve_t fc;
+            if ((!ut_ascii_ieq(side, "cpu") && !ut_ascii_ieq(side, "gpu")) ||
+                sscanf(val, "%95s %95s %7s", t, p, extra) != 2 ||
+                fan_from_csv(&fc, t, p) < 0) {
+                char m[96];
+                snprintf(m, sizeof(m), "fan-curve %.16s: bad csv",
+                         side[0] ? side : "?");
+                plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
+                continue;
+            }
+            if (ut_ascii_ieq(side, "cpu")) {
+                snprintf(plan->fc_t, sizeof(plan->fc_t), "%s", t);
+                snprintf(plan->fc_p, sizeof(plan->fc_p), "%s", p);
+            } else {
+                snprintf(plan->fg_t, sizeof(plan->fg_t), "%s", t);
+                snprintf(plan->fg_p, sizeof(plan->fg_p), "%s", p);
+            }
+            plan->has_curves = true;
+            if (plan->n_steps < PROFILE_STEPS_MAX) {
+                profile_step_t *st = &plan->steps[plan->n_steps++];
+                st->kind = PSTEP_FAN_CURVE;
+                snprintf(st->key, sizeof(st->key), "%s", side);
+                snprintf(st->val, sizeof(st->val), "%s %s", t, p);
+            }
             continue;
         }
 
-        char serr[128];
-        int step_rc = cmd_run(hw, key, val, serr, sizeof(serr));
-        if (step_rc != 0) {
-            ut_log("snapshot '%s': step '%s' failed (%s)", name, key, serr);
-            failed++;
+        char serr[128] = "";
+        if (cmd_validate(hw, key, val, serr, sizeof(serr)) != 0) {
+            char m[160];
+            if (serr[0])
+                snprintf(m, sizeof(m), "%s", serr);
+            else
+                snprintf(m, sizeof(m), "%s: invalid value", key);
+            plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
+            continue;
         }
-        if ((ut_ascii_ieq(key, "profile") || ut_ascii_ieq(key, "ac-profile") ||
-             ut_ascii_ieq(key, "battery-profile")) && step_rc == 0)
-            profile_switched = true;
-        if (!strcasecmp(key, "freq") && step_rc == 0 && n_freq < HW_CPU_MAX + 1)
-            snprintf(freq_replay[n_freq++], sizeof(freq_replay[0]), "%s", val);
-        if (ut_ascii_ieq(key, "ppt") && step_rc == 0)
-            snprintf(ppt_replay, sizeof(ppt_replay), "%s", val);
-        if (ut_ascii_ieq(key, "cpu-temp") && step_rc == 0)
-            snprintf(cputemp_replay, sizeof(cputemp_replay), "%s", val);
+
+        if (plan->n_steps >= PROFILE_STEPS_MAX) {
+            plan_err_add(name, &failed, agg, sizeof(agg), &agg_off,
+                         "too many steps in snapshot");
+            break;
+        }
+
+        if (ut_ascii_ieq(key, "freq")) {
+            plan->has_freq = true;
+            if (!strncasecmp(val, "core", 4) &&
+                (val[4] == ' ' || val[4] == '\t'))
+                plan->has_core_freq = true;
+        }
+
+        profile_step_t *st = &plan->steps[plan->n_steps++];
+        st->kind = PSTEP_CMD;
+        snprintf(st->key, sizeof(st->key), "%.*s",
+                 (int)sizeof(st->key) - 1, key);
+        snprintf(st->val, sizeof(st->val), "%.*s",
+                 (int)sizeof(st->val) - 1, val);
     }
     fclose(f);
 
-    if (n_freq > 0) {
-        ut_progress("freq re-assert after the profile-switch window");
-        usleep(1500000);
-        for (int i = 0; i < n_freq; i++) {
-            char serr[128];
-            if (cmd_run(hw, "freq", freq_replay[i], serr, sizeof(serr)) == 0)
-                ut_log("snapshot '%s': freq re-asserted (%s)", name, freq_replay[i]);
+    if (plan->has_core_freq && plan->topo[0] != '\0') {
+        char live_topo[64];
+        hw_topology_fingerprint(hw, live_topo, sizeof(live_topo));
+        if (live_topo[0] != '\0' && strcmp(plan->topo, live_topo) != 0) {
+            char m[256];
+            snprintf(m, sizeof(m),
+                     "topology mismatch (%s != live %s) — clear per-core caps [c->x] or re-export",
+                     plan->topo, live_topo);
+            plan_err_add(name, &failed, agg, sizeof(agg), &agg_off, m);
         }
-    } else if (profile_switched && (ppt_replay[0] || cputemp_replay[0])) {
-        usleep(300000);
-    }
-    if (profile_switched && (ppt_replay[0] || cputemp_replay[0])) {
-        char serr[128];
-        if (ppt_replay[0])
-            cmd_run(hw, "ppt", ppt_replay, serr, sizeof(serr));
-        if (cputemp_replay[0])
-            cmd_run(hw, "cpu-temp", cputemp_replay, serr, sizeof(serr));
     }
 
-    if (fc_t[0] && fc_p[0])
-        fan_from_csv(&hw->fan_cpu, fc_t, fc_p);
-    if (fg_t[0] && fg_p[0])
-        fan_from_csv(&hw->fan_gpu, fg_t, fg_p);
-    if (fan_cpu_on >= 0)
-        hw->fan_cpu_on = (fan_cpu_on != 0);
-    if (fan_gpu_on >= 0)
-        hw->fan_gpu_on = (fan_gpu_on != 0);
+    if (failed > 0) {
+        if (err && errn) {
+            if (failed == 1)
+                snprintf(err, errn, "%s", agg);
+            else
+                snprintf(err, errn, "%d errors: %s", failed, agg);
+        }
+        return -1;
+    }
+    return 0;
+}
 
-    if (has_curves) {
+static bool is_prof_step(const char *key)
+{
+    return ut_ascii_ieq(key, "profile") ||
+           ut_ascii_ieq(key, "ac-profile") ||
+           ut_ascii_ieq(key, "battery-profile");
+}
+
+static bool is_smu_step(const char *key)
+{
+    return ut_ascii_ieq(key, "ppt") || ut_ascii_ieq(key, "cpu-temp");
+}
+
+static void stage_cpu_target(const hw_state_t *hw, int *tgt, int ncpus,
+                             int cpu_id, int mhz)
+{
+    for (int c = 0; c < ncpus; c++) {
+        if (hw->cpu_ids[c] == cpu_id) {
+            tgt[c] = mhz;
+            return;
+        }
+    }
+}
+
+int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
+{
+    profile_plan_t *plan = calloc(1, sizeof(*plan));
+    if (!plan) {
+        if (err && errn)
+            snprintf(err, errn, "out of memory");
+        return -1;
+    }
+    if (profile_plan_build(name, hw, plan, err, errn) != 0) {
+        free(plan);
+        return -1;
+    }
+
+    int failed = 0;
+    bool profile_switched = false;
+    bool freq_settled = false;
+
+    /* 1. Platform / asusd auto-profiles first so EC transitions never
+     *    clobber CPU ceilings or SMU PPT / Tctl written afterward. */
+    for (int i = 0; i < plan->n_steps; i++) {
+        const profile_step_t *st = &plan->steps[i];
+        if (st->kind != PSTEP_CMD || !is_prof_step(st->key))
+            continue;
+        char serr[128] = "";
+        if (cmd_run(hw, st->key, st->val, serr, sizeof(serr)) != 0) {
+            ut_log("snapshot '%s': step '%s' failed (%s)",
+                   name, st->key, serr);
+            failed++;
+        } else {
+            profile_switched = true;
+        }
+    }
+
+    /* 2. Consolidated CPU frequency ceilings (aggregate -> ccd -> core in
+     *    file order), written in batched MHz buckets with post-switch settle. */
+    if (plan->has_freq) {
+        if (hw->cpu_n > 0) {
+            int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+            int tgt[HW_CPU_MAX] = {0};
+            for (int i = 0; i < plan->n_steps; i++) {
+                const profile_step_t *st = &plan->steps[i];
+                if (st->kind != PSTEP_CMD || !ut_ascii_ieq(st->key, "freq"))
+                    continue;
+                int id = 0, mhz = 0;
+                if (!strncasecmp(st->val, "core", 4) &&
+                    sscanf(st->val + 4, " %d %d", &id, &mhz) == 2) {
+                    stage_cpu_target(hw, tgt, ncpus, id, mhz);
+                    int sib = hw_cpu_sibling(hw, id);
+                    if (sib >= 0 && sib != id)
+                        stage_cpu_target(hw, tgt, ncpus, sib, mhz);
+                } else if (!strncasecmp(st->val, "ccd", 3) &&
+                           sscanf(st->val + 3, " %d %d", &id, &mhz) == 2) {
+                    for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+                        if (hw->core_ccd[k] != id)
+                            continue;
+                        stage_cpu_target(hw, tgt, ncpus, hw->core_cpu[k], mhz);
+                        if (hw->core_sib[k] >= 0)
+                            stage_cpu_target(hw, tgt, ncpus,
+                                             hw->core_sib[k], mhz);
+                    }
+                } else if (sscanf(st->val, " %d", &mhz) == 1 && mhz > 0) {
+                    for (int c = 0; c < ncpus; c++)
+                        tgt[c] = mhz;
+                }
+            }
+            int ids[HW_CPU_MAX], vals[HW_CPU_MAX], nt = 0;
+            for (int c = 0; c < ncpus; c++) {
+                if (tgt[c] > 0) {
+                    ids[nt] = hw->cpu_ids[c];
+                    vals[nt] = tgt[c];
+                    nt++;
+                }
+            }
+            if (nt > 0) {
+                if (ctrl_apply_cpu_ceilings(hw, ids, vals, nt,
+                                            profile_switched) != 0)
+                    failed++;
+                if (profile_switched)
+                    freq_settled = true;
+            }
+        } else {
+            failed++;
+        }
+    }
+
+    /* 3. Non-profile, non-freq, non-SMU commands. */
+    for (int i = 0; i < plan->n_steps; i++) {
+        const profile_step_t *st = &plan->steps[i];
+        if (st->kind != PSTEP_CMD || is_prof_step(st->key) ||
+            ut_ascii_ieq(st->key, "freq") || is_smu_step(st->key))
+            continue;
+        /* avoid needless sudo nvidia-smi -rgc if GPU is already unlocked */
+        if (ut_ascii_ieq(st->key, "gpu-clock") &&
+            (ut_ascii_ieq(st->val, "reset") || ut_ascii_ieq(st->val, "off")) &&
+            hw->gpu_clock_lock == 0)
+            continue;
+
+        char serr[128] = "";
+        if (cmd_run(hw, st->key, st->val, serr, sizeof(serr)) != 0) {
+            ut_log("snapshot '%s': step '%s' failed (%s)",
+                   name, st->key, serr);
+            failed++;
+        }
+    }
+
+    /* 4. SMU PPT & Tctl after EC profile transition settles. */
+    bool has_smu = false;
+    for (int i = 0; i < plan->n_steps; i++) {
+        if (plan->steps[i].kind == PSTEP_CMD && is_smu_step(plan->steps[i].key)) {
+            has_smu = true;
+            break;
+        }
+    }
+    if (has_smu) {
+        if (profile_switched && !freq_settled)
+            usleep(300000);
+        for (int i = 0; i < plan->n_steps; i++) {
+            const profile_step_t *st = &plan->steps[i];
+            if (st->kind != PSTEP_CMD || !is_smu_step(st->key))
+                continue;
+            char serr[128] = "";
+            if (cmd_run(hw, st->key, st->val, serr, sizeof(serr)) != 0) {
+                ut_log("snapshot '%s': step '%s' failed (%s)",
+                       name, st->key, serr);
+                failed++;
+            }
+        }
+    }
+
+    /* 5. Fan curves & custom-fan enable flags. */
+    if (plan->fc_t[0] && plan->fc_p[0])
+        fan_from_csv(&hw->fan_cpu, plan->fc_t, plan->fc_p);
+    if (plan->fg_t[0] && plan->fg_p[0])
+        fan_from_csv(&hw->fan_gpu, plan->fg_t, plan->fg_p);
+    if (plan->fan_cpu_on >= 0)
+        hw->fan_cpu_on = (plan->fan_cpu_on != 0);
+    if (plan->fan_gpu_on >= 0)
+        hw->fan_gpu_on = (plan->fan_gpu_on != 0);
+
+    if (plan->has_curves) {
         /* caller (APPLY_SNAPSHOT / CLI snapshot apply) runs ctrl_fan_write */
         hw->fan_staged = true;
-    } else if (fan_cpu_on >= 0 || fan_gpu_on >= 0) {
+    } else if (plan->fan_cpu_on >= 0 || plan->fan_gpu_on >= 0) {
         /* enable/disable flags without curve points: apply directly */
         if (ctrl_fan_set_enabled(hw, hw->fan_cpu_on, hw->fan_gpu_on) != 0)
             failed++;
     }
 
+    free(plan);
     if (failed && err && errn)
         snprintf(err, errn, "%d step(s) failed (see log)", failed);
     ut_log("snapshot applied: %s", name);
@@ -626,76 +1061,26 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
 int profile_dry_run(const char *name, const hw_state_t *hw, FILE *out,
                     char *err, size_t errn)
 {
-    char path[520];
-    profile_path(name, path, sizeof(path));
-    FILE *f = fopen(path, "r");
-    if (!f) {
+    profile_plan_t *plan = calloc(1, sizeof(*plan));
+    if (!plan) {
         if (err && errn)
-            snprintf(err, errn, "no such snapshot");
+            snprintf(err, errn, "out of memory");
         return -1;
     }
-
-    char line[512];
-    int failed = 0;
-    bool has_curves = false;
-    int r;
-    while ((r = ut_fgets_full(line, sizeof(line), f)) != 0) {
-        if (r < 0)
-            continue;
-        char *s = ut_trim(line);
-        if (*s == '#' || *s == ';' || *s == '[' || !*s)
-            continue;
-        const char *key, *val;
-        char *eq = strchr(s, '=');
-        if (!eq) {
-            if (!strncasecmp(s, "freq core ", 10)) {
-                key = "freq";
-                val = ut_trim(s + 5);
-            } else {
-                continue;
-            }
-        } else {
-            *eq = '\0';
-            key = ut_trim(s);
-            val = ut_trim(eq + 1);
+    int rc = profile_plan_build(name, hw, plan, err, errn);
+    if (rc == 0 && out) {
+        for (int i = 0; i < plan->n_steps; i++) {
+            const profile_step_t *st = &plan->steps[i];
+            if (st->kind == PSTEP_FAN_CURVE)
+                fprintf(out, "dry-run: fan-curve %s = %s\n", st->key, st->val);
+            else
+                fprintf(out, "dry-run: %s = %s\n", st->key, st->val);
         }
-        if (!strcasecmp(key, "fan_cpu") || !strcasecmp(key, "fan_gpu")) {
-            if (out)
-                fprintf(out, "dry-run: %s = %s\n", key, atoi(val) ? "on" : "off");
-            continue;
-        }
-        if (!strncasecmp(key, "fan-curve", 9)) {
-            const char *side = key + 9;
-            while (*side == ' ' || *side == '\t')
-                side++;
-            char t[96] = {0}, p[96] = {0};
-            fan_curve_t fc;
-            if (sscanf(val, "%95s %95s", t, p) != 2 ||
-                fan_from_csv(&fc, t, p) < 0) {
-                if (err && errn && !failed)
-                    snprintf(err, errn, "fan-curve %s: bad csv", side);
-                failed++;
-                continue;
-            }
-            has_curves = true;
-            if (out)
-                fprintf(out, "dry-run: fan-curve %s = %s %s\n", side, t, p);
-            continue;
-        }
-        char serr[128];
-        if (cmd_validate(hw, key, val, serr, sizeof(serr)) != 0) {
-            if (err && errn && !failed)
-                snprintf(err, errn, "%s: %s", key, serr[0] ? serr : "invalid");
-            failed++;
-            continue;
-        }
-        if (out)
-            fprintf(out, "dry-run: %s = %s\n", key, val);
+        if (plan->has_curves)
+            fprintf(out, "dry-run: fan-write\n");
     }
-    fclose(f);
-    if (has_curves && out)
-        fprintf(out, "dry-run: fan-write\n");
-    return failed ? -1 : 0;
+    free(plan);
+    return rc;
 }
 
 /* ---- delete / rename / note -------------------------------------------- */
@@ -858,6 +1243,23 @@ int profile_summary(const char *name, char *out, size_t n)
     return 0;
 }
 
+static void record_ccd_override(profile_meta_t *m, int g, int mhz)
+{
+    if (g < 0 || mhz <= 0)
+        return;
+    for (int i = 0; i < m->ccd_n; i++) {
+        if (m->ccd_ids[i] == g) {
+            m->ccd_mhz[i] = mhz;
+            return;
+        }
+    }
+    if (m->ccd_n < PROFILE_CCD_MAX) {
+        m->ccd_ids[m->ccd_n] = g;
+        m->ccd_mhz[m->ccd_n] = mhz;
+        m->ccd_n++;
+    }
+}
+
 static void record_core_override(profile_meta_t *m, int id, int mhz)
 {
     if (id < 0 || id >= HW_CPU_MAX || mhz <= 0)
@@ -875,40 +1277,55 @@ static void record_core_override(profile_meta_t *m, int id, int mhz)
     }
 }
 
-/* stage "<mhz>" on one thread (plus its SMT sibling: the threads have
- * separate cpufreq policies) or on every thread of a CCD */
+/* stage "<mhz>" on one physical core (canonical primary thread id) or on a
+ * whole CCD tier (`ccd <n> <mhz>`, clearing any earlier per-core exceptions
+ * inside that CCD so later rules always win) */
 static int core_rule_store(profile_meta_t *m, const hw_state_t *hw,
                            bool by_ccd, int sel, int mhz)
 {
     if (!by_ccd) {
         if (!hw_cpu_present(hw, sel))
             return -1;
-        record_core_override(m, sel, mhz);
-        for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-            int a = hw->core_cpu[k], b = hw->core_sib[k];
-            int sib = a == sel ? b : (b == sel ? a : -1);
-            if (sib >= 0 && hw_cpu_present(hw, sib))
-                record_core_override(m, sib, mhz);
+        int cid = hw_cpu_canonical(hw, sel);
+        int sib = hw_cpu_sibling(hw, cid);
+        /* drop any stale sibling entry from a v1 file before recording */
+        if (sib >= 0 && sib != cid) {
+            int w = 0;
+            for (int i = 0; i < m->core_n; i++) {
+                if (m->core_ids[i] != sib) {
+                    m->core_ids[w] = m->core_ids[i];
+                    m->core_mhz[w] = m->core_mhz[i];
+                    w++;
+                }
+            }
+            m->core_n = w;
         }
+        record_core_override(m, cid, mhz);
         return 0;
     }
-    if (hw->topo_odd)
+    if (hw->topo_odd || hw->core_n <= 0 || sel < 0 || sel >= hw->ccd_n)
         return -1;
-    int stored = 0;
+    int present_in_ccd = 0;
     for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-        int a = hw->core_cpu[k], b = hw->core_sib[k];
-        if (hw->core_ccd[k] != sel)
-            continue;
-        if (hw_cpu_present(hw, a)) {
-            record_core_override(m, a, mhz);
-            stored++;
-        }
-        if (b >= 0 && hw_cpu_present(hw, b)) {
-            record_core_override(m, b, mhz);
-            stored++;
-        }
+        if (hw->core_ccd[k] == sel && hw_cpu_present(hw, hw->core_cpu[k]))
+            present_in_ccd++;
     }
-    return stored > 0 ? 0 : -1;
+    if (present_in_ccd == 0)
+        return -1;
+
+    /* Remove any earlier per-core exceptions belonging to CCD `sel` */
+    int w = 0;
+    for (int i = 0; i < m->core_n; i++) {
+        int k = hw_cpu_to_core(hw, m->core_ids[i]);
+        if (k >= 0 && hw->core_ccd[k] == sel)
+            continue;
+        m->core_ids[w] = m->core_ids[i];
+        m->core_mhz[w] = m->core_mhz[i];
+        w++;
+    }
+    m->core_n = w;
+    record_ccd_override(m, sel, mhz);
+    return 0;
 }
 
 int profile_core_rule(profile_meta_t *m, const hw_state_t *hw, const char *spec,
@@ -943,7 +1360,9 @@ int profile_core_rule(profile_meta_t *m, const hw_state_t *hw, const char *spec,
         if (ut_ascii_ieq(s, "max")) {
             t.freq = hi;
         } else if (ut_ascii_ieq(s, "clear")) {
+            t.ccd_n = 0;
             t.core_n = 0;
+            hw_topology_fingerprint(hw, t.topo, sizeof(t.topo));
         } else if (sscanf(s, "%23s %d %d %7s", w1, &sel, &mhz, extra) == 3 &&
                    ut_ascii_ieq(w1, "core")) {
             mhz = ut_clamp_i(mhz, lo, hi);
@@ -977,6 +1396,7 @@ int profile_core_rule(profile_meta_t *m, const hw_state_t *hw, const char *spec,
             snprintf(err, errn, "cpu ceiling: empty rule");
         return -1;
     }
+    profile_meta_compact(hw, &t);
     *m = t;
     return 0;
 }
@@ -1004,6 +1424,9 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
         } else if (!strncmp(s, "# device:", 9)) {
             snprintf(m->device, sizeof(m->device), "%.*s",
                      (int)sizeof(m->device) - 1, ut_trim(s + 9));
+        } else if (!strncmp(s, "# topo:", 7)) {
+            snprintf(m->topo, sizeof(m->topo), "%.*s",
+                     (int)sizeof(m->topo) - 1, ut_trim(s + 7));
         } else if (!strncmp(s, "# note:", 7)) {
             snprintf(m->note, sizeof(m->note), "%.*s",
                      (int)sizeof(m->note) - 1, ut_trim(s + 7));
@@ -1011,6 +1434,10 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
             int cid = -1, cmhz = 0;
             if (sscanf(s + 10, "%d %d", &cid, &cmhz) == 2)
                 record_core_override(m, cid, cmhz);
+        } else if (!strncasecmp(s, "freq ccd ", 9)) {
+            int gid = -1, gmhz = 0;
+            if (sscanf(s + 9, "%d %d", &gid, &gmhz) == 2)
+                record_ccd_override(m, gid, gmhz);
         } else if (!strncasecmp(s, "fan-curve", 9)) {
             char which[8] = {0}, t[64] = {0}, p[64] = {0};
             if (sscanf(s + 9, " %7s = %63s %63s", which, t, p) != 3)
@@ -1038,6 +1465,9 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                 if (!strncasecmp(val, "core ", 5) &&
                     sscanf(val + 5, "%d %d", &cid, &cmhz) == 2)
                     record_core_override(m, cid, cmhz);
+                else if (!strncasecmp(val, "ccd ", 4) &&
+                         sscanf(val + 4, "%d %d", &cid, &cmhz) == 2)
+                    record_ccd_override(m, cid, cmhz);
                 else if (strncasecmp(val, "core", 4) != 0 &&
                          strncasecmp(val, "ccd", 3) != 0)
                     m->freq = atoi(val);
@@ -1128,23 +1558,51 @@ static int curve_differs(const char *t, const char *p, const fan_curve_t *live)
     return fan_curves_equal(&fc8, &lv8) ? 0 : 1;
 }
 
-static bool cores_differ(const hw_state_t *hw, const profile_meta_t *m)
+bool profile_cores_differ(const hw_state_t *hw, const profile_meta_t *m)
 {
-    for (int i = 0; i < m->core_n; i++) {
-        int id = m->core_ids[i];
-        if (id >= 0 && id < HW_CPU_MAX && hw->cpu_mhz_core[id] > 0 &&
-            abs(hw->cpu_mhz_core[id] - m->core_mhz[i]) > 2)
-            return true;
-    }
-    /* if snapshot sets an aggregate freq with no per-core caps, check if
-     * any live core is currently capped below the snapshot's ceiling */
-    if (m->freq > 0 && m->core_n == 0) {
+    if (!hw || !m || hw->cpu_n <= 0)
+        return false;
+    if (profile_freq_incompatible(hw, m, NULL, 0))
+        return true;
+
+    bool has_sub = (m->ccd_n > 0 || m->core_n > 0);
+    if (!has_sub) {
+        if (m->freq <= 0)
+            return false;
         for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
             int id = hw->cpu_ids[c];
-            if (hw->cpu_mhz_core[id] > 0 &&
+            if (id >= 0 && id < HW_CPU_MAX && hw->cpu_mhz_core[id] > 0 &&
                 hw->cpu_mhz_core[id] + 2 < m->freq)
                 return true;
         }
+        return false;
+    }
+
+    for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
+        int id = hw->cpu_ids[c];
+        if (id < 0 || id >= HW_CPU_MAX || hw->cpu_mhz_core[id] <= 0)
+            continue;
+        int want = m->freq > 0 ? m->freq : 0;
+        int k = hw_cpu_to_core(hw, id);
+        if (k >= 0) {
+            int g = hw->core_ccd[k];
+            for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
+                if (m->ccd_ids[i] == g && m->ccd_mhz[i] > 0)
+                    want = m->ccd_mhz[i];
+            }
+            for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
+                if (m->core_mhz[i] > 0 &&
+                    hw_cpu_to_core(hw, m->core_ids[i]) == k)
+                    want = m->core_mhz[i];
+            }
+        } else {
+            for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
+                if (m->core_ids[i] == id && m->core_mhz[i] > 0)
+                    want = m->core_mhz[i];
+            }
+        }
+        if (want > 0 && abs(hw->cpu_mhz_core[id] - want) > 2)
+            return true;
     }
     return false;
 }
@@ -1174,7 +1632,7 @@ static int diff_collect(const hw_state_t *hw, const profile_meta_t *m,
         ADD_LABEL("epp");
     if (m->freq > 0 && hw->cpu_mhz_limit > 0 && abs(m->freq - hw->cpu_mhz_limit) > 2)
         ADD_LABEL("freq");
-    if (cores_differ(hw, m))
+    if (profile_cores_differ(hw, m))
         ADD_LABEL("cores");
     if (m->hz > 0 && hw->hz_cur > 0 && m->hz != hw->hz_cur)
         ADD_LABEL("hz");

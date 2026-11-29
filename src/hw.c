@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1689,21 +1690,30 @@ static void read_core_now(hw_state_t *hw, char *buf, size_t bufsize)
     hw->busiest_util = -1;
     if (hw->core_n <= 0)
         return;
+    if (!s_primed) {
+        for (int k = 0; k < HW_CPU_MAX; k++)
+            s_busy[k] = s_total[k] = -1;
+    }
     long long busy[HW_CPU_MAX], total[HW_CPU_MAX];
+    for (int k = 0; k < HW_CPU_MAX; k++)
+        busy[k] = total[k] = -1;
     int n = 0;
     if (ut_read_file_all("/proc/stat", buf, bufsize) == 0)
         n = hw_parse_cpu_stat(buf, busy, total, HW_CPU_MAX);
-    for (int i = 0; i < hw->core_n; i++) {
+    for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
         hw->core_util[i] = -1;
         hw->core_mhz[i] = -1;
         int t1 = hw->core_cpu[i], t2 = hw->core_sib[i];
-        if (s_primed && t1 < n) {
-            long long db = busy[t1] - s_busy[t1];
-            long long dt = total[t1] - s_total[t1];
+        if (s_primed && t1 >= 0 && t1 < n && t1 < HW_CPU_MAX) {
             int u = -1;
-            if (db >= 0 && dt > 0)
-                u = (int)(db * 100 / dt > 100 ? 100 : db * 100 / dt);
-            if (t2 >= 0 && t2 < n) {
+            if (busy[t1] >= 0 && s_busy[t1] >= 0) {
+                long long db = busy[t1] - s_busy[t1];
+                long long dt = total[t1] - s_total[t1];
+                if (db >= 0 && dt > 0)
+                    u = (int)(db * 100 / dt > 100 ? 100 : db * 100 / dt);
+            }
+            if (t2 >= 0 && t2 < n && t2 < HW_CPU_MAX &&
+                busy[t2] >= 0 && s_busy[t2] >= 0) {
                 long long db2 = busy[t2] - s_busy[t2];
                 long long dt2 = total[t2] - s_total[t2];
                 if (db2 >= 0 && dt2 > 0) {
@@ -1731,8 +1741,10 @@ static void read_core_now(hw_state_t *hw, char *buf, size_t bufsize)
             hw->core_mhz[i] = khz / 1000;
     }
     if (n > 0) {
-        memcpy(s_busy, busy, (size_t)n * sizeof s_busy[0]);
-        memcpy(s_total, total, (size_t)n * sizeof s_total[0]);
+        for (int k = 0; k < HW_CPU_MAX; k++) {
+            s_busy[k] = k < n ? busy[k] : -1;
+            s_total[k] = k < n ? total[k] : -1;
+        }
         s_primed = true;
     }
 }
@@ -2318,10 +2330,119 @@ static void cpu_limits_sweep(hw_state_t *hw, bool full)
 
 bool hw_cpu_present(const hw_state_t *hw, int id)
 {
-    for (int c = 0; c < hw->cpu_n; c++)
+    if (!hw || id < 0)
+        return false;
+    for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++)
         if (hw->cpu_ids[c] == id)
             return true;
     return false;
+}
+
+int hw_cpu_to_core(const hw_state_t *hw, int cpu_id)
+{
+    if (!hw || hw->topo_odd || hw->core_n <= 0 || cpu_id < 0)
+        return -1;
+    for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+        if (hw->core_cpu[k] == cpu_id ||
+            (hw->core_sib[k] >= 0 && hw->core_sib[k] == cpu_id))
+            return k;
+    }
+    return -1;
+}
+
+int hw_cpu_canonical(const hw_state_t *hw, int cpu_id)
+{
+    int k = hw_cpu_to_core(hw, cpu_id);
+    return k >= 0 ? hw->core_cpu[k] : cpu_id;
+}
+
+int hw_cpu_sibling(const hw_state_t *hw, int cpu_id)
+{
+    int k = hw_cpu_to_core(hw, cpu_id);
+    if (k < 0)
+        return -1;
+    return cpu_id == hw->core_cpu[k] ? hw->core_sib[k] : hw->core_cpu[k];
+}
+
+static void fp_append(char *out, size_t n, size_t *off, const char *fmt, ...)
+{
+    if (!out || n == 0 || *off + 1 >= n)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(out + *off, n - *off, fmt, ap);
+    va_end(ap);
+    if (w > 0) {
+        size_t adv = (size_t)w;
+        *off = (*off + adv < n) ? (*off + adv) : (n - 1);
+    }
+}
+
+void hw_topology_fingerprint(const hw_state_t *hw, char *out, size_t n)
+{
+    if (!out || n == 0)
+        return;
+    out[0] = '\0';
+    if (!hw || hw->cpu_n <= 0)
+        return;
+
+    int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+    int ids[HW_CPU_MAX];
+    for (int i = 0; i < ncpus; i++)
+        ids[i] = hw->cpu_ids[i];
+    /* insertion sort so non-sorted synthetic test arrays stay canonical */
+    for (int i = 1; i < ncpus; i++) {
+        int v = ids[i], j = i - 1;
+        while (j >= 0 && ids[j] > v) {
+            ids[j + 1] = ids[j];
+            j--;
+        }
+        ids[j + 1] = v;
+    }
+    bool non_contig = false;
+    for (int i = 0; i < ncpus; i++) {
+        if (ids[i] != i) {
+            non_contig = true;
+            break;
+        }
+    }
+
+    size_t off = 0;
+    if (!hw->topo_odd && hw->core_n > 0 && hw->ccd_n > 0) {
+        int ncores = hw->core_n < HW_CPU_MAX ? hw->core_n : HW_CPU_MAX;
+        fp_append(out, n, &off, "%dt/%dc/", ncpus, ncores);
+        for (int g = 0; g < hw->ccd_n && g < HW_CPU_MAX; g++) {
+            int cnt = 0;
+            for (int k = 0; k < ncores; k++) {
+                if (hw->core_ccd[k] == g)
+                    cnt++;
+            }
+            fp_append(out, n, &off, "%s%d", g ? "+" : "", cnt);
+        }
+        if (ncores > 1 && hw->core_sib[0] >= 0 &&
+            hw->core_sib[0] == hw->core_cpu[0] + 1)
+            fp_append(out, n, &off, "/adj");
+    } else {
+        fp_append(out, n, &off, "%dt/odd", ncpus);
+    }
+
+    if (non_contig) {
+        fp_append(out, n, &off, "@");
+        int i = 0;
+        while (i < ncpus) {
+            int lo = ids[i], hi = lo;
+            while (i + 1 < ncpus && ids[i + 1] <= hi + 1) {
+                i++;
+                hi = ids[i];
+            }
+            if (lo == hi)
+                fp_append(out, n, &off, "%s%d", lo == ids[0] ? "" : ",", lo);
+            else
+                fp_append(out, n, &off, "%s%d-%d",
+                          lo == ids[0] ? "" : ",", lo, hi);
+            i++;
+        }
+    }
 }
 
 /* ---- physical topology (cores from SMT siblings, CCDs from L3) ----- */

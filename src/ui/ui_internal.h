@@ -112,6 +112,11 @@ typedef struct ui_ctx {
     int prof_cf_staged[HW_CPU_MAX]; /* the grid's snapshot pool: kept apart
                                      * from cf_staged so a snapshot edit is
                                      * never a pending POWER write */
+#define CF_ABSENT_MAX (PROFILE_CCD_MAX + HW_CPU_MAX)
+    int prof_cf_absent_n;
+    int prof_cf_absent_kind[CF_ABSENT_MAX]; /* 0 = core, 1 = ccd */
+    int prof_cf_absent_id[CF_ABSENT_MAX];   /* kernel cpu id or 0-based ccd */
+    int prof_cf_absent_mhz[CF_ABSENT_MAX];  /* >0 MHz */
     profile_meta_t prof_core_undo; /* prof_edit as it was when the grid opened */
 
     /* user shortcut modes (POWER Quick mode row + Settings CLI SHORTCUTS) */

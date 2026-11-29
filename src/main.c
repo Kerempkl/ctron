@@ -61,7 +61,7 @@ static void print_usage(const char *prog)
     printf("  --battery-profile off|quiet|balanced|performance\n");
     printf("  --epp power|balance_power|balance_performance|performance\n");
     printf("  --freq <mhz>                 every thread\n");
-    printf("  --freq core <cpu-id> <mhz>   one thread (kernel id)\n");
+    printf("  --freq core <cpu-id> <mhz>   one physical core (+SMT sibling)\n");
     printf("  --freq ccd <n> <mhz>         every thread in that CCD\n");
     printf("  --hz <rate|max>         display refresh (compositor backend)\n");
     printf("  --battery <20..100>     charge limit\n");

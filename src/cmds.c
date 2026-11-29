@@ -198,47 +198,65 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
     }
     if (!strcasecmp(key, "freq")) {
         int cpu, mhz;
-        if (sscanf(val, "core %d %d", &cpu, &mhz) == 2) {
-            /* `cpu` is a kernel cpu number (present ids, not 0..N) */
-            if (!hw_cpu_present(hw, cpu) || mhz < 100 || mhz > 10000) {
-                errf(err, errn, "freq: core <kernel cpu id> <MHz>");
+        char extra[8] = {0};
+        if (!strncasecmp(val, "core", 4) &&
+            (val[4] == ' ' || val[4] == '\t' || val[4] == '\0')) {
+            if (sscanf(val + 4, " %d %d %7s", &cpu, &mhz, extra) != 2 ||
+                mhz < 100 || mhz > 10000) {
+                errf(err, errn, "freq: core <cpu-id> <100..10000 MHz>");
                 return -1;
             }
-            return dry ? 0 : ctrl_set_cpu_max_mhz_core(hw, cpu, mhz);
-        }
-        {
-            int ccd;
-            if (sscanf(val, "ccd %d %d", &ccd, &mhz) == 2) {
-                int rc = 0, n = 0, k;
-                if (hw->topo_odd || ccd < 0 || ccd >= hw->ccd_n ||
-                    mhz < 100 || mhz > 10000) {
-                    errf(err, errn, "freq: ccd <0..%d> <MHz>",
-                         hw->ccd_n > 0 ? hw->ccd_n - 1 : 0);
-                    return -1;
-                }
-                for (k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-                    int sib;
-                    if (hw->core_ccd[k] != ccd)
-                        continue;
-                    n++;
-                    if (dry)
-                        continue;
-                    if (ctrl_set_cpu_max_mhz_core(hw, hw->core_cpu[k], mhz) != 0)
-                        rc = -1;
-                    sib = hw->core_sib[k];
-                    if (sib >= 0 &&
-                        ctrl_set_cpu_max_mhz_core(hw, sib, mhz) != 0)
-                        rc = -1;
-                }
-                if (n == 0) {
-                    errf(err, errn, "freq: ccd %d has no cores", ccd);
-                    return -1;
-                }
-                return rc;
+            if (!hw_cpu_present(hw, cpu)) {
+                errf(err, errn, "freq: core %d not present", cpu);
+                return -1;
             }
+            if (dry)
+                return 0;
+            int ids[2] = { cpu, -1 };
+            int nids = 1;
+            int sib = hw_cpu_sibling(hw, cpu);
+            if (sib >= 0 && sib != cpu && hw_cpu_present(hw, sib))
+                ids[nids++] = sib;
+            return ctrl_set_cpu_max_mhz_list(hw, ids, nids, mhz);
         }
-        mhz = atoi(val);
-        if (mhz < 100 || mhz > 10000) {
+        if (!strncasecmp(val, "ccd", 3) &&
+            (val[3] == ' ' || val[3] == '\t' || val[3] == '\0')) {
+            int ccd;
+            if (sscanf(val + 3, " %d %d %7s", &ccd, &mhz, extra) != 2 ||
+                mhz < 100 || mhz > 10000) {
+                errf(err, errn, "freq: ccd <0..%d> <100..10000 MHz>",
+                     hw->ccd_n > 0 ? hw->ccd_n - 1 : 0);
+                return -1;
+            }
+            if (hw->topo_odd || hw->ccd_n <= 0) {
+                errf(err, errn, "freq: ccd %d unavailable (topology unknown)",
+                     ccd);
+                return -1;
+            }
+            if (ccd < 0 || ccd >= hw->ccd_n) {
+                errf(err, errn, "freq: ccd %d (CCD%d) not present (live 0..%d)",
+                     ccd, ccd + 1, hw->ccd_n - 1);
+                return -1;
+            }
+            int ids[HW_CPU_MAX];
+            int nids = 0;
+            for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+                if (hw->core_ccd[k] != ccd)
+                    continue;
+                int a = hw->core_cpu[k], b = hw->core_sib[k];
+                if (hw_cpu_present(hw, a) && nids < HW_CPU_MAX)
+                    ids[nids++] = a;
+                if (b >= 0 && hw_cpu_present(hw, b) && nids < HW_CPU_MAX)
+                    ids[nids++] = b;
+            }
+            if (nids == 0) {
+                errf(err, errn, "freq: ccd %d has no present cores", ccd);
+                return -1;
+            }
+            return dry ? 0 : ctrl_set_cpu_max_mhz_list(hw, ids, nids, mhz);
+        }
+        if (sscanf(val, " %d %7s", &mhz, extra) != 1 ||
+            mhz < 100 || mhz > 10000) {
             errf(err, errn, "freq: <MHz> | core <id> <MHz> | ccd <n> <MHz>");
             return -1;
         }

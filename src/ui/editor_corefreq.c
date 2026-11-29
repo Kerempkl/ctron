@@ -27,8 +27,8 @@
  *    present ids, exactly as before the topology work. */
 
 enum {
-    ACT_CF_CELL = 1,      /* + entry (grid position) */
-    ACT_CF_WRITE = 300,  /* cell ids reach 1+HW_CPU_MAX; stay clear */
+    ACT_CF_CELL = 1,       /* + entry (grid position, incl. unmapped rows) */
+    ACT_CF_WRITE = 1000,   /* stay clear of 1 + HW_CPU_MAX + CF_ABSENT_MAX */
     ACT_CF_REVERT,
 };
 
@@ -103,6 +103,7 @@ void cf_reset_staging(void)
     /* a snapshot grid cannot be open while an apply starts, but its pool
      * must never outlive the edit either way */
     memset(g_ui.prof_cf_staged, 0, sizeof(g_ui.prof_cf_staged));
+    g_ui.prof_cf_absent_n = 0;
     g_ui.prof_in_cores = false;
     pw_recompute_dirty();
 }
@@ -129,7 +130,7 @@ static bool cf_core_mode(void)
     return !hw->topo_odd && hw->core_n > 0;
 }
 
-static int cf_entries(void)
+static int cf_live_entries(void)
 {
     hw_state_t *hw = g_ui.hw;
     if (!cf_core_mode()) {
@@ -138,6 +139,43 @@ static int cf_entries(void)
     }
     int hdrs = hw->ccd_n > 1 ? hw->ccd_n : 0;
     return hdrs + hw->core_n;
+}
+
+static int cf_absent_entries(void)
+{
+    if (!cf_snapshot_mode() || g_ui.prof_cf_absent_n <= 0)
+        return 0;
+    return g_ui.prof_cf_absent_n <= CF_ABSENT_MAX
+               ? g_ui.prof_cf_absent_n : CF_ABSENT_MAX;
+}
+
+static int cf_entries(void)
+{
+    return cf_live_entries() + cf_absent_entries();
+}
+
+static void cf_absent_drop(int ai)
+{
+    int an = cf_absent_entries();
+    if (ai < 0 || ai >= an)
+        return;
+    int kind = g_ui.prof_cf_absent_kind[ai];
+    int id = g_ui.prof_cf_absent_id[ai];
+    for (int i = ai; i + 1 < an; i++) {
+        g_ui.prof_cf_absent_kind[i] = g_ui.prof_cf_absent_kind[i + 1];
+        g_ui.prof_cf_absent_id[i] = g_ui.prof_cf_absent_id[i + 1];
+        g_ui.prof_cf_absent_mhz[i] = g_ui.prof_cf_absent_mhz[i + 1];
+    }
+    g_ui.prof_cf_absent_n = an - 1;
+    int tot = cf_entries();
+    if (tot > 0 && g_ui.cf_sel >= tot)
+        g_ui.cf_sel = tot - 1;
+    else if (tot == 0)
+        g_ui.cf_sel = 0;
+    if (kind == 1)
+        ut_log("core grid: dropped unmapped ccd %d (CCD%d) rule", id, id + 1);
+    else
+        ut_log("core grid: dropped unmapped core %d rule", id);
 }
 
 /* entry -> core index; -1 = header row (*g_out = its group), -2 = bad */
@@ -327,17 +365,29 @@ void cf_capture_staged(hw_state_t *hw, int ids[HW_CPU_MAX],
 }
 
 /* the WRITE half, called from the POWER apply worker over the captured
- * set; read-back verified inside ctrl_set_cpu_max_mhz_core. Touches hw
- * + the write layer only (reads of g_ui are gated-while-busy safe) */
+ * set; grouped by target MHz into batched ctrl_set_cpu_max_mhz_list calls.
+ * Touches hw + the write layer only (reads of g_ui are gated-while-busy safe) */
 int cf_apply_list(hw_state_t *hw, const int ids[HW_CPU_MAX],
                   const int vals[HW_CPU_MAX], int n, int *fails_out)
 {
     int wrote = 0, fails = 0;
-    for (int i = 0; i < n; i++) {
-        if (ctrl_set_cpu_max_mhz_core(hw, ids[i], vals[i]) == 0)
-            wrote++;
+    bool done[HW_CPU_MAX] = {0};
+    for (int i = 0; i < n && i < HW_CPU_MAX; i++) {
+        if (done[i])
+            continue;
+        int mhz = vals[i];
+        int grp[HW_CPU_MAX];
+        int gn = 0;
+        for (int j = i; j < n && j < HW_CPU_MAX; j++) {
+            if (!done[j] && vals[j] == mhz) {
+                grp[gn++] = ids[j];
+                done[j] = true;
+            }
+        }
+        if (ctrl_set_cpu_max_mhz_list(hw, grp, gn, mhz) == 0)
+            wrote += gn;
         else
-            fails++;
+            fails += gn;
     }
     if (wrote || fails)
         ut_log("core limits: %d written · %s", wrote,
@@ -449,18 +499,25 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
 
     bool snap = cf_snapshot_mode();
     bool foc = g_ui.pw_in_cores || snap;
-    char hdr[80];
+    char hdr[96];
     int ntot = cf_core_mode() ? hw->core_n : hw->cpu_n;
     int ncap = cf_capped_count();
     int nstg = cf_staged_n();
+    int nabs = cf_absent_entries();
     if (snap) {
         char ceiling[16];
         if (g_ui.prof_edit.freq > 0)
             snprintf(ceiling, sizeof(ceiling), "%d", g_ui.prof_edit.freq);
         else
             snprintf(ceiling, sizeof(ceiling), "--");
-        snprintf(hdr, sizeof(hdr), "SNAPSHOT CORE LIMITS · ceiling %s MHz · %d/%d set",
-                 ceiling, cf_set_count(), ntot);
+        if (nabs > 0)
+            snprintf(hdr, sizeof(hdr),
+                     "SNAPSHOT CORE LIMITS · ceiling %s MHz · %d/%d set · ✗ %d unmapped",
+                     ceiling, cf_set_count(), ntot, nabs);
+        else
+            snprintf(hdr, sizeof(hdr),
+                     "SNAPSHOT CORE LIMITS · ceiling %s MHz · %d/%d set",
+                     ceiling, cf_set_count(), ntot);
     } else if (nstg > 0) {
         snprintf(hdr, sizeof(hdr), "CORE LIMITS · %d/%d capped · %d staged",
                  ncap, ntot, nstg);
@@ -487,8 +544,10 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
             char lab[16];
             if (k == -1)
                 snprintf(lab, sizeof(lab), "%s", cf_group_label(g));
-            else
+            else if (k >= 0)
                 cf_core_label(k, lab, sizeof(lab));
+            else
+                snprintf(lab, sizeof(lab), "core");
             snprintf(line, sizeof(line), "edit %s MHz: %s  (Enter ok · Esc cancel)",
                      lab, disp);
         } else {
@@ -506,6 +565,7 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
     if (rows < 1)
         rows = 1;
 
+    int max_y_used = y0;
     if (!cf_core_mode()) {
         int cellw = 12;
         int cols = w / cellw;
@@ -515,6 +575,8 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
             int id = hw->cpu_ids[i];
             int cx = x + (i % cols) * cellw;
             int cy = y0 + i / cols;
+            if (cy + 1 > max_y_used)
+                max_y_used = cy + 1;
             bool sel = foc && (i == g_ui.cf_sel);
             int val = cf_eff(id);
             bool capped = hw->cpu_mhz_max > 0 && val < hw->cpu_mhz_max;
@@ -592,13 +654,61 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
                 }
                 e++;
                 y++;
+                if (y > max_y_used)
+                    max_y_used = y;
             }
+        }
+    }
+
+    if (snap && nabs > 0 && max_y_used < ymax) {
+        int ay = max_y_used + (max_y_used + 2 <= ymax ? 1 : 0);
+        if (ay < ymax) {
+            char sub[96];
+            if (g_ui.prof_edit.topo[0])
+                snprintf(sub, sizeof(sub),
+                         "── unmapped from %.32s (select + x to drop) ──",
+                         g_ui.prof_edit.topo);
+            else
+                snprintf(sub, sizeof(sub),
+                         "── unmapped on live topology (select + x to drop) ──");
+            ui_putln(n, x, ay++, w, sub, pal->warn, false);
+        }
+        int cellw = 18;
+        int cols = w / cellw;
+        if (cols < 1)
+            cols = 1;
+        int live_n = cf_live_entries();
+        for (int ai = 0; ai < nabs && ay + ai / cols < ymax; ai++) {
+            int e = live_n + ai;
+            int cx = x + (ai % cols) * cellw;
+            int cy = ay + ai / cols;
+            bool sel = foc && (g_ui.cf_sel == e);
+            char lab[16], cell[40];
+            if (g_ui.prof_cf_absent_kind[ai] == 1)
+                snprintf(lab, sizeof(lab), "ccd %d", g_ui.prof_cf_absent_id[ai]);
+            else
+                snprintf(lab, sizeof(lab), "core %d", g_ui.prof_cf_absent_id[ai]);
+            snprintf(cell, sizeof(cell), "%s✗ %-7s %4d ",
+                     sel ? "▸" : " ", lab, g_ui.prof_cf_absent_mhz[ai]);
+            int cw = cellw;
+            if (cx + cw > x + w)
+                cw = x + w - cx;
+            ui_trunc(cell, cw);
+            ncplane_set_channels(n, ui_ch(sel ? pal->accent : pal->muted, sel));
+            ncplane_set_styles(n, sel ? NCSTYLE_BOLD : NCSTYLE_NONE);
+            ncplane_putstr_yx(n, cy, cx, cell);
+            ncplane_set_styles(n, NCSTYLE_NONE);
+            if (ACT_CF_CELL + e < ACT_CF_WRITE)
+                tgt_register(cx, cy, cw, 1,
+                             TGT(TGT_PANEL_COREFREQ, ACT_CF_CELL + e));
         }
     }
 
     if (r->h >= 5) {
         const char *foot;
-        if (snap)
+        if (snap && nabs > 0)
+            foot = "j/k move · x drop ✗ rule · h/l ±100 · e exact · a CCD · A all · r undo · Esc/c back";
+        else if (snap)
             foot = "h/l ±100 · e exact · x clear · a CCD · A all · o max · r undo · Esc/c back";
         else if (foc)
             foot = "h/l ±100 · e exact · a CCD · A all · o max · r revert · Esc power";
@@ -613,6 +723,7 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
 void editor_corefreq_key(uint32_t key)
 {
     hw_state_t *hw = g_ui.hw;
+    int live_n = cf_live_entries();
     int n = cf_entries();
 
     if (g_ui.cf_input_active) {
@@ -621,7 +732,7 @@ void editor_corefreq_key(uint32_t key)
             return;
         }
         if (key == NCKEY_ENTER || key == '\r' || key == '\n') {
-            if (g_ui.cf_input.buf[0]) {
+            if (g_ui.cf_input.buf[0] && g_ui.cf_sel < live_n) {
                 if (cf_core_mode())
                     cf_sel_apply(cf_clamp(atoi(g_ui.cf_input.buf)));
                 else if (g_ui.cf_sel >= 0 && g_ui.cf_sel < hw->cpu_n)
@@ -645,6 +756,39 @@ void editor_corefreq_key(uint32_t key)
     }
     if (g_ui.cf_sel >= n)
         g_ui.cf_sel = 0;
+
+    /* Unmapped / absent rule selected in snapshot mode */
+    if (cf_snapshot_mode() && g_ui.cf_sel >= live_n) {
+        switch (key) {
+        case NCKEY_ESC:
+        case 'c':
+        case 'C':
+        case 'w':
+        case 'W':
+        case NCKEY_ENTER:
+        case '\r':
+        case '\n':
+        case ' ':
+            cf_leave();
+            return;
+        case 'j': case NCKEY_DOWN:
+            g_ui.cf_sel = (g_ui.cf_sel + 1) % n;
+            return;
+        case 'k': case NCKEY_UP:
+            g_ui.cf_sel = (g_ui.cf_sel + n - 1) % n;
+            return;
+        case 'x': case 'X':
+        case NCKEY_DEL: case NCKEY_BACKSPACE: case 0x7f:
+            cf_absent_drop(g_ui.cf_sel - live_n);
+            return;
+        case 'r': case 'R':
+            panel_profiles_cores_reload();
+            return;
+        default:
+            ut_log("unmapped rule — press x to remove, or move to a live core above");
+            return;
+        }
+    }
 
     if (cf_core_mode()) {
         int g = 0;
@@ -783,11 +927,19 @@ void editor_corefreq_key(uint32_t key)
 
 void editor_corefreq_act(int id_)
 {
+    int live_n = cf_live_entries();
     int n = cf_entries();
-    if (id_ >= ACT_CF_CELL && id_ < ACT_CF_CELL + HW_CPU_MAX) {
+    if (id_ >= ACT_CF_CELL && id_ < ACT_CF_WRITE) {
         int e = id_ - ACT_CF_CELL;
         if (e >= n)
             return;
+        if (e >= live_n) {
+            if (e == g_ui.cf_sel)
+                cf_absent_drop(e - live_n);
+            else
+                g_ui.cf_sel = e;
+            return;
+        }
         if (e == g_ui.cf_sel) {
             if (cf_core_mode()) {
                 cf_sel_apply(cf_clamp(cf_sel_base() + 100));

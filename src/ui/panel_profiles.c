@@ -419,31 +419,13 @@ static bool fan_csv_differs(int on, const char *t, const char *p,
     return !fan_curves_equal(&fc8, &lv8);
 }
 
-static bool cores_cap_differ(const hw_state_t *hw, const profile_meta_t *m)
-{
-    for (int i = 0; i < m->core_n; i++) {
-        int id = m->core_ids[i];
-        if (id >= 0 && id < HW_CPU_MAX && hw->cpu_mhz_core[id] > 0 &&
-            abs(hw->cpu_mhz_core[id] - m->core_mhz[i]) > 2)
-            return true;
-    }
-    if (m->freq > 0 && m->core_n == 0) {
-        for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
-            int id = hw->cpu_ids[c];
-            if (hw->cpu_mhz_core[id] > 0 && hw->cpu_mhz_core[id] + 2 < m->freq)
-                return true;
-        }
-    }
-    return false;
-}
-
 static bool field_is_omitted(const profile_meta_t *m, int f)
 {
     switch (f) {
     case SF_PROFILE:   return m->profile[0] == '\0';
     case SF_EPP:       return m->epp[0] == '\0';
     case SF_BOOST:     return m->cpu_boost < 0;
-    case SF_FREQ:      return m->freq <= 0 && m->core_n <= 0;
+    case SF_FREQ:      return m->freq <= 0 && m->ccd_n <= 0 && m->core_n <= 0;
     case SF_PPT:       return m->ppt_off != 1 && m->ppt_spl <= 0;
     case SF_CPU_TEMP:  return m->cpu_temp <= 0;
     case SF_GPU_CLOCK: return m->gpu_clock < 0;
@@ -530,19 +512,46 @@ static void field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
         snprintf(lv, sizeof(lv), "%s", hw->cpu_boost ? "on" : "off");
         *differs = m->cpu_boost != (int)hw->cpu_boost;
         break;
-    case SF_FREQ:
-        if (m->freq > 0 && m->core_n > 0)
-            snprintf(sv, sizeof(sv), "%d MHz (+%d core)", m->freq, m->core_n);
+    case SF_FREQ: {
+        char base[64] = "";
+        if (m->freq > 0 && m->ccd_n == 1 && m->core_n == 0)
+            snprintf(base, sizeof(base), "%d MHz · CCD%d %d",
+                     m->freq, m->ccd_ids[0] + 1, m->ccd_mhz[0]);
+        else if (m->freq > 0 && m->ccd_n > 0 && m->core_n > 0)
+            snprintf(base, sizeof(base), "%d MHz (+%d CCD, +%d core)",
+                     m->freq, m->ccd_n, m->core_n);
+        else if (m->freq > 0 && m->ccd_n > 0)
+            snprintf(base, sizeof(base), "%d MHz (+%d CCD)", m->freq, m->ccd_n);
+        else if (m->freq > 0 && m->core_n > 0)
+            snprintf(base, sizeof(base), "%d MHz (+%d core)", m->freq, m->core_n);
         else if (m->freq > 0)
-            snprintf(sv, sizeof(sv), "%d MHz", m->freq);
+            snprintf(base, sizeof(base), "%d MHz", m->freq);
+        else if (m->ccd_n == 1 && m->core_n == 0)
+            snprintf(base, sizeof(base), "CCD%d %d MHz",
+                     m->ccd_ids[0] + 1, m->ccd_mhz[0]);
+        else if (m->ccd_n > 0 && m->core_n > 0)
+            snprintf(base, sizeof(base), "%d CCD · %d core cap(s)",
+                     m->ccd_n, m->core_n);
+        else if (m->ccd_n > 0)
+            snprintf(base, sizeof(base), "%d CCD cap(s)", m->ccd_n);
         else
-            snprintf(sv, sizeof(sv), "%d core cap(s)", m->core_n);
+            snprintf(base, sizeof(base), "%d core cap(s)", m->core_n);
+
+        char bad_why[48] = "";
+        bool incompat = profile_freq_incompatible(hw, m, bad_why, sizeof(bad_why));
+        if (incompat)
+            snprintf(sv, sizeof(sv), "%.32s  ⚠ %.24s", base, bad_why);
+        else
+            snprintf(sv, sizeof(sv), "%s", base);
+
         if (hw->cpu_mhz_limit > 0)
             snprintf(lv, sizeof(lv), "%d MHz", hw->cpu_mhz_limit);
-        *differs = (m->freq > 0 && hw->cpu_mhz_limit > 0 &&
+        *differs = incompat ||
+                   (m->freq > 0 && hw->cpu_mhz_limit > 0 &&
                     abs(m->freq - hw->cpu_mhz_limit) > 2) ||
-                   cores_cap_differ(hw, m);
+                   profile_cores_differ(hw, m);
         break;
+    }
     case SF_PPT:
         if (m->ppt_off == 1) {
             snprintf(sv, sizeof(sv), "off (unconstrained)");
@@ -734,7 +743,7 @@ static void toggle_skip_field(profile_meta_t *m, const hw_state_t *hw, int f)
         case SF_PROFILE:   m->profile[0] = '\0'; break;
         case SF_EPP:       m->epp[0] = '\0'; break;
         case SF_BOOST:     m->cpu_boost = -1; break;
-        case SF_FREQ:      m->freq = 0; m->core_n = 0; break;
+        case SF_FREQ:      m->freq = 0; m->ccd_n = 0; m->core_n = 0; break;
         case SF_PPT:       m->ppt_off = -1; m->ppt_spl = m->ppt_sppt = m->ppt_fppt = 0; break;
         case SF_CPU_TEMP:  m->cpu_temp = 0; break;
         case SF_GPU_CLOCK: m->gpu_clock = -1; break;
@@ -908,21 +917,19 @@ static void capture_live_curve(profile_meta_t *m, const hw_state_t *hw, int f)
         return;
     }
     if (f == SF_FREQ) {
-        m->core_n = 0;
-        for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
-            int id = hw->cpu_ids[c];
-            if (hw->cpu_mhz_core[id] > 0 && hw->cpu_mhz_limit > 0 &&
-                hw->cpu_mhz_core[id] < hw->cpu_mhz_limit &&
-                m->core_n < HW_CPU_MAX) {
-                m->core_ids[m->core_n] = id;
-                m->core_mhz[m->core_n] = hw->cpu_mhz_core[id];
-                m->core_n++;
-            }
-        }
-        if (m->freq <= 0 && hw->cpu_mhz_limit > 0)
-            m->freq = hw->cpu_mhz_limit;
+        profile_meta_t live;
+        profile_meta_from_hw(hw, &live);
+        m->freq = live.freq;
+        m->ccd_n = live.ccd_n;
+        memcpy(m->ccd_ids, live.ccd_ids, sizeof(m->ccd_ids));
+        memcpy(m->ccd_mhz, live.ccd_mhz, sizeof(m->ccd_mhz));
+        m->core_n = live.core_n;
+        memcpy(m->core_ids, live.core_ids, sizeof(m->core_ids));
+        memcpy(m->core_mhz, live.core_mhz, sizeof(m->core_mhz));
+        snprintf(m->topo, sizeof(m->topo), "%s", live.topo);
         g_ui.prof_edit_dirty = true;
-        ut_log("snapshot editor: captured %d live per-core cap(s)", m->core_n);
+        ut_log("snapshot editor: captured live ceilings (%d CCD · %d core)",
+               m->ccd_n, m->core_n);
         return;
     }
     fan_curve_t c8, g8;
@@ -1220,6 +1227,9 @@ static void save_edited_snapshot(bool exit_to_list)
         return;
     char name[PROFILE_NAME_MAX];
     snprintf(name, sizeof(name), "%s", g_ui.profs[g_ui.prof_sel]);
+    /* Compact compatible v1 per-thread lists into v2 CCD/core tiers and
+     * stamp # topo:; leaves unmapped/foreign rules untouched. */
+    profile_meta_compact(g_ui.hw, &g_ui.prof_edit);
     if (profile_save_meta(name, &g_ui.prof_edit) == 0) {
         panel_profiles_reload();
         if (exit_to_list)
@@ -1455,13 +1465,85 @@ static void save_edited_fcurve(bool exit_to_list)
 
 /* ---- per-core grid (snapshot mode) -------------------------------------- */
 
+static void absent_push(int kind, int id, int mhz)
+{
+    if (mhz <= 0)
+        return;
+    for (int i = 0; i < g_ui.prof_cf_absent_n; i++) {
+        if (g_ui.prof_cf_absent_kind[i] == kind &&
+            g_ui.prof_cf_absent_id[i] == id) {
+            g_ui.prof_cf_absent_mhz[i] = mhz;
+            return;
+        }
+    }
+    if (g_ui.prof_cf_absent_n < CF_ABSENT_MAX) {
+        int p = g_ui.prof_cf_absent_n++;
+        g_ui.prof_cf_absent_kind[p] = kind;
+        g_ui.prof_cf_absent_id[p] = id;
+        g_ui.prof_cf_absent_mhz[p] = mhz;
+    }
+}
+
+static bool ccd_present_on_hw(const hw_state_t *hw, int g)
+{
+    if (!hw || hw->topo_odd || hw->core_n <= 0 || g < 0 || g >= hw->ccd_n)
+        return false;
+    for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+        if (hw->core_ccd[k] == g && hw_cpu_present(hw, hw->core_cpu[k]))
+            return true;
+    }
+    return false;
+}
+
 static void prof_cores_load(void)
 {
+    const hw_state_t *hw = g_ui.hw;
+    const profile_meta_t *m = &g_ui.prof_edit;
     memset(g_ui.prof_cf_staged, 0, sizeof(g_ui.prof_cf_staged));
-    for (int i = 0; i < g_ui.prof_edit.core_n && i < HW_CPU_MAX; i++) {
-        int id = g_ui.prof_edit.core_ids[i];
-        if (id >= 0 && id < HW_CPU_MAX && g_ui.prof_edit.core_mhz[i] > 0)
-            g_ui.prof_cf_staged[id] = g_ui.prof_edit.core_mhz[i];
+    g_ui.prof_cf_absent_n = 0;
+
+    char live_topo[64];
+    hw_topology_fingerprint(hw, live_topo, sizeof(live_topo));
+    bool core_topo_bad = (m->core_n > 0 && m->topo[0] != '\0' &&
+                          live_topo[0] != '\0' &&
+                          strcmp(m->topo, live_topo) != 0);
+
+    /* 1. Per-CCD rules: expand onto present CCD cores, else keep as unmapped */
+    for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
+        int g = m->ccd_ids[i], v = m->ccd_mhz[i];
+        if (v <= 0)
+            continue;
+        if (ccd_present_on_hw(hw, g)) {
+            for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+                if (hw->core_ccd[k] != g)
+                    continue;
+                int a = hw->core_cpu[k], b = hw->core_sib[k];
+                if (a >= 0 && a < HW_CPU_MAX && hw_cpu_present(hw, a))
+                    g_ui.prof_cf_staged[a] = v;
+                if (b >= 0 && b < HW_CPU_MAX && hw_cpu_present(hw, b))
+                    g_ui.prof_cf_staged[b] = v;
+            }
+        } else {
+            absent_push(1, g, v);
+        }
+    }
+
+    /* 2. Per-core rules: stage onto both SMT threads when topology matches
+     *    and cpu is present; otherwise preserve in unmapped list (never
+     *    graft onto a shifted core, never drop silently). */
+    for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
+        int id = m->core_ids[i], v = m->core_mhz[i];
+        if (v <= 0)
+            continue;
+        if (!core_topo_bad && id >= 0 && id < HW_CPU_MAX &&
+            hw_cpu_present(hw, id)) {
+            g_ui.prof_cf_staged[id] = v;
+            int sib = hw_cpu_sibling(hw, id);
+            if (sib >= 0 && sib < HW_CPU_MAX && hw_cpu_present(hw, sib))
+                g_ui.prof_cf_staged[sib] = v;
+        } else {
+            absent_push(0, id, v);
+        }
     }
 }
 
@@ -1492,30 +1574,71 @@ void panel_profiles_cores_close(int keep)
     bool changed = false;
     if (keep) {
         const hw_state_t *hw = g_ui.hw;
-        bool has_agg = res.freq > 0;
-        int n = 0;
+        profile_meta_t live_part;
+        profile_meta_init(&live_part);
+        live_part.freq = res.freq;
         for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
             int id = hw->cpu_ids[c];
-            int v = g_ui.prof_cf_staged[id];
-            if (v > 0 && (!has_agg || v != res.freq) && n < HW_CPU_MAX) {
-                res.core_ids[n] = id;
-                res.core_mhz[n] = v;
-                n++;
+            int v = (id >= 0 && id < HW_CPU_MAX) ? g_ui.prof_cf_staged[id] : 0;
+            if (v > 0 && live_part.core_n < HW_CPU_MAX) {
+                live_part.core_ids[live_part.core_n] = id;
+                live_part.core_mhz[live_part.core_n] = v;
+                live_part.core_n++;
             }
         }
-        changed = n != res.core_n ||
+        profile_meta_compact(hw, &live_part);
+
+        res.ccd_n = live_part.ccd_n;
+        memcpy(res.ccd_ids, live_part.ccd_ids, sizeof(res.ccd_ids));
+        memcpy(res.ccd_mhz, live_part.ccd_mhz, sizeof(res.ccd_mhz));
+
+        res.core_n = live_part.core_n;
+        memcpy(res.core_ids, live_part.core_ids, sizeof(res.core_ids));
+        memcpy(res.core_mhz, live_part.core_mhz, sizeof(res.core_mhz));
+
+        int absent_cores = 0;
+        for (int i = 0; i < g_ui.prof_cf_absent_n && i < CF_ABSENT_MAX; i++) {
+            if (g_ui.prof_cf_absent_kind[i] == 1) {
+                if (res.ccd_n < PROFILE_CCD_MAX) {
+                    res.ccd_ids[res.ccd_n] = g_ui.prof_cf_absent_id[i];
+                    res.ccd_mhz[res.ccd_n] = g_ui.prof_cf_absent_mhz[i];
+                    res.ccd_n++;
+                }
+            } else {
+                absent_cores++;
+                if (res.core_n < HW_CPU_MAX) {
+                    res.core_ids[res.core_n] = g_ui.prof_cf_absent_id[i];
+                    res.core_mhz[res.core_n] = g_ui.prof_cf_absent_mhz[i];
+                    res.core_n++;
+                }
+            }
+        }
+
+        /* Keep original # topo: while foreign unmapped core rules remain;
+         * stamp the live fingerprint once only live-compatible rules exist. */
+        if (absent_cores == 0)
+            snprintf(res.topo, sizeof(res.topo), "%s", live_part.topo);
+
+        changed = res.ccd_n != g_ui.prof_core_undo.ccd_n ||
+                  memcmp(res.ccd_ids, g_ui.prof_core_undo.ccd_ids,
+                         (size_t)res.ccd_n * sizeof(int)) != 0 ||
+                  memcmp(res.ccd_mhz, g_ui.prof_core_undo.ccd_mhz,
+                         (size_t)res.ccd_n * sizeof(int)) != 0 ||
+                  res.core_n != g_ui.prof_core_undo.core_n ||
                   memcmp(res.core_ids, g_ui.prof_core_undo.core_ids,
-                         (size_t)n * sizeof(int)) != 0 ||
+                         (size_t)res.core_n * sizeof(int)) != 0 ||
                   memcmp(res.core_mhz, g_ui.prof_core_undo.core_mhz,
-                         (size_t)n * sizeof(int)) != 0;
-        res.core_n = n;
+                         (size_t)res.core_n * sizeof(int)) != 0 ||
+                  strcmp(res.topo, g_ui.prof_core_undo.topo) != 0;
     }
     g_ui.prof_edit = res;
     if (changed) {
         g_ui.prof_edit_dirty = true;
-        ut_log("core grid: %d thread(s) stored in the snapshot", res.core_n);
+        ut_log("core grid: %d CCD · %d core rule(s) in snapshot",
+               res.ccd_n, res.core_n);
     }
     memset(g_ui.prof_cf_staged, 0, sizeof(g_ui.prof_cf_staged));
+    g_ui.prof_cf_absent_n = 0;
     g_ui.cf_input_active = 0;
     g_ui.prof_in_cores = false;
 }
@@ -1999,10 +2122,15 @@ static void draw_editor_pane(struct ncplane *n, const rect_t *r)
         return;
     }
 
-    char meta_ln[160];
-    snprintf(meta_ln, sizeof(meta_ln), "saved %s · note: %s",
-             m->saved[0] ? m->saved : "-",
-             m->note[0] ? m->note : "(none — press c)");
+    char meta_ln[192];
+    if (m->topo[0])
+        snprintf(meta_ln, sizeof(meta_ln), "saved %s · topo %s · note: %s",
+                 m->saved[0] ? m->saved : "-", m->topo,
+                 m->note[0] ? m->note : "(none — press c)");
+    else
+        snprintf(meta_ln, sizeof(meta_ln), "saved %s · note: %s",
+                 m->saved[0] ? m->saved : "-",
+                 m->note[0] ? m->note : "(none — press c)");
     ui_putln(n, x, y++, w, meta_ln, pal->muted, false);
 
     char diff_ln[160];

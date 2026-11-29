@@ -1107,7 +1107,7 @@ static void *apply_worker(void *arg)
         char err[192] = "";
         g_ui.apply_ok = profile_import(g_ui.apply_arg, hw, err, sizeof(err)) == 0;
         snprintf(g_ui.apply_sum, sizeof(g_ui.apply_sum), "%s", err);
-        if (hw->fan_staged) {
+        if (g_ui.apply_ok && hw->fan_staged) {
             ut_progress("snapshot: fan curves");
             if (ctrl_fan_write(hw) != 0) {
                 g_ui.apply_ok = false;

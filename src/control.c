@@ -77,18 +77,18 @@ static bool use_asusctl_first(void)
  * (the old printf|sudo pipeline was the last privileged write through
  * /bin/sh, and its 4 KB command string refused machines beyond a few
  * dozen cpus). */
-static int cpufreq_write_all(const hw_state_t *hw, const char *leaf,
+static int cpufreq_write_ids(const int *ids, int nids, const char *leaf,
                              const char *val)
 {
-    if (!hw || hw->cpu_n <= 0)
+    if (!ids || nids <= 0)
         return -1;
 
     char pathv[HW_CPU_MAX][96];
-    int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+    int ncpus = nids < HW_CPU_MAX ? nids : HW_CPU_MAX;
     for (int c = 0; c < ncpus; c++)
         snprintf(pathv[c], sizeof pathv[c],
                  "/sys/devices/system/cpu/cpu%d/cpufreq/%s",
-                 hw->cpu_ids[c], leaf);
+                 ids[c], leaf);
 
     /* Direct sysfs first (zero forks when running as root or when
      * systemd-tmpfiles.d / udev grants group write access); stop on the
@@ -128,15 +128,39 @@ static int cpufreq_write_all(const hw_state_t *hw, const char *leaf,
     int rc = ut_write_via_argv(av, val);
     if (rc != 0) {
         /* fallback for a sudoers rule that rejects multi-arg tee */
-        rc = -1;
+        bool all_ok = true;
         for (int c = 0; c < ncpus; c++) {
-            if (ut_priv_write(pathv[c], val) == 0)
-                rc = 0;
+            if (ut_priv_write(pathv[c], val) != 0)
+                all_ok = false;
         }
+        rc = all_ok ? 0 : -1;
     }
     if (rc != 0 && (first_err == EACCES || first_err == EPERM))
         ut_priv_denied_mark();
     return rc;
+}
+
+static int cpufreq_write_all(const hw_state_t *hw, const char *leaf,
+                             const char *val)
+{
+    if (!hw || hw->cpu_n <= 0)
+        return -1;
+    return cpufreq_write_ids(hw->cpu_ids, hw->cpu_n, leaf, val);
+}
+
+static void recompute_cpu_mhz_limit(hw_state_t *hw)
+{
+    int lim = 0;
+    for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
+        int id = hw->cpu_ids[c];
+        if (id >= 0 && id < HW_CPU_MAX && hw->cpu_mhz_core[id] > lim)
+            lim = hw->cpu_mhz_core[id];
+    }
+    if (lim > 0) {
+        hw->cpu_mhz_limit = lim;
+        if (lim > hw->cpu_mhz_max)
+            hw->cpu_mhz_max = lim;
+    }
 }
 
 /* ---- platform --------------------------------------------------------- */
@@ -184,102 +208,160 @@ int ctrl_set_epp(hw_state_t *hw, hw_epp_t e)
     return rc;
 }
 
-int ctrl_set_cpu_max_mhz(hw_state_t *hw, int mhz)
+static int write_ceiling_buckets(const int *ids, const int *mhz_vals, int n)
 {
+    bool done[HW_CPU_MAX] = {0};
+    for (int i = 0; i < n; i++) {
+        if (done[i])
+            continue;
+        int mhz = mhz_vals[i];
+        int grp[HW_CPU_MAX];
+        int gn = 0;
+        for (int j = i; j < n; j++) {
+            if (!done[j] && mhz_vals[j] == mhz) {
+                grp[gn++] = ids[j];
+                done[j] = true;
+            }
+        }
+        char val[24];
+        snprintf(val, sizeof(val), "%d", mhz * 1000);
+        if (cpufreq_write_ids(grp, gn, "scaling_max_freq", val) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int verify_ceiling_map(const int *ids, const int *mhz_vals, int n,
+                              int *back_khz_out)
+{
+    int bad = 0, back_khz = 0;
+    for (int i = 0; i < n; i++) {
+        char rp[96];
+        snprintf(rp, sizeof(rp),
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq",
+                 ids[i]);
+        int rv = ut_read_int(rp);
+        int req = mhz_vals[i];
+        if (rv <= 0 || rv / 1000 - req > 2 || req - rv / 1000 > 2)
+            bad++;
+        if (rv > back_khz)
+            back_khz = rv;
+    }
+    if (back_khz_out)
+        *back_khz_out = back_khz;
+    return bad;
+}
+
+int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
+                            const int *mhz_vals, int n, bool profile_switched)
+{
+    if (!hw || !ids || !mhz_vals || n <= 0 || n > HW_CPU_MAX)
+        return -1;
+
+    int max_req = 0;
+    bool uniform = true;
+    for (int i = 0; i < n; i++) {
+        if (ids[i] < 0 || ids[i] >= HW_CPU_MAX || !hw_cpu_present(hw, ids[i]))
+            return -1;
+        if (mhz_vals[i] > max_req)
+            max_req = mhz_vals[i];
+        if (mhz_vals[i] != mhz_vals[0])
+            uniform = false;
+    }
+
     /* NO pre-clamp to hw->cpu_mhz_max: under Quiet that snapshot holds
      * the base clock (2401 here) and would silently rewrite the
-     * requested 5386 as 2401 — "verified" at the wrong value. Real
-     * limits are enforced by the round loop below (waits for the live
-     * cpuinfo ceiling) and by the hardware itself; callers validate
-     * the range (cmds/UI). If this write opens a wider ceiling than
-     * ever seen, remember it. */
-    char val[24];
-    snprintf(val, sizeof(val), "%d", mhz * 1000);
-
-    /* Quiet pins the cpuinfo ceiling at the base clock; after a
+     * requested 5386 as 2401 — "verified" at the wrong value.
+     *
+     * Quiet pins the cpuinfo ceiling at the base clock; after a
      * profile switch amd-pstate (a) re-opens cpuinfo over ~1-3 s and
      * (b) ASYNCHRONOUSLY re-pins scaling_max to the base clock ~2-4 s
-     * after the switch, clobbering writes that landed earlier (live
-     * repro: snapshot "profile performance, freq 5386" from Quiet
-     * verified mid-apply and still ended at 2401). So a write is only
-     * accepted after it survives verification on two consecutive
-     * rounds — and a collapse triggers a re-write. Rounds sleep 0.9 s;
-     * the ceiling check reads cpuinfo live instead of trusting the
-     * init snapshot. */
+     * after the switch, clobbering writes that landed earlier. So a
+     * write is only accepted after surviving two consecutive rounds,
+     * and when `profile_switched` is true we also verify after the
+     * post-switch settle window before returning. */
     int wrote_at_ms = 0, waited_ms = 0;
     int bad = 1, back_khz = 0;
     int ok_streak = 0;
-    int writes_done = 0; /* storm cap: full 32-cpu writes are not free */
+    int writes_done = 0;
     int rc = 0;
+
     for (int round = 0; round < 8; round++) {
         if (round > 0) {
             ut_progress("CPU ceiling: waiting for the %d MHz window "
-                        "(round %d/8)", mhz, round + 1);
+                        "(round %d/8)", max_req, round + 1);
             ut_progress_pct(round * 100 / 8);
             usleep(900000);
             waited_ms += 900;
         }
         if (ok_streak == 0) {
             int info_khz = 0;
-            for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
+            for (int i = 0; i < n; i++) {
                 char ip[96];
                 snprintf(ip, sizeof(ip),
                          "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",
-                         hw->cpu_ids[c]);
+                         ids[i]);
                 int iv = ut_read_int(ip);
                 if (iv > info_khz)
                     info_khz = iv;
             }
-            if (info_khz > 0 && mhz * 1000 - info_khz > 2000)
+            if (info_khz > 0 && max_req * 1000 - info_khz > 2000)
                 continue; /* ceiling not open yet: writing would clamp */
             if (writes_done >= 3)
                 continue; /* storm cap: verify-only from here on */
 
-            rc = cpufreq_write_all(hw, "scaling_max_freq", val);
+            rc = write_ceiling_buckets(ids, mhz_vals, n);
             if (rc != 0)
                 break;
             writes_done++;
-            ut_progress("CPU ceiling: wrote %d MHz, verifying", mhz);
+            ut_progress("CPU ceiling: wrote %d MHz, verifying", max_req);
             wrote_at_ms = waited_ms;
         }
-        bad = 0;
-        back_khz = 0;
-        for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
-            char rp[96];
-            int id = hw->cpu_ids[c];
-            snprintf(rp, sizeof(rp),
-                     "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
-            int rv = ut_read_int(rp);
-            if (rv <= 0 || rv / 1000 - mhz > 2 || mhz - rv / 1000 > 2)
-                bad++;
-            if (rv > back_khz)
-                back_khz = rv;
-        }
+        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
         if (bad == 0) {
             ok_streak++;
             if (ok_streak >= 2)
-                break; /* stable across consecutive rounds */
+                break;
         } else {
             ok_streak = 0;
         }
     }
 
+    /* Post-profile-switch async re-pin guard (~2.4 s total window): re-read
+     * after the settle delay and re-write once only if amd-pstate clobbered. */
+    if (rc == 0 && bad == 0 && profile_switched && waited_ms < 2400) {
+        ut_progress("freq re-assert after the profile-switch window");
+        usleep(1500000);
+        waited_ms += 1500;
+        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+        if (bad != 0) {
+            rc = write_ceiling_buckets(ids, mhz_vals, n);
+            if (rc == 0) {
+                wrote_at_ms = waited_ms;
+                usleep(250000);
+                bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+            }
+        }
+    }
+
     if (rc == 0 && bad == 0) {
-        hw->cpu_mhz_limit = mhz;
-        if (mhz > hw->cpu_mhz_max)
-            hw->cpu_mhz_max = mhz; /* the write proved a wider ceiling */
-        for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++)
-            hw->cpu_mhz_core[hw->cpu_ids[c]] = mhz;
-        if (waited_ms > 0)
-            ut_log("cpu max: %d MHz (verified, after a %d.%d s profile-switch window)",
-                   mhz, wrote_at_ms / 1000, (wrote_at_ms % 1000) / 100);
-        else
-            ut_log("cpu max: %d MHz (verified)", mhz);
+        for (int i = 0; i < n; i++)
+            hw->cpu_mhz_core[ids[i]] = mhz_vals[i];
+        recompute_cpu_mhz_limit(hw);
+        if (uniform && n == hw->cpu_n) {
+            if (wrote_at_ms > 0)
+                ut_log("cpu max: %d MHz (verified, after a %d.%d s profile-switch window)",
+                       max_req, wrote_at_ms / 1000, (wrote_at_ms % 1000) / 100);
+            else
+                ut_log("cpu max: %d MHz (verified)", max_req);
+        } else {
+            ut_log("cpu ceilings: %d cpu(s) verified (peak %d MHz)", n, max_req);
+        }
     } else if (rc == 0) {
         /* rule 4: the driver clamped the request without failing */
         ut_log("cpu max: %d MHz requested, kernel kept %d MHz on %d/%d cpus (driver clamp)",
-               mhz, back_khz / 1000, bad, hw->cpu_n);
-        if (back_khz > 0)
+               max_req, back_khz / 1000, bad, n);
+        if (back_khz > 0 && n == hw->cpu_n)
             hw->cpu_mhz_limit = back_khz / 1000;
         return -1;
     } else if (!ut_sudo_fallback_allowed()) {
@@ -290,43 +372,80 @@ int ctrl_set_cpu_max_mhz(hw_state_t *hw, int mhz)
     return rc;
 }
 
-int ctrl_set_cpu_max_mhz_core(hw_state_t *hw, int cpu, int mhz)
+int ctrl_set_cpu_max_mhz(hw_state_t *hw, int mhz)
 {
-    /* `cpu` is a kernel cpu number; it must be in the present list */
-    if (cpu < 0 || cpu >= HW_CPU_MAX || !hw_cpu_present(hw, cpu))
+    if (!hw || hw->cpu_n <= 0)
         return -1;
-    /* no pre-clamp to hw->cpu_mhz_max either — see the all-cores
-     * variant: under Quiet that snapshot is the base clock and would
-     * silently rewrite the request; the read-back verify below is the
-     * honest limit */
+    int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+    int vals[HW_CPU_MAX];
+    for (int i = 0; i < ncpus; i++)
+        vals[i] = mhz;
+    return ctrl_apply_cpu_ceilings(hw, hw->cpu_ids, vals, ncpus, false);
+}
 
-    char path[96], val[24];
-    snprintf(path, sizeof(path),
-             "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", cpu);
+int ctrl_set_cpu_max_mhz_list(hw_state_t *hw, const int *ids, int nids, int mhz)
+{
+    if (!hw || !ids || nids <= 0 || nids > HW_CPU_MAX)
+        return -1;
+    for (int i = 0; i < nids; i++) {
+        if (ids[i] < 0 || ids[i] >= HW_CPU_MAX || !hw_cpu_present(hw, ids[i]))
+            return -1;
+    }
+
+    char val[24];
     snprintf(val, sizeof(val), "%d", mhz * 1000);
-    int rc = ut_priv_write(path, val);
+    int rc = cpufreq_write_ids(ids, nids, "scaling_max_freq", val);
     if (rc != 0) {
         if (!ut_sudo_fallback_allowed())
-            ut_log("cpu %d max: FAILED (disabled by write_pref=no sudo)", cpu);
+            ut_log("cpu %d%s max: FAILED (disabled by write_pref=no sudo)",
+                   ids[0], nids > 1 ? "+" : "");
         else
-            ut_log("cpu %d max: FAILED (needs root; no passwordless sudo)", cpu);
+            ut_log("cpu %d%s max: FAILED (needs root; no passwordless sudo)",
+                   ids[0], nids > 1 ? "+" : "");
         return rc;
     }
-    hw->cpu_mhz_core[cpu] = mhz;
-    if (mhz > hw->cpu_mhz_limit)
-        hw->cpu_mhz_limit = mhz;
 
-    /* rule 4: verify by reading back (±2 MHz matches the all-cores check
-     * so kHz rounding does not produce false failures) */
-    int back_khz = ut_read_int(path);
-    int back = back_khz > 0 ? back_khz / 1000 : -1;
-    if (back > 0 && back - mhz <= 2 && mhz - back <= 2) {
-        ut_log("cpu %d max: %d MHz (verified)", cpu, mhz);
+    int bad = 0, last_back = -1;
+    for (int i = 0; i < nids; i++) {
+        char rp[96];
+        snprintf(rp, sizeof(rp),
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq",
+                 ids[i]);
+        int back_khz = ut_read_int(rp);
+        int back = back_khz > 0 ? back_khz / 1000 : -1;
+        last_back = back;
+        if (back > 0 && back - mhz <= 2 && mhz - back <= 2) {
+            hw->cpu_mhz_core[ids[i]] = mhz;
+        } else {
+            if (back > 0)
+                hw->cpu_mhz_core[ids[i]] = back;
+            bad++;
+        }
+    }
+    recompute_cpu_mhz_limit(hw);
+
+    if (bad == 0) {
+        if (nids == 1)
+            ut_log("cpu %d max: %d MHz (verified)", ids[0], mhz);
+        else if (nids == 2)
+            ut_log("cpu %d·%d max: %d MHz (verified)", ids[0], ids[1], mhz);
+        else
+            ut_log("cpu batch (%d threads) max: %d MHz (verified)", nids, mhz);
     } else {
-        ut_log("cpu %d max: %d MHz (VERIFY FAILED: reads %d)", cpu, mhz, back);
+        if (nids == 1)
+            ut_log("cpu %d max: %d MHz (VERIFY FAILED: reads %d)",
+                   ids[0], mhz, last_back);
+        else
+            ut_log("cpu batch (%d/%d failed) max: %d MHz (VERIFY FAILED: reads %d)",
+                   bad, nids, mhz, last_back);
         rc = -1;
     }
     return rc;
+}
+
+int ctrl_set_cpu_max_mhz_core(hw_state_t *hw, int cpu, int mhz)
+{
+    return ctrl_set_cpu_max_mhz_list(hw, &cpu, 1, mhz);
 }
 
 /* live active platform profile; -2 unreadable */

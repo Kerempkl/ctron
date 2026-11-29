@@ -102,7 +102,12 @@ Notes:
   recovering within seconds. Practical: 8C/16T single-CCD (no
   cross-CCD latency) is a sensible gaming configuration, but
   scripting runtime offlining is NOT a substitute — a BIOS change +
-  reboot is required.
+  reboot is required. Snapshots (`.ctr`) store CPU ceilings in three
+  tiers (`freq`, `freq = ccd <n>`, physical-core `freq = core <cpu-id>`)
+  with a `# topo: <t>/<c>/<ccd0+ccd1>` header: aggregate and `ccd` rules
+  carry across symmetric/asymmetric BIOS core trims (`8+8` → `6+6`,
+  `6+4`, `5+5`), while `8+0` rejects an absent `ccd 1` and `# topo:`
+  rejects shifted per-core IDs before any write begins.
 
 - **Telemetry sensor map (the 't' screen)** — every source is
   read-only sysfs/procfs except nvidia-smi (one query, 2 s cache);
@@ -300,7 +305,12 @@ Notlar:
   dalışlar sığ ve saniyeler içinde toparlıyor. Pratik: 8C/16T tek CCD
   (CCD'ler arası gecikme yok) oyun için makul bir yapı; runtime
   offline betiklemek yerine geçmez — BIOS değişikliği + reboot
-  gerekir.
+  gerekir. Snapshot'lar (`.ctr`) CPU tavanlarını üç katmanda saklar
+  (`freq`, `freq = ccd <n>`, fiziksel çekirdek `freq = core <cpu-id>`)
+  ve `# topo: <t>/<c>/<ccd0+ccd1>` başlığı yazar: toplu ve `ccd`
+  kuralları simetrik/asimetrik BIOS çekirdek kırpmalarında (`8+8` →
+  `6+6`, `6+4`, `5+5`) doğrudan çalışırken, `8+0` olmayan `ccd 1`'i ve
+  `# topo:` kaymış per-core ID'leri yazım başlamadan reddeder.
 - **Telemetri sensör haritası ('t' ekranı)** — nvidia-smi
   dışında (tek sorgu, 2 sn önbellek) her kaynak salt-okunur
   sysfs/procfs; olmayan sensör `--` basar, asla tahmin etmez:

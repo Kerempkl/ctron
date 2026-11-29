@@ -426,6 +426,16 @@ int mode_drift_count(const hw_state_t *hw, unsigned mask,
 
 int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
 {
+    /* Pre-validate every step before touching hardware so a bad step in the
+     * middle of a bundle never leaves earlier steps half-applied. */
+    char verr[128] = "";
+    if (mode_dry_run(hw, steps, NULL, verr, sizeof(verr)) != 0) {
+        if (err && errn)
+            snprintf(err, errn, "%s", verr[0] ? verr : "invalid step");
+        ut_log("mode pre-check FAILED: %s", verr[0] ? verr : "invalid step");
+        return -1;
+    }
+
     char got[32][MODE_STEPS_MAX];
     int n = mode_split_steps(steps, got, 32);
     if (n > 32) {

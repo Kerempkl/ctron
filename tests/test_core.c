@@ -2370,13 +2370,22 @@ static void check_snapshot_scope(void)
               cm.freq == 4000 && cm.core_n == 0,
           "core rule: aggregate");
     CHECK(profile_core_rule(&cm, &chw, "core 8 3000", cerr, sizeof(cerr)) == 0 &&
-              cm.core_n == 2 && cm.core_mhz[0] == 3000 && cm.core_mhz[1] == 3000,
-          "core rule: stages the SMT sibling too");
+              cm.ccd_n == 0 && cm.core_n == 1 &&
+              cm.core_ids[0] == 8 && cm.core_mhz[0] == 3000,
+          "core rule: stores one canonical physical core entry");
+    /* naming the SMT sibling (9) updates the same canonical core (8) */
+    CHECK(profile_core_rule(&cm, &chw, "core 9 3100", cerr, sizeof(cerr)) == 0 &&
+              cm.core_n == 1 && cm.core_ids[0] == 8 && cm.core_mhz[0] == 3100,
+          "core rule: sibling id canonicalises to primary thread");
     CHECK(profile_core_rule(&cm, &chw, "ccd 1 2800", cerr, sizeof(cerr)) == 0 &&
-              cm.core_n == 2 && cm.core_mhz[1] == 2800,
-          "core rule: ccd updates in place");
+              cm.ccd_n == 1 && cm.ccd_ids[0] == 1 && cm.ccd_mhz[0] == 2800 &&
+              cm.core_n == 0,
+          "core rule: ccd stores in ccd tier and clears prior core exceptions");
     CHECK(profile_core_rule(&cm, &chw, "core 0 3500, core 8 2600",
-                            cerr, sizeof(cerr)) == 0 && cm.core_n == 4,
+                            cerr, sizeof(cerr)) == 0 &&
+              cm.ccd_n == 0 && cm.core_n == 2 &&
+              cm.core_ids[0] == 0 && cm.core_mhz[0] == 3500 &&
+              cm.core_ids[1] == 8 && cm.core_mhz[1] == 2600,
           "core rule: joined rules");
     profile_meta_t before = cm;
     CHECK(profile_core_rule(&cm, &chw, "5000, core 7 3000", cerr, sizeof(cerr)) != 0 &&
@@ -2397,22 +2406,23 @@ static void check_snapshot_scope(void)
     CHECK(profile_core_rule(&cm, &chw, "10", cerr, sizeof(cerr)) == 0 &&
               cm.freq == 400,
           "core rule: clamped to cpuinfo min");
-    /* cpu 0 is the third entry here (8, 9, 0, 1) and its sibling is 1 */
-    CHECK(profile_core_rule(&cm, &chw, "core 0 1", cerr, sizeof(cerr)) == 0 &&
-              cm.core_ids[2] == 0 && cm.core_mhz[2] == 400 &&
-              cm.core_ids[3] == 1 && cm.core_mhz[3] == 400,
+    /* core 0 clamped to 400 == cm.freq (400), so compact strips it leaving core 8 */
+    CHECK(profile_core_rule(&cm, &chw, "5000, core 0 1", cerr, sizeof(cerr)) == 0 &&
+              cm.core_n == 2 && cm.core_ids[0] == 0 && cm.core_mhz[0] == 400 &&
+              cm.core_ids[1] == 8 && cm.core_mhz[1] == 2600,
           "core rule: per-core clamp");
     CHECK(profile_core_rule(&cm, &chw, "max", cerr, sizeof(cerr)) == 0 &&
               cm.freq == 5386,
           "core rule: max");
     CHECK(profile_save_meta("cores", &cm) == 0 &&
               profile_meta_parse("cores", &p) == 0 && p.core_n == cm.core_n &&
-              p.core_ids[3] == cm.core_ids[3] &&
-              p.core_mhz[3] == cm.core_mhz[3] && p.freq == cm.freq,
-          "core rule: result round-trips through .ctr");
-    CHECK(profile_core_rule(&cm, &chw, "clear", cerr, sizeof(cerr)) == 0 &&
-              cm.core_n == 0 && cm.freq == 5386,
-          "core rule: clear drops only the per-core list");
+              p.core_ids[1] == cm.core_ids[1] &&
+              p.core_mhz[1] == cm.core_mhz[1] && p.freq == cm.freq &&
+              !strcmp(p.topo, cm.topo),
+          "core rule: result + # topo: round-trip through .ctr");
+    CHECK(profile_core_rule(&cm, &chw, "ccd 1 2800, clear", cerr, sizeof(cerr)) == 0 &&
+              cm.ccd_n == 0 && cm.core_n == 0 && cm.freq == 5386,
+          "core rule: clear drops both ccd and per-core lists");
     chw.core_n = 0; /* topology unknown: thread ids still work */
     CHECK(profile_core_rule(&cm, &chw, "core 9 2000", cerr, sizeof(cerr)) == 0 &&
               cm.core_n == 1 && cm.core_ids[0] == 9 && cm.core_mhz[0] == 2000,
@@ -3371,6 +3381,345 @@ static void check_smu_native_cputemp_and_volt(void)
     rmdir(tmp);
 }
 
+/* Build a synthetic Zen topology with `c0` cores on CCD0 and `c1` cores on
+ * CCD1 (`c1 == 0` -> 1-CCD), SMT on (`smt == true`) or off, split-SMT
+ * (`0..N-1` + `N..2N-1`) or adjacent-SMT (`2k, 2k+1`). */
+static void make_synth_topo(hw_state_t *hw, int c0, int c1,
+                            bool smt, bool adj_smt)
+{
+    memset(hw, 0, sizeof(*hw));
+    snprintf(hw->model, sizeof(hw->model), "ASUS TUF Gaming A16 FA608PP");
+    hw->cpu_mhz_min = 400;
+    hw->cpu_mhz_max = 5386;
+    hw->cpu_mhz_limit = 5386;
+    hw->bat_limit = 80;
+    fan_default(&hw->fan_cpu);
+    fan_default(&hw->fan_gpu);
+
+    int cores = c0 + c1;
+    hw->core_n = cores;
+    hw->ccd_n = (c1 > 0) ? 2 : 1;
+    hw->cpu_n = smt ? (cores * 2) : cores;
+    for (int i = 0; i < hw->cpu_n; i++) {
+        hw->cpu_ids[i] = i;
+        hw->cpu_mhz_core[i] = 5386;
+    }
+    for (int k = 0; k < cores; k++) {
+        if (!smt) {
+            hw->core_cpu[k] = k;
+            hw->core_sib[k] = -1;
+        } else if (adj_smt) {
+            hw->core_cpu[k] = 2 * k;
+            hw->core_sib[k] = 2 * k + 1;
+        } else {
+            hw->core_cpu[k] = k;
+            hw->core_sib[k] = k + cores;
+        }
+        hw->core_ccd[k] = (k < c0) ? 0 : 1;
+    }
+}
+
+static void check_snapshot_topology_v2(void)
+{
+    char tmp[] = "/tmp/ctron2-topo-XXXXXX";
+    CHECK(mkdtemp(tmp) != NULL, "topo v2 mkdtemp");
+    setenv("CTRON_CONFIG", tmp, 1);
+
+    hw_state_t hw88, hw66, hw64, hw55, hw80, hw88_nosmt, hw88_adj;
+    make_synth_topo(&hw88, 8, 8, true, false);
+    make_synth_topo(&hw66, 6, 6, true, false);
+    make_synth_topo(&hw64, 6, 4, true, false);
+    make_synth_topo(&hw55, 5, 5, true, false);
+    make_synth_topo(&hw80, 8, 0, true, false);
+    make_synth_topo(&hw88_nosmt, 8, 8, false, false);
+    make_synth_topo(&hw88_adj, 8, 8, true, true);
+
+    /* 1. Topology fingerprints distinguish all BIOS downcore & SMT shapes */
+    char fp88[64], fp66[64], fp64[64], fp55[64], fp80[64], fp_ns[64], fp_adj[64];
+    hw_topology_fingerprint(&hw88, fp88, sizeof(fp88));
+    hw_topology_fingerprint(&hw66, fp66, sizeof(fp66));
+    hw_topology_fingerprint(&hw64, fp64, sizeof(fp64));
+    hw_topology_fingerprint(&hw55, fp55, sizeof(fp55));
+    hw_topology_fingerprint(&hw80, fp80, sizeof(fp80));
+    hw_topology_fingerprint(&hw88_nosmt, fp_ns, sizeof(fp_ns));
+    hw_topology_fingerprint(&hw88_adj, fp_adj, sizeof(fp_adj));
+
+    CHECK(!strcmp(fp88, "32t/16c/8+8"), "fp: 8+8 split-SMT");
+    CHECK(!strcmp(fp66, "24t/12c/6+6"), "fp: 6+6 split-SMT");
+    CHECK(!strcmp(fp64, "20t/10c/6+4") && !strcmp(fp55, "20t/10c/5+5") &&
+              strcmp(fp64, fp55) != 0,
+          "fp: asymmetric 6+4 vs 5+5 never collide");
+    CHECK(!strcmp(fp80, "16t/8c/8") && !strcmp(fp_ns, "16t/16c/8+8") &&
+              strcmp(fp80, fp_ns) != 0,
+          "fp: 1-CCD 8+0 vs 2-CCD SMT-off 8+8 never collide");
+    CHECK(!strcmp(fp_adj, "32t/16c/8+8/adj") && strcmp(fp88, fp_adj) != 0,
+          "fp: adjacent SMT distinguished from split SMT");
+
+    /* Sparse runtime offline hole & empty/small buffer safety */
+    {
+        hw_state_t sp1 = hw88, sp2 = hw88, zhw;
+        memset(&zhw, 0, sizeof(zhw));
+        /* drop cpu4 in sp1 vs cpu12 in sp2 */
+        sp1.cpu_n = 31;
+        for (int i = 0, w = 0; i < 32; i++)
+            if (i != 4) sp1.cpu_ids[w++] = i;
+        sp2.cpu_n = 31;
+        for (int i = 0, w = 0; i < 32; i++)
+            if (i != 12) sp2.cpu_ids[w++] = i;
+        char s1[64], s2[64], tiny[6], z[16];
+        hw_topology_fingerprint(&sp1, s1, sizeof(s1));
+        hw_topology_fingerprint(&sp2, s2, sizeof(s2));
+        hw_topology_fingerprint(&hw88, tiny, sizeof(tiny));
+        hw_topology_fingerprint(&zhw, z, sizeof(z));
+        CHECK(!strcmp(s1, "31t/16c/8+8@0-3,5-31") &&
+                  !strcmp(s2, "31t/16c/8+8@0-11,13-31") &&
+                  strcmp(s1, s2) != 0,
+              "fp: sparse runtime CPU holes distinguished");
+        CHECK(strlen(tiny) == 5 && z[0] == '\0',
+              "fp: bounded truncation and empty on cpu_n=0");
+    }
+
+    /* Pure core lookup helpers */
+    CHECK(hw_cpu_to_core(&hw88, 24) == 8 &&
+              hw_cpu_canonical(&hw88, 24) == 8 &&
+              hw_cpu_sibling(&hw88, 8) == 24 &&
+              hw_cpu_sibling(&hw88, 24) == 8 &&
+              hw_cpu_sibling(&hw88_nosmt, 5) == -1 &&
+              hw_cpu_to_core(&hw88, 99) == -1 &&
+              hw_cpu_to_core(NULL, 0) == -1,
+          "hw_cpu_to_core / canonical / sibling helpers");
+
+    /* 2. 30w-silent bloat collapse: 32 equal core lines -> 1 aggregate line */
+    {
+        char pdir[460], pth[500], body[2048] = {0};
+        snprintf(pdir, sizeof(pdir), "%s/profiles", tmp);
+        CHECK(ut_mkdir_p(pdir) == 0, "v2 profiles dir");
+        snprintf(pth, sizeof(pth), "%s/silent30.ctr", pdir);
+        FILE *f = fopen(pth, "w");
+        CHECK(f != NULL, "silent30 write");
+        if (f) {
+            fputs("[perf]\nfreq = 2401\n", f);
+            for (int c = 0; c < 32; c++)
+                fprintf(f, "freq = core %d 2401\n", c);
+            fclose(f);
+        }
+        profile_meta_t m;
+        CHECK(profile_meta_parse("silent30", &m) == 0 && m.core_n == 32,
+              "parse keeps raw legacy lines without hw");
+        profile_meta_compact(&hw88, &m);
+        CHECK(m.freq == 2401 && m.ccd_n == 0 && m.core_n == 0 &&
+                  !strcmp(m.topo, "32t/16c/8+8"),
+              "30w-silent compacts to aggregate-only + topo");
+        CHECK(profile_save_meta("silent30", &m) == 0 &&
+                  ut_read_file_all(pth, body, sizeof(body)) == 0 &&
+                  strstr(body, "\nfreq = 2401\n") != NULL &&
+                  strstr(body, "freq = core") == NULL &&
+                  strstr(body, "freq = ccd") == NULL,
+              "saved 30w-silent has zero core/ccd bloat");
+    }
+
+    /* 3. 45w-turbo collapse & cross-topology behavior (8+8 -> 6+6 / 5+5 / 8+0) */
+    {
+        hw_state_t live = hw88;
+        for (int k = 8; k < 16; k++) {
+            live.cpu_mhz_core[live.core_cpu[k]] = 3686;
+            live.cpu_mhz_core[live.core_sib[k]] = 3686;
+        }
+        CHECK(profile_export("turbo45", &live) == 0, "export turbo45");
+        char pth[500], body[2048] = {0}, err[256] = "";
+        snprintf(pth, sizeof(pth), "%s/profiles/turbo45.ctr", tmp);
+        CHECK(ut_read_file_all(pth, body, sizeof(body)) == 0 &&
+                  strstr(body, "# topo: 32t/16c/8+8\n") != NULL &&
+                  strstr(body, "\nfreq = 5386\nfreq = ccd 1 3686\n") != NULL &&
+                  strstr(body, "freq = core") == NULL,
+              "turbo45 exports 1 aggregate + 1 ccd line (not 16 thread lines)");
+
+        /* Works seamlessly across 8+8, 6+6, 6+4, and 5+5! */
+        CHECK(profile_dry_run("turbo45", &hw88, NULL, err, sizeof(err)) == 0 &&
+                  profile_dry_run("turbo45", &hw66, NULL, err, sizeof(err)) == 0 &&
+                  profile_dry_run("turbo45", &hw64, NULL, err, sizeof(err)) == 0 &&
+                  profile_dry_run("turbo45", &hw55, NULL, err, sizeof(err)) == 0,
+              "ccd-tier turbo45 applies cleanly across 8+8, 6+6, 6+4, 5+5");
+
+        /* Refused cleanly on 8+0 (1-CCD: ccd 1 absent)! */
+        CHECK(profile_dry_run("turbo45", &hw80, NULL, err, sizeof(err)) != 0 &&
+                  strstr(err, "ccd 1") != NULL,
+              "turbo45 refused on 8+0 with explicit ccd 1 error");
+    }
+
+    /* 4. Exception inside a CCD (`freq=5000, ccd 1=3600, core 8=5000`) is
+     *    NEVER stripped just because core 8 == aggregate freq! */
+    {
+        profile_meta_t m, p;
+        profile_meta_init(&m);
+        char err[128] = "";
+        CHECK(profile_core_rule(&m, &hw88, "5000, ccd 1 3600, core 8 5000",
+                                err, sizeof(err)) == 0,
+              "ccd + same-as-agg core exception rule parses");
+        CHECK(m.freq == 5000 && m.ccd_n == 1 && m.ccd_ids[0] == 1 &&
+                  m.ccd_mhz[0] == 3600 && m.core_n == 1 &&
+                  m.core_ids[0] == 8 && m.core_mhz[0] == 5000,
+              "compact keeps core 8 = 5000 override over ccd 1 = 3600");
+        CHECK(profile_save_meta("exc", &m) == 0 &&
+                  profile_meta_parse("exc", &p) == 0 &&
+                  p.freq == 5000 && p.ccd_n == 1 && p.core_n == 1 &&
+                  p.core_ids[0] == 8 && p.core_mhz[0] == 5000,
+              "ccd + core exception round-trips losslessly");
+
+        /* Later ccd rule clears earlier core exception in that same CCD */
+        CHECK(profile_core_rule(&m, &hw88, "ccd 1 3400", err, sizeof(err)) == 0 &&
+                  m.ccd_n == 1 && m.ccd_mhz[0] == 3400 && m.core_n == 0,
+              "later ccd rule overrides earlier core exception in same CCD");
+    }
+
+    /* 5. Selective snapshot with freq=0 + equal per-core caps NEVER promotes
+     *    to aggregate freq; full-CCD selective snapshot folds to ccd only */
+    {
+        profile_meta_t m;
+        profile_meta_init(&m);
+        char err[128] = "";
+        CHECK(profile_core_rule(&m, &hw88, "core 0 3500, core 1 3500",
+                                err, sizeof(err)) == 0 &&
+                  m.freq == 0 && m.ccd_n == 0 && m.core_n == 2,
+              "selective freq=0 + 2 equal cores stays 2 core lines (not agg)");
+
+        profile_meta_init(&m);
+        for (int k = 8; k < 16; k++) {
+            m.core_ids[m.core_n] = hw88.core_cpu[k];
+            m.core_mhz[m.core_n] = 3600;
+            m.core_n++;
+        }
+        profile_meta_compact(&hw88, &m);
+        CHECK(m.freq == 0 && m.ccd_n == 1 && m.ccd_ids[0] == 1 &&
+                  m.ccd_mhz[0] == 3600 && m.core_n == 0,
+              "selective freq=0 + all 8 cores of CCD1 folds to ccd 1");
+
+        /* Setting both CCDs with freq=0 keeps 2 ccd rules (no agg promotion),
+         * while setting both CCDs when freq > 0 collapses into aggregate! */
+        CHECK(profile_core_rule(&m, &hw88, "ccd 0 3600", err, sizeof(err)) == 0 &&
+                  m.freq == 0 && m.ccd_n == 2 && m.core_n == 0,
+              "selective freq=0 + both CCDs equal stays 2 ccd lines");
+        CHECK(profile_core_rule(&m, &hw88, "5386, ccd 0 3200, ccd 1 3200",
+                                err, sizeof(err)) == 0 &&
+                  m.freq == 3200 && m.ccd_n == 0 && m.core_n == 0,
+              "owned freq>0 + all cores/CCDs equal collapses to aggregate");
+    }
+
+    /* 6. 1-CCD 6-core non-uniform patterns (5/5/5/5/4/4 and 5/4/5/4/5/4) */
+    {
+        hw_state_t hw60;
+        make_synth_topo(&hw60, 6, 0, true, false);
+        profile_meta_t m;
+        profile_meta_init(&m);
+        char err[128] = "";
+        CHECK(profile_core_rule(&m, &hw60, "5000, core 4 4000, core 5 4000",
+                                err, sizeof(err)) == 0 &&
+                  m.freq == 5000 && m.ccd_n == 0 && m.core_n == 2,
+              "6-core 5/5/5/5/4/4 stays freq + 2 core lines");
+        CHECK(profile_core_rule(&m, &hw60,
+                                "clear, 5000, core 1 4000, core 3 4000, core 5 4000",
+                                err, sizeof(err)) == 0 &&
+                  m.freq == 5000 && m.ccd_n == 0 && m.core_n == 3,
+              "6-core 5/4/5/4/5/4 stays freq + 3 core lines");
+    }
+
+    /* 7. # topo: mismatch guard catches shifted core IDs even when present! */
+    {
+        profile_meta_t m;
+        profile_meta_init(&m);
+        char err[256] = "";
+        CHECK(profile_core_rule(&m, &hw88, "5386, core 12 3686",
+                                err, sizeof(err)) == 0 &&
+                  !strcmp(m.topo, "32t/16c/8+8"),
+              "8+8 per-core snapshot stamps 32t/16c/8+8");
+        CHECK(profile_save_meta("pc12", &m) == 0, "save pc12");
+
+        /* On 6+6 (0..23), cpu 12 IS present (now SMT sibling of c0 on CCD0!),
+         * so presence alone would pass — # topo: guard MUST reject it! */
+        CHECK(hw_cpu_present(&hw66, 12), "cpu 12 is present on 6+6");
+        CHECK(profile_dry_run("pc12", &hw66, NULL, err, sizeof(err)) != 0 &&
+                  strstr(err, "topology mismatch") != NULL,
+              "# topo: guard rejects shifted present cpu 12 on 6+6");
+        CHECK(profile_import("pc12", &hw66, err, sizeof(err)) != 0 &&
+                  strstr(err, "topology mismatch") != NULL,
+              "profile_import rejects shifted core before any write");
+
+        /* Compacting pc12 while on 6+6 must preserve core 12 AND 32t/16c/8+8 */
+        profile_meta_t p;
+        CHECK(profile_meta_parse("pc12", &p) == 0, "parse pc12");
+        profile_meta_compact(&hw66, &p);
+        CHECK(p.core_n == 1 && p.core_ids[0] == 12 &&
+                  !strcmp(p.topo, "32t/16c/8+8"),
+              "compact on mismatched topology never drops core or forges # topo:");
+    }
+
+    /* 8. Pre-apply atomic validation: zero partial writes on bad later line */
+    {
+        char pth[500], err[256] = "";
+        snprintf(pth, sizeof(pth), "%s/profiles/badmid.ctr", tmp);
+        /* First step would stage a fan curve if executed; later lines fail */
+        CHECK(ut_write_file(pth,
+                            "[power]\n"
+                            "fan_cpu = 1\n"
+                            "fan-curve cpu = 40,70 90,200\n"
+                            "profle = quiet\n"
+                            "freq = core 999 3000\n") == 0,
+              "write multi-error ctr");
+        hw_state_t t_hw = hw88;
+        t_hw.fan_cpu_on = false;
+        t_hw.fan_staged = false;
+        CHECK(profile_import("badmid", &t_hw, err, sizeof(err)) != 0 &&
+                  strstr(err, "2 errors") != NULL &&
+                  strstr(err, "profle") != NULL &&
+                  strstr(err, "999") != NULL &&
+                  !t_hw.fan_cpu_on && !t_hw.fan_staged,
+              "profile_import rejects multi-error ctr with zero partial state");
+
+        /* mode_apply pre-check rejects before running step 1 */
+        CHECK(mode_apply(&t_hw, "fan-curve cpu 40,70 90,200, freq core 999 3000",
+                         err, sizeof(err)) != 0 &&
+                  !t_hw.fan_staged,
+              "mode_apply pre-validates all steps before running step 1");
+    }
+
+    /* 9. 3-tier profile_cores_differ accuracy */
+    {
+        hw_state_t lhw = hw88;
+        for (int k = 8; k < 16; k++) {
+            lhw.cpu_mhz_core[lhw.core_cpu[k]] = 3600;
+            lhw.cpu_mhz_core[lhw.core_sib[k]] = 3600;
+        }
+        lhw.cpu_mhz_core[8] = 5000;
+        lhw.cpu_mhz_core[24] = 5000;
+
+        profile_meta_t m;
+        profile_meta_init(&m);
+        char err[128] = "";
+        CHECK(profile_core_rule(&m, &hw88, "5386, ccd 1 3600, core 8 5000",
+                                err, sizeof(err)) == 0,
+              "build 3-tier meta for diff");
+        CHECK(!profile_cores_differ(&lhw, &m),
+              "3-tier diff: exact match on agg + ccd + core exception is live");
+        lhw.cpu_mhz_core[8] = 3600;
+        lhw.cpu_mhz_core[24] = 3600;
+        CHECK(profile_cores_differ(&lhw, &m),
+              "3-tier diff: detects missing core 8 exception inside CCD1");
+        CHECK(profile_cores_differ(&hw66, &m),
+              "3-tier diff: flags incompatible topology as differing");
+    }
+
+    /* cleanup */
+    (void)profile_delete("silent30");
+    (void)profile_delete("turbo45");
+    (void)profile_delete("exc");
+    (void)profile_delete("pc12");
+    (void)profile_delete("badmid");
+    char pdir[460];
+    snprintf(pdir, sizeof(pdir), "%s/profiles", tmp);
+    rmdir(pdir);
+    rmdir(tmp);
+}
+
 int main(void)
 {
     check_fan_csv();
@@ -3416,6 +3765,7 @@ int main(void)
     check_fcurves_and_fan_fixes();
     check_boot_memory_and_startup_snap();
     check_smu_native_cputemp_and_volt();
+    check_snapshot_topology_v2();
 
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);

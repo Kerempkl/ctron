@@ -455,6 +455,21 @@ const char *hw_aura_effects_label(const hw_state_t *hw, char *out, size_t n);
 /* true when `id` is a present cpu (kernel numbering, hw->cpu_ids) */
 bool hw_cpu_present(const hw_state_t *hw, int id);
 
+/* Pure physical-core lookups over hw->core_* (returns -1 / `cpu_id` when
+ * hw->topo_odd or `core_n <= 0` or `cpu_id` is not part of a known core):
+ *   hw_cpu_to_core   : physical core index 0..core_n-1, or -1
+ *   hw_cpu_canonical : primary thread id core_cpu[k] (else cpu_id)
+ *   hw_cpu_sibling   : the other SMT thread of cpu_id's core, or -1 */
+int hw_cpu_to_core(const hw_state_t *hw, int cpu_id);
+int hw_cpu_canonical(const hw_state_t *hw, int cpu_id);
+int hw_cpu_sibling(const hw_state_t *hw, int cpu_id);
+
+/* Pure topology fingerprint for snapshot `# topo:` headers and per-core
+ * mismatch guards: e.g. "32t/16c/8+8", "20t/10c/6+4", "16t/8c/8",
+ * "32t/16c/8+8/adj", "31t/16c/8+8@0-3,5-31", or "2t/odd@0,4".
+ * Empty ("") when hw->cpu_n <= 0. Unit-tested. */
+void hw_topology_fingerprint(const hw_state_t *hw, char *out, size_t n);
+
 /* Pure physical-topology grouping over sysfs-style list strings.
  * ids[0..n) are the present cpus; sib[i]/l3[i] are that cpu's
  * thread_siblings_list / L3 shared_cpu_list (NULL or "" = unknown).

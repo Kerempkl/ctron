@@ -5,7 +5,31 @@
 
 ---
 
-## Latest session — 2026-11-28 (Native `ryzen_smu` SMU write backend + live limit read-back + `--cpu-temp` (`Tctl`) + per-core/rail voltage telemetry + profile-order clobber fix)
+## Latest session — 2026-11-29 (Snapshot core-identity v2, `# topo:` topology fingerprint, 3-tier `freq` & unified pre-apply validation)
+
+**Antigravity / Kerempkl / FA608PP** — user asked to review `docs/design-snapshot-topology-v2.md` and then implement the full v2 snapshot core-identity & topology-safety design across all edge cases (`8+8` → `6+6` / `6+4` / `5+5` / `8+0`, adjacent vs split SMT, sparse hotplug holes, legacy 32-line v1 `.ctr` files, `ccd` + `core` exceptions, selective `freq = 0` snapshots, and foreign `# topo:` preservation).
+
+- **Topology & hotplug safety (`src/hw.{h,c}`):**
+  - Initialized `busy[]`/`total[]` and offline `s_busy[]`/`s_total[]` slots to `-1` in `read_core_now()` so runtime CPU hotplug holes never read uninitialized stack memory or compute bogus deltas when a thread re-onlines.
+  - Added pure `hw_cpu_to_core()`, `hw_cpu_canonical()`, `hw_cpu_sibling()`, and `hw_topology_fingerprint()` (`"32t/16c/8+8"`, `"20t/10c/6+4"`, `"16t/8c/8"`, `"/adj"` for adjacent SMT, `"@<ranges>"` for sparse `present` lists, `"Nt/odd"` fallback).
+- **Batched cpufreq writes & mode pre-validation (`src/control.{h,c}`, `src/cmds.c`, `src/modes.c`, `src/main.c`, `README.md`, `man/ctron.1`):**
+  - Added batched `ctrl_set_cpu_max_mhz_list()` and `ctrl_apply_cpu_ceilings()` (groups equal-MHz CPUs into single `tee` calls, verifies read-back across the `cpuinfo_max_freq` window, settles after profile switches when `profile_switched == true`, and recomputes `hw->cpu_mhz_limit`).
+  - Updated `cmds.c` `freq core <cpu-id> <mhz>` to expand SMT siblings via `hw_cpu_sibling()` and `freq ccd <n> <mhz>` to write in one batch; added `mode_dry_run()` pre-check at the start of `mode_apply()`.
+- **3-tier `.ctr` model, `# topo:` guard & unified import (`src/profile.{h,c}`, `src/ui/ui.c`):**
+  - Added `ccd_n`/`ccd_ids[]`/`ccd_mhz[]` and `topo[64]` to `profile_meta_t`, unified `profile_export()` onto `profile_save_meta()`, and implemented `profile_freq_incompatible()`, `profile_meta_compact()` (collapses uniform/majority CCDs, preserves `core == agg` exceptions inside overridden CCDs, keeps `freq = 0` selective snapshots out of aggregate, and leaves incompatible/foreign entries untouched), and 3-tier `profile_cores_differ()`.
+  - Unified `profile_dry_run()` and `profile_import()` onto strict `profile_plan_build()` pre-validation (refusing any bad line, absent `ccd`, or `# topo:` mismatch before touching hardware; executing `profile` → `ctrl_apply_cpu_ceilings` → other steps → post-settle `ppt`/`cpu-temp` → `fan`).
+- **TUI Snapshot Editor & Core Limits Grid (`src/ui/ui_internal.h`, `src/ui/panel_profiles.c`, `src/ui/editor_corefreq.c`):**
+  - Added `prof_cf_absent_{n,kind,id,mhz}` staging so absent `ccd` and absent/`# topo:`-mismatched `core` rules render as dim `✗` entries in `SNAPSHOT CORE LIMITS` (`c`), survive untouched `Esc` + `w` (along with the original `# topo:`), and are dropped only via conscious `x`.
+  - Surfaced `# topo:` and `⚠` incompatibility reasons in Snapshot Inspector / `SF_FREQ` row.
+- **Verification:**
+  - `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, and UBSan+ASan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green (`core tests ok`, `test_daeboard ok`, incl. `check_snapshot_topology_v2`).
+  - `clang --analyze` 0 findings across all 9 modified `.c` files; `groff -man -Tutf8 -z -ww man/ctron.1` 0 warnings; `nm -u build/ctron` 0 `popen`/`pclose`/`system` symbols; `make check-help`, `make check-version` (`0.14.0`), `make comptest` (bash/zsh/fish 3 × 61/61), and `make tuitest` (all flows incl. v2 `.ctr` save + unmapped `✗` preservation & `x` drop) PASS.
+
+Signed: **Antigravity** — snapshot core-identity v2, `# topo:` fingerprint, 3-tier `freq`, and unified pre-apply validation.
+
+---
+
+## Previous session — 2026-11-28 (Native `ryzen_smu` SMU write backend + live limit read-back + `--cpu-temp` (`Tctl`) + per-core/rail voltage telemetry + profile-order clobber fix)
 
 **Antigravity / Kerempkl / FA608PP** — user reported severe CPU overheating under heavy multi-core load on 2-CCD (`97–99 °C` on Linux vs `95 °C` @ `0.815 V` / `105 W` on Windows), intermittent PPT enforcement ("watt limitler bazen uygulanıyormuş gibi hissettirmiyor"), asked to add a CPU temperature ceiling (`Tctl`), asked whether mandatory `ryzenadj` dependency could be eliminated, and requested CPU core voltage telemetry in `ctron`. Live hardware audit on FA608PP (`ryzen_smu` `0.1.7`, `codename = 20`, `mp1_if_version = 2`, `pm_table_version = 0x00540208`) uncovered all root causes and verified exact `pm_table` + MP1 mailbox contracts:
 

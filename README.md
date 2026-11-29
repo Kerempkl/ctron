@@ -220,7 +220,7 @@ Hardware (key = value pairs, same as mode steps):
   --battery-profile off|quiet|balanced|performance
   --epp power|balance_power|balance_performance|performance
   --freq <mhz>                 every thread
-  --freq core <cpu-id> <mhz>   one thread (kernel id)
+  --freq core <cpu-id> <mhz>   one physical core (+SMT sibling)
   --freq ccd <n> <mhz>         every thread in that CCD
   --hz <rate|max>         display refresh (compositor backend)
   --battery <20..100>     charge limit

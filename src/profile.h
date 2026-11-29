@@ -34,14 +34,26 @@ int profile_set_note(const char *name, const char *note);
 
 void profile_capture_line(const hw_state_t *hw, char *out, size_t n);
 
+#define PROFILE_CCD_MAX 16
+
 /* Parsed snapshot model used for inspection, live diff, and interactive
  * in-TUI editing. Sentinel values (-1 / 0 / "") mean "omitted from .ctr
- * (leave hardware untouched when applied)". */
+ * (leave hardware untouched when applied)".
+ *
+ * Three-tier CPU ceiling representation (v2):
+ *   1. freq      : aggregate ceiling across every thread (>0 MHz)
+ *   2. ccd_*     : per-CCD ceiling (`freq = ccd <g> <mhz>`, 0-based)
+ *   3. core_*    : physical-core override (`freq = core <cpu-id> <mhz>`,
+ *                  canonical primary thread id; SMT sibling expands on apply)
+ *   Apply order is always aggregate -> ccd -> core (most specific wins). */
 typedef struct {
     char profile[16];                /* "" omitted */
     char epp[24];                    /* "" omitted */
     int cpu_boost;                   /* -1 omitted, 0 off, 1 on */
     int freq;                        /* 0 omitted, >0 all-core MHz */
+    int ccd_n;                       /* per-CCD overrides count */
+    int ccd_ids[PROFILE_CCD_MAX];
+    int ccd_mhz[PROFILE_CCD_MAX];
     int core_n;                      /* per-core overrides count */
     int core_ids[HW_CPU_MAX];
     int core_mhz[HW_CPU_MAX];
@@ -60,11 +72,24 @@ typedef struct {
     char fan_gpu_t[64], fan_gpu_p[64];
     char saved[24];                  /* "# saved:" header */
     char device[64];                 /* "# device:" header */
+    char topo[64];                   /* "# topo:" fingerprint header */
     char note[64];                   /* "# note:" header */
 } profile_meta_t;
 
 void profile_meta_init(profile_meta_t *m);
 void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m);
+/* Pure: fold compatible per-core overrides into CCD + canonical-core tiers,
+ * strip overrides equal to their effective parent tier (`ccd ?: freq`), and
+ * stamp `m->topo` from `hw`. Leaves `m` untouched if any absent `ccd`/`core`
+ * entry or `# topo:` mismatch exists against `hw`. */
+void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m);
+/* Pure: true when `m` carries an absent `ccd` or `core` rule or a `# topo:`
+ * mismatch (with `core_n > 0`) against `hw` (`hw->cpu_n > 0`). */
+bool profile_freq_incompatible(const hw_state_t *hw, const profile_meta_t *m,
+                               char *reason, size_t rlen);
+/* Pure: true when `m`'s 3-tier CPU ceilings differ from live `hw` (or are
+ * incompatible with `hw`'s topology). */
+bool profile_cores_differ(const hw_state_t *hw, const profile_meta_t *m);
 int  profile_meta_parse(const char *name, profile_meta_t *m);
 int  profile_save_meta(const char *name, const profile_meta_t *m);
 

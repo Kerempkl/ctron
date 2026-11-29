@@ -19,6 +19,12 @@ int ctrl_set_epp(hw_state_t *hw, hw_epp_t e);
 int ctrl_set_cpu_max_mhz(hw_state_t *hw, int mhz);
 /* per-core scaling_max_freq; read-back verified, -1 on bad cpu id */
 int ctrl_set_cpu_max_mhz_core(hw_state_t *hw, int cpu, int mhz);
+/* batched scaling_max_freq write + read-back verification over `ids[0..nids)` */
+int ctrl_set_cpu_max_mhz_list(hw_state_t *hw, const int *ids, int nids, int mhz);
+/* consolidated per-CPU ceiling map (`ids[i] -> mhz_vals[i]`) with profile-switch
+ * window wait, batched per-MHz writes, and consecutive read-back verification */
+int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
+                            const int *mhz_vals, int n, bool profile_switched);
 int ctrl_set_cpu_boost(hw_state_t *hw, bool on);
 
 /* ---- power ------------------------------------------------------------ */
