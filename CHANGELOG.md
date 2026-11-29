@@ -35,6 +35,10 @@ Hyprland, kitty).
   `--` until it writes the value this boot, remembers it per boot
   (`last_nv_boost` / `last_nv_temp`) and logs writes as unverifiable.
   `--status --json` adds `nv_boost_from_mem` / `nv_temp_from_mem`.
+- `contrib/ctron.tmpfiles.conf` sets `0664`, not `0660`: tmpfiles sets the
+  mode outright, and `0660` took world-read away from platform_profile,
+  the cpufreq ceilings, EPP, panel_od and the charge limit for every
+  process outside the `ctron` group.
 - `--status` lists every DIMM and NVMe temperature (`51/47 °C`).
 - `daeboard.binds` honours `XDG_CONFIG_HOME` like the rest of the config.
 - `ctron-toggle` prefers the `ctron` next to it, then `PATH`, then

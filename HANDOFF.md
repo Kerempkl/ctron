@@ -54,6 +54,12 @@ work here. Local branch `nixos-fa507nvr` (not pushed).
   for every board; `ctron-toggle` put konsole last → konsole first again
   on KDE; NV JSON gained `*_from_mem`, and "legacy" now also requires the
   nb-wmi node. The NixOS module's sudo rule is `runAs = "root"`.
+- **Enabled on this machine:** `programs.ctron` added to `/etc/nixos`
+  and `~/Documents/nixos` (identical lines in both; the two copies had
+  drifted elsewhere and `apply.sh` was not used), `nixos-rebuild switch`
+  OK. That exposed a contrib bug: `ctron.tmpfiles.conf` used `0660`,
+  which removed world-read (ctron in a pre-group session read Panel OD
+  "off", charge limit `--`). Now `0664`.
 - **Verification on FA507NVR:** `make` 0 warnings, `make test` green,
   `make tuitest` 73/73, `make comptest` bash/zsh/fish 61/61 each,
   `make check-help`, `make check-version`, `groff -ww` clean,
