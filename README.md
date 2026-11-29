@@ -180,7 +180,7 @@ The everyday surface:
 
 ```bash
 ctron --hz 165                    # display refresh
-ctron --fan-curve cpu 40,60,80 80,140,220
+ctron --fan-curve cpu 40,60,80 80,140,220 --fan-write   # set + write to the EC
 ctron --fan cpu on                # custom curve on that fan
 ctron --ppt Q45                   # quick presets, or B60 / P80
 ctron --ppt 45,35,54              # explicit SPL,SPPT,FPPT (W)
