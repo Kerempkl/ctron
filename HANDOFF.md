@@ -5,7 +5,67 @@
 
 ---
 
-## Latest session — 2026-11-29 (Snapshot core-identity v2, `# topo:` topology fingerprint, 3-tier `freq` & unified pre-apply validation)
+## Latest session — 2026-11-29 (FA507NVR / NixOS pass: fan curves kept across same-profile writes, board PPT + fan tables, honest NV reads, Nix package + `programs.ctron` module)
+
+**Claude (Fable 5.2 → Opus 5.5) / Arcioth / FA507NVR** — the user pulled
+`v0.15.0` (89 commits since this machine's last build, all made on
+FA608PP) and asked to audit it from the NixOS side and make everything
+work here. Local branch `nixos-fa507nvr` (not pushed).
+
+- **Measured on this machine (kernel 6.18, no asus-armoury, asusd 6.3.7):**
+  - `--profile performance` while already on Performance turned both
+    custom fan curves off for good (`pwm1/2_enable` 1 → 2). asus-wmi
+    disables the curves on every throttle-policy write; asusd re-applies
+    its stored curves only on a real profile change (quiet ↔ performance
+    restores them, same → same never does). `--battery-profile` and
+    `--mode turbo` hit it through `asusctl profile set`.
+  - Without asus-armoury the PPT clamp was the generic 120/135/150 W.
+    The kernel's own FA507N row is 15–80 / 35–80 / 35–80 W (AC), 65 W
+    (DC).
+  - EC factory fan curves per profile (`pwmN_enable = 3`) differ
+    completely from the FA608PP tables ctron used for every board.
+  - nb-wmi `nv_dynamic_boost` / `nv_temp_target` read the driver's
+    defaults (5 / 75), not firmware state.
+  - zsh completion test: 19/61 from a kitty shell, 61/61 with no TERM.
+- **Fixes (`src/control.{h,c}`, `src/fan.{h,c}`, `src/hw.{h,c}`,
+  `src/settings.c`, `src/modes.c`, `src/main.c`, `src/daeboard.c`,
+  `src/util.{h,c}`, `src/ui/*`, `scripts/ctron-toggle.sh`):** skip a
+  same-profile write and re-enable curves after asusctl's auto-profile
+  apply; `ctrl_ppt_limits_src()` firmware → board row → generic;
+  per-board fan preset tables (`fan_preset_set_board()` at hw init); NV
+  boost/temp `--` until written with same-boot memory; `--status` lists
+  every DIMM/NVMe temp; `daeboard.binds` honours `XDG_CONFIG_HOME`;
+  `ctron-toggle` binary order + kitty/foot/alacritty/wezterm/ghostty.
+- **Nix (`flake.nix`, `nix/package.nix`, `nix/module.nix`, `flake.lock`,
+  `Makefile` `PPT_WRAPPER`, `scripts/check-version.sh`):** package via
+  the Makefile install target with contrib helpers store-pathed, unit
+  tests in `checkPhase`, version read from `VERSION`;
+  `nixosModules.default` = `programs.ctron`. Module evaluated in a
+  throwaway `nixosSystem`; its udev rules pass NixOS's RUN-path check
+  and `udevadm verify`. **Not yet enabled in `/etc/nixos`** (NEXT.md 1).
+- **Tests:** new unit checks (board PPT rows, FA507N fan tables, NV
+  shown-value logic); `tui_smoke.py` host-aware (TCCD, aura, PPT source,
+  fan-curve values) + new `profile_rewrite` flow; `completion_test.py`
+  zsh `TERM=dumb`.
+- **Verification on FA507NVR:** `make` 0 warnings, `make test` green,
+  `make tuitest` 73/73, `make comptest` bash/zsh/fish 61/61 each,
+  `make check-help`, `make check-version`, `groff -ww` clean,
+  `nix build .#ctron` (checkPhase green), `nix flake check`. Every live
+  write test restored the laptop to its starting state (fan curve
+  points and enables, profile, EPP, ceilings, kbd, aura, battery limit
+  compared before/after). One leftover: `--mode turbo` wrote PPT
+  80/80/80 W through nb-wmi; the driver shows that cached value until
+  reboot.
+- **Not done / for FA608PP:** ryzen_smu is not loaded here, so the SMU
+  paths and the Rembrandt pm_table layout are untested (NEXT.md 2).
+  FA608PP must re-run `make tuitest` — the smoke flows now branch on the
+  host, and its fan presets must still read the FA608PP row.
+
+Signed: **Claude (Fable 5.2, then Opus 5.5)** — FA507NVR / NixOS pass.
+
+---
+
+## Previous session — 2026-11-29 (Snapshot core-identity v2, `# topo:` topology fingerprint, 3-tier `freq` & unified pre-apply validation)
 
 **Antigravity / Kerempkl / FA608PP** — user asked to review `docs/design-snapshot-topology-v2.md` and then implement the full v2 snapshot core-identity & topology-safety design across all edge cases (`8+8` → `6+6` / `6+4` / `5+5` / `8+0`, adjacent vs split SMT, sparse hotplug holes, legacy 32-line v1 `.ctr` files, `ccd` + `core` exceptions, selective `freq = 0` snapshots, and foreign `# topo:` preservation).
 

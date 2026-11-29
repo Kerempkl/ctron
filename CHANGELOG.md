@@ -9,6 +9,54 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [Unreleased]
+
+FA507NVR / NixOS pass (kernel 6.18 without asus-armoury, asusd 6.3.7,
+Hyprland, kitty).
+
+### Fixed
+- **Same-profile writes no longer switch the custom fan curves off.**
+  asus-wmi disables both curves on every throttle-policy write and asusd
+  restores them only on a real profile change, so `--profile performance`
+  on Performance (and `--battery-profile`, `--mode turbo`) left
+  `pwm1/2_enable = 2` for good. `ctrl_set_profile` skips a write that
+  changes nothing; `ctrl_set_asusd_auto` re-enables curves its asusctl
+  apply dropped. New smoke flow `profile_rewrite`.
+- **PPT limits on boards without asus-armoury** come from a board table
+  (kernel `asus-armoury.h` rows; FA507N: 15–80 / 35–80 / 35–80 W on AC,
+  65 W on battery) instead of the generic 120/135/150 W Dragon Range
+  ceilings. A board row counts as known maxima (`ppt off` works);
+  `--doctor` names the source, `--doctor --json` adds `ppt_limits_source`.
+- **Fan presets are per board.** Silent/Cool/Full and the factory
+  references used FA608PP's curves everywhere; FA507N now has its own EC
+  factory curves (read with `pwmN_enable = 3` per profile).
+- **NV boost / NV temp target are honest on the legacy nb-wmi path**:
+  the node is the driver's cached default (5 W / 75 °C), so ctron shows
+  `--` until it writes the value this boot, remembers it per boot
+  (`last_nv_boost` / `last_nv_temp`) and logs writes as unverifiable.
+- `--status` lists every DIMM and NVMe temperature (`51/47 °C`).
+- `daeboard.binds` honours `XDG_CONFIG_HOME` like the rest of the config.
+- `ctron-toggle` prefers the `ctron` next to it, then `PATH`, then
+  `~/.local/bin`; it finds kitty, foot, alacritty, wezterm, ghostty and
+  `xdg-terminal-exec`, not only konsole.
+
+### Added
+- **Nix package and NixOS module.** `nix/package.nix` installs through
+  the Makefile (man page, completions, `ctron-toggle`, launcher entry,
+  `libexec/ctron-ppt`, udev rule and tmpfiles with store paths) and runs
+  the unit tests; the version is read from `VERSION`. `nixosModules.default`
+  provides `programs.ctron` (group, sysfs write access, narrow sudo
+  rules, ryzen_smu, login/resume units). `overlays.default`,
+  `apps.default`, and a committed `flake.lock`.
+- `make PPT_WRAPPER=<path>` compiles in the `ctron-ppt` location.
+
+### Tests
+- `make comptest`: zsh runs with `TERM=dumb` (19/61 from a kitty shell
+  before: zsh moves the cursor instead of reprinting the prompt).
+- `make tuitest` follows the host: TCCD rows only where k10temp has
+  them, aura step and fan-curve edits judged from the stored values, PPT
+  assertions from the resolved limit source.
+
 ## [0.15.0] — 2026-11-29
 
 ### Added

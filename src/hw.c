@@ -2181,10 +2181,14 @@ void hw_init(hw_state_t *hw)
      * driver's cache (defaults 5 W / 75 °C until written), not a read */
     {
         char nvp[32];
+        /* legacy = no armoury attribute AND the nb-wmi node exists; with
+         * neither there is nothing to write, so no "until written" note */
         hw->nv_boost_legacy =
-            hw_armoury_read("nv_dynamic_boost", nvp, sizeof nvp) != 0;
+            hw_armoury_read("nv_dynamic_boost", nvp, sizeof nvp) != 0 &&
+            ut_path_exists("/sys/devices/platform/asus-nb-wmi/nv_dynamic_boost");
         hw->nv_temp_legacy =
-            hw_armoury_read("nv_temp_target", nvp, sizeof nvp) != 0;
+            hw_armoury_read("nv_temp_target", nvp, sizeof nvp) != 0 &&
+            ut_path_exists("/sys/devices/platform/asus-nb-wmi/nv_temp_target");
     }
     int v = hw->nv_boost_legacy ? -1 : nbwmi_read("nv_dynamic_boost");
     hw->nv_boost = (v >= 5 && v <= 90) ? v : -1;

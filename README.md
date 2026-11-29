@@ -52,7 +52,7 @@ compositor; the row-by-row breakdown lives in
 # Arch          sudo pacman -S base-devel notcurses
 # Fedora        sudo dnf install gcc make pkgconf notcurses-devel
 # Debian/Ubuntu sudo apt install build-essential pkg-config libnotcurses-dev
-# Nix           nix-shell -p gcc pkg-config notcurses gnumake
+# Nix           nix develop   (or: nix-shell -p gcc pkg-config notcurses gnumake)
 make
 ./build/ctron --status
 make install
@@ -74,6 +74,29 @@ make install PREFIX=/usr DESTDIR=$PWD/pkg STRIP=0   # staged tree, symbols left 
 `contrib/PKGBUILD` builds the Arch package from a release tag (unit
 tests as `check()`; the launcher entry and the two optional systemd
 units are included), `flake.nix` builds the same Makefile under Nix.
+
+On NixOS none of `contrib/` can be copied into place (`/etc/udev`,
+`/etc/tmpfiles.d`, `/etc/sudoers.d` and `/usr/local` are generated or
+absent), so the flake ships a module that sets it up:
+
+```nix
+# flake.nix of the system
+inputs.ctron.url = "github:kerempkl/ctron";
+# in the nixosSystem modules list
+inputs.ctron.nixosModules.default
+{ programs.ctron = { enable = true; users = [ "alice" ]; }; }
+```
+
+That installs the package (binary, `ctron-toggle`, man page,
+completions, launcher entry), creates the `ctron` group with group-write
+on the sysfs nodes ctron writes, and lets the group run `ctron-ppt` and
+`nvidia-smi -lgc/-rgc` without a password. Optional:
+`programs.ctron.ryzenSmu.enable` (the ryzen_smu kernel module),
+`applyOnLogin.enable` (Boot snapshot at login; under Hyprland without
+UWSM use `exec-once = ctron --apply-startup` instead) and
+`applyOnResume.users`. `nix run github:kerempkl/ctron` runs it without
+installing.
+
 `contrib/ctron.desktop` is a ready launcher entry for the application
 menu; `make install` deliberately does not place one, so that a
 hand-edited `~/.local/share/applications/ctron.desktop` is never
@@ -349,7 +372,9 @@ Command: ctron-toggle           # installed by `make install`
 closed (the `konsole -e` window ends with it), none running means one
 opens. Without it every key press would spawn another window — a
 desktop shortcut only spawns, it has no toggle sense. The script
-honours `$TERMINAL` and falls back to `konsole`; point a `.desktop`
+honours `$TERMINAL`, then uses `konsole` on KDE; elsewhere it takes the
+first of `xdg-terminal-exec`, kitty, foot, alacritty, wezterm, ghostty
+and konsole that is installed. Point a `.desktop`
 `Exec` at it just the same. **A service shortcut launches the command
 kglobalaccel cached at session start — changing the `.desktop` `Exec`
 takes effect only after the next re-login.** Independently of the

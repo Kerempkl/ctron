@@ -2657,6 +2657,26 @@ static void check_fan_presets(void)
     CHECK(fan_preset_builtin(FAN_PRESET_BALANCED, &n_cpu, &n_gpu) == 0 &&
               n_cpu.temp_c[7] == 89 && n_cpu.pwm[7] == 94 && n_gpu.pwm[5] == 204,
           "FA507N balanced factory curve");
+    /* every board's references are already in written (hw8) form, so a
+     * reference written to the EC compares equal to its table */
+    {
+        static const char *const boards[] = { NULL, "ASUS TUF Gaming A15 FA507NVR" };
+        static const fan_preset_t presets[] = {
+            FAN_PRESET_QUIET, FAN_PRESET_BALANCED, FAN_PRESET_PERF };
+        bool all_eq = true;
+        for (size_t b = 0; b < 2; b++) {
+            fan_preset_set_board(boards[b]);
+            for (size_t p = 0; p < 3; p++) {
+                fan_curve_t bc = {0}, bg = {0}, hc, hg;
+                fan_preset_builtin(presets[p], &bc, &bg);
+                fan_to_hw8(&bc, &hc);
+                fan_to_hw8(&bg, &hg);
+                if (!fan_curves_equal(&bc, &hc) || !fan_curves_equal(&bg, &hg))
+                    all_eq = false;
+            }
+        }
+        CHECK(all_eq, "builtin == fan_to_hw8(builtin) for every board and preset");
+    }
     fan_preset_set_board(NULL);
     CHECK(fan_preset_builtin(FAN_PRESET_QUIET, &q_cpu, NULL) == 0 &&
               q_cpu.temp_c[0] == 38, "default row restored");

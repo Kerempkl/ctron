@@ -559,6 +559,13 @@ int fan_preset_builtin(fan_preset_t preset, fan_curve_t *cpu, fan_curve_t *gpu)
             gpu->pwm[i] = gp[i];
         }
     }
+    /* the tables are what the EC reported, and the FA507N Quiet curve
+     * repeats its last temperature (78, 78): normalize like every write
+     * path does, so a written reference compares equal to its table */
+    if (cpu && ct && cp)
+        fan_normalize(cpu, -1);
+    if (gpu && gt && gp)
+        fan_normalize(gpu, -1);
     return 0;
 }
 

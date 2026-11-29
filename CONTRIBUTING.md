@@ -30,7 +30,7 @@ make test            # unit tests (pure functions, no hardware)
 make tuitest         # pty smoke test of the TUI (needs a terminal-like pty)
 make comptest        # shell completion regression test (bash, zsh, fish)
 make check-help      # the README flag block is the real `ctron --help`
-make check-version   # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
+make check-version   # VERSION == README badge == PKGBUILD == CHANGELOG (nix reads VERSION)
 ```
 
 More thorough, before a release or after a risky change:
@@ -107,8 +107,9 @@ append, do not rewrite.
 ## Versions
 
 The version is written once, in the `VERSION` file at the repository
-root; the Makefile hands it to the compiler. README's badge, `flake.nix`
-and `contrib/PKGBUILD` carry copies that `make check-version` compares.
+root; the Makefile hands it to the compiler and `nix/package.nix` reads
+it. README's badge and `contrib/PKGBUILD` carry copies that
+`make check-version` compares.
 A release is one commit that moves all of them, with the changelog
 entry, and an annotated tag `vX.Y.Z` on that commit. The scheme is
 semver; the policy is in NEXT.md.

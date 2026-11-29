@@ -429,9 +429,12 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
 - [x] **I1. PATH/secure_path** — nvidia-smi mutlak yol çözümü (sudo reset),
   ryzenadj bare-name fallback, merged-usr /usr/sbin→bin tek-dosya dersi;
   NixOS read-only denetimi kırıcı yok (10-31).
-- [ ] **I2. Kalan NixOS/Arcioth saha** — flake `nix build` ilk doğrulama,
-  sudoers extraRules, ryzenadj secure_path testi, FA507NVR canlı dörtlüsü,
-  Hyprland mouse. (Saha maddeleri; NEXT.md ile senkron.)
+- [ ] **I2. Kalan NixOS/Arcioth saha** — *2026-11-29: flake `nix build`,
+  `nix develop`, `nix flake check` geçti, `flake.lock` commit edildi;
+  sudoers karşılığı artık `nixosModules.default` (değerlendirildi, gerçek
+  sistemde çalıştırılmadı).* Kalan: modülün `/etc/nixos`'ta devreye
+  alınması, ryzenadj secure_path testi, FA507NVR canlı kalanları, Hyprland
+  mouse. (Saha maddeleri; NEXT.md 1–3 ile senkron.)
 - [x] **I3. Kernel sürüm kayması** — *Denetim 11-17: ctron perf PMU
   kullanmıyor (per-core proxy = /proc/stat util%+MHz — kernel-sürüm
   bağımsız); gpu_metrics ayrıştırıcısı emekli (u32@28 dersi, kod notu).

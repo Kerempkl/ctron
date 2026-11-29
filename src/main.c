@@ -493,13 +493,21 @@ static int cmd_status_json(const hw_state_t *hw)
     printf(", \"ppt_sppt_w\": "); json_int_min(hw->ppt_sppt, 1);
     printf(", \"ppt_fppt_w\": "); json_int_min(hw->ppt_fppt, 1);
     printf(", \"ppt_off\": %s", hw->ppt_off ? "true" : "false");
-    /* legacy nb-wmi: null until ctron wrote it this boot (hw_nv_shown) */
-    printf(", \"nv_boost_w\": ");
-    json_int_min(hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
-                             hw->nv_boost_set_w, NULL), 1);
-    printf(", \"nv_temp_c\": ");
-    json_int_min(hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
-                             hw->nv_temp_set_c, NULL), 1);
+    /* legacy nb-wmi: null until ctron wrote it this boot (hw_nv_shown);
+     * *_from_mem says the value is ctron's own same-boot write, not a read */
+    {
+        bool bmem = false, tmem = false;
+        int nvb = hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                              hw->nv_boost_set_w, &bmem);
+        int nvt = hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                              hw->nv_temp_set_c, &tmem);
+        printf(", \"nv_boost_w\": ");
+        json_int_min(nvb, 1);
+        printf(", \"nv_boost_from_mem\": %s", bmem ? "true" : "false");
+        printf(", \"nv_temp_c\": ");
+        json_int_min(nvt, 1);
+        printf(", \"nv_temp_from_mem\": %s", tmem ? "true" : "false");
+    }
     printf(", \"cpu_boost\": %s}", hw->cpu_boost ? "true" : "false");
 
     printf(",\n  \"battery\": {\"pct\": "); json_int_min(hw->bat_pct, 0);

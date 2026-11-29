@@ -104,7 +104,7 @@ make test
 ./build/ctron --status     # live snapshot
 make tuitest               # pty smoke test of the TUI
 make comptest              # shell completions (bash, zsh, fish)
-make check-version         # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
+make check-version         # VERSION == README badge == PKGBUILD == CHANGELOG (nix reads VERSION)
 make check-help            # README flag block == ctron --help, byte for byte
 make install               # ~/.local/bin/ctron (+ctron-toggle), man page, completions
 ```

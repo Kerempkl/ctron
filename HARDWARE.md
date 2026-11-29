@@ -21,7 +21,7 @@ ctron depends on four separate layers, so hardware support is
 | Device class | Expected | Why |
 |---|---|---|
 | TUF A16 FA608PP (Ryzen 9 + RTX 5070, CachyOS) | ✅ Full — verified on kernels **7.2**, **7.3** and **6.18-lts** | Everything present: armoury limits, fan curves, EPP, k10temp, nvidia-smi, `sudo -n`. On 6.18.52-cachyos-lts (2026-09-28) re-verified end to end: build 0 warnings, `make test` + `make tuitest` green, live status full (amd-pstate ceiling 5353/5386 MHz, custom-curve hwmon, fan write verify, KDE Hz). On 7.3.1-cachyos (2026-11-19) re-verified: build 0 warnings, `make test` + `make tuitest` green, live status + doctor full. One quirk: the Quiet platform profile pins the cpuinfo ceiling to 2401 MHz (kernel behaviour, not a ctron bug). |
-| TUF A15 FA507NVR (Ryzen 7 + RTX 4060, NixOS, Hyprland 0.55) | ✅ Full, two exceptions — verified | No `asus-armoury` → PPT limits fall back to the generic 90/120/120 W ceiling and PPT reads go stale (`--` often); the rest behaves identically. |
+| TUF A15 FA507NVR (Ryzen 7 + RTX 4060, NixOS, Hyprland 0.55) | ✅ Full, two exceptions — verified (v0.15.0+, kernel 6.18, 2026-11-29) | No `asus-armoury` → PPT limits come from ctron's board table (the kernel's FA507N row: 15–80 / 35–80 / 35–80 W on AC, 65 W max on battery) and PPT / NV boost / NV temp reads are the driver's cache, so they show `--` until written this boot. k10temp has `Tctl` only (single CCD, no `Tccd`); the iGPU is hidden (no amdgpu node). Fan presets use this board's own EC factory curves. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, current kernel) | 🟡 Expected to work — untested | Same ASUS WMI stack; scope is TUF, but the software layer is identical. |
 | ASUS + Intel CPU (TUF F15, Dash F15…) | 🟡 Partial | Fan curves, platform profile, panel OD and keyboard come from ASUS WMI → work. But `k10temp` is absent (ctron does not read coretemp → CPU temp `--`), the PPT attributes are AMD-model-specific → PPT rows dead, and Intel pstate has no `cpufreq/boost` file → the CPU boost key does nothing. EPP and the frequency limit work. |
 | ASUS iGPU-only (Vivobook / Zenbook, no dGPU) | 🟡 Narrowed | NV boost/temp `--`, GPU temp `--`, panel OD missing on most models; custom fan-curve WMI absent on many Vivobooks. What remains: EPP, frequency limit, battery limit, platform profile (if present). |
@@ -40,8 +40,14 @@ Notes:
   the write side fails wholesale while reads keep working.
 - **The two verified machines are deliberately different**: FA608PP
   shows "everything + armoury limits", FA507NVR shows "everything but
-  the generic PPT ceiling + stale reads". The gap is exactly the
-  kernel / asus-armoury difference.
+  firmware PPT limits + write-only PPT/NV reads". The gap is exactly
+  the kernel / asus-armoury difference.
+- **Re-writing the active platform profile drops custom fan curves
+  (FA507NVR, kernel 6.18, asusd 6.3.7, measured 2026-11-29)**: asus-wmi
+  turns both curves off on every throttle-policy write, and asusd puts
+  its stored curves back only when the profile actually changes. ctron
+  therefore skips a profile write that would change nothing, and turns
+  the curves back on after asusctl's auto-profile apply.
 - **`asusctl fan-curve --default` is a footgun (probed 2026-10-18)**:
   it installs asusd's GENERIC fallback curves — every profile comes
   back `enabled: false` and quiet gains a 255 °C sentinel point — not
@@ -224,7 +230,7 @@ değil, satır satır** belirlenir:
 | Cihaz sınıfı | Beklenen durum | Neden |
 |---|---|---|
 | TUF A16 FA608PP (Ryzen 9 + RTX 5070, CachyOS) | ✅ Tam — **7.2**, **7.3** ve **6.18-lts** kernel'lerde doğrulandı | Her şey var: armoury limitleri, fan eğrileri, EPP, k10temp, nvidia-smi, `sudo -n`. 6.18.52-cachyos-lts üzerinde (2026-09-28) uçtan uca yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum tam (amd-pstate tavanı 5353/5386 MHz, custom-curve hwmon, fan yazma doğrulaması, KDE Hz). 7.3.1-cachyos üzerinde (2026-11-19) yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum + doctor tam. Tek tuhaflık: Quiet platform profili cpuinfo tavanını 2401 MHz'e kilitliyor (kernel davranışı, ctron hatası değil). |
-| TUF A15 FA507NVR (Ryzen 7 + RTX 4060, NixOS, Hyprland 0.55) | ✅ Tam, iki istisna — doğrulandı | `asus-armoury` yok → PPT limitleri jenerik 90/120/120 W tavana düşer, PPT okuması sık bayatlar (`--`); geri kalanı birebir aynı çalışır. |
+| TUF A15 FA507NVR (Ryzen 7 + RTX 4060, NixOS, Hyprland 0.55) | ✅ Tam, iki istisna — doğrulandı (v0.15.0+, kernel 6.18, 2026-11-29) | `asus-armoury` yok → PPT limitleri ctron'un kart tablosundan gelir (kernel'in FA507N satırı: AC'de 15–80 / 35–80 / 35–80 W, pilde en çok 65 W); PPT / NV boost / NV temp okumaları sürücü önbelleğidir, bu boot'ta yazılana kadar `--` görünür. k10temp yalnız `Tctl` verir (tek CCD, `Tccd` yok); iGPU gizli (amdgpu düğümü yok). Fan hazır ayarları bu kartın kendi EC fabrika eğrilerini kullanır. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, güncel kernel) | 🟡 Çalışması beklenir — test edilmedi | Aynı ASUS WMI yığını; kapsam TUF ama yazılım katmanı birebir aynı. |
 | ASUS + Intel CPU (TUF F15, Dash F15…) | 🟡 Kısmi | Fan eğrileri, platform profili, panel OD ve klavye ASUS WMI'den gelir → çalışır. Ama `k10temp` yok (ctron coretemp okumuyor → CPU sıcaklığı `--`), PPT attr'ları AMD modeline özgü → PPT satırları ölü, Intel pstate'te `cpufreq/boost` dosyası yok → CPU boost anahtarı işlevsiz. EPP ve frekans limiti çalışır. |
 | ASUS iGPU-only (Vivobook / Zenbook, dGPU'suz) | 🟡 Daraltılmış | NV boost/sıcaklık `--`, GPU sıcaklığı `--`, panel OD çoğu modelde yok; çok sayıda Vivobook'ta fan eğrisi WMI'sı hiç yok. Kalan: EPP, frekans limiti, batarya limiti, (varsa) platform profili. |
@@ -242,9 +248,15 @@ Notlar:
   yazım `sudo -n`'e düşer; standart Ubuntu / Fedora / NixOS kurulumunda
   yazım tarafı topluca başarısız olurken okumalar çalışmayı sürdürür.
 - **İki doğrulanmış makine bilinçli olarak birbirinden farklı**: FA608PP
-  "her şey + armoury limitleri", FA507NVR "her şey ama jenerik PPT
-  tavanı + bayat okuma" profili çizer. Aradaki fark tam olarak
-  kernel / asus-armoury farkıdır.
+  "her şey + armoury limitleri", FA507NVR "her şey ama firmware PPT
+  limitleri + yalnız-yazılır PPT/NV okumaları" profili çizer. Aradaki
+  fark tam olarak kernel / asus-armoury farkıdır.
+- **Etkin platform profilini yeniden yazmak özel fan eğrilerini kapatır
+  (FA507NVR, kernel 6.18, asusd 6.3.7, 2026-11-29 ölçümü)**: asus-wmi her
+  throttle-policy yazımında iki eğriyi de kapatır, asusd kayıtlı
+  eğrilerini yalnız profil gerçekten değişince geri koyar. ctron bu
+  yüzden hiçbir şey değiştirmeyecek profil yazımını atlar ve asusctl'in
+  auto-profile uygulamasından sonra eğrileri yeniden açar.
 - **`asusctl fan-curve --default` bir tuzak (2026-10-18'de denendi)**:
   asusd'nin GENERIC yedek eğrilerini kurar — her profil `enabled:
   false` döner, quiet'e 255 °C sentinel noktası girer — OEM fabrika

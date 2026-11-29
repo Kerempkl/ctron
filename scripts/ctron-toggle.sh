@@ -182,8 +182,15 @@ if ! (set -C; printf '%s\n' "$now" > "$STAMP") 2>/dev/null; then
 fi
 log "branch: open (term follows)"
 
+# KDE keeps its historical konsole default (the M4-key setup in README);
+# elsewhere konsole is the last resort
+case "${XDG_CURRENT_DESKTOP:-}" in
+    *KDE*) terms="xdg-terminal-exec kitty foot alacritty wezterm ghostty"; first=konsole ;;
+    *)     terms="xdg-terminal-exec kitty foot alacritty wezterm ghostty konsole"; first="" ;;
+esac
 term=""
-for t in "$TERMINAL" xdg-terminal-exec kitty foot alacritty wezterm ghostty konsole; do
+# shellcheck disable=SC2086  # $terms is a word list on purpose
+for t in "$TERMINAL" $first $terms; do
     if [ -n "$t" ] && command -v "$t" >/dev/null 2>&1; then
         term=$t
         break

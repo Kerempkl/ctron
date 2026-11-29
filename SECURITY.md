@@ -277,18 +277,25 @@ sudo install -o root -g root -m 0755 contrib/ctron-ppt /usr/local/bin/ctron-ppt
 
 ### 4.4 NixOS (FA507NVR)
 
-Store paths change per generation, so a literal sudoers path goes
-stale at the next `nixos-rebuild`. Prefer `security.sudo.extraRules`
-with the generation-independent spelling
-(`/run/current-system/sw/bin/...`), or package the §4.3 wrapper and
-allow only that. This half is unverified on the NixOS machine (roadmap
-FAZ 2, Arcioth); until it is, treat any NixOS host's sudoers state as
-machine-local and re-check the rule spelling after each rebuild. The
-same goes for §4.6: there is no `/etc/udev/rules.d` or `/etc/tmpfiles.d`
-to drop a file into, so the node list of `contrib/ctron.tmpfiles.conf`
-belongs in `systemd.tmpfiles.rules` and the triggers of
-`contrib/99-ctron.rules` in `services.udev.extraRules`, with
-`/usr/bin/systemd-tmpfiles` spelled as the system resolves it.
+`nixosModules.default` (`nix/module.nix`) is §4.3 and §4.6 for NixOS,
+where none of the files can be dropped in by hand:
+
+- the `z` lines of `contrib/ctron.tmpfiles.conf` become
+  `systemd.tmpfiles.rules`, and `contrib/99-ctron.rules` goes into
+  `services.udev.extraRules` with its tools spelled as store paths
+  (NixOS refuses a rule whose absolute `RUN+=` program does not exist);
+- the wrapper is `<package>/libexec/ctron-ppt`, compiled into the binary
+  through `make PPT_WRAPPER=…`, and the sudo rule names that store path,
+  so it moves with the package on every rebuild;
+- `nvidia-smi -lgc/-rgc` is allowed as `/run/current-system/sw/bin/nvidia-smi`,
+  the path ctron resolves from `PATH` before calling sudo.
+
+The rules are granted to the `ctron` group, not to `wheel`. A host that
+keeps `security.sudo.wheelNeedsPassword = false` makes the allowlist
+moot (any `sudo -n tee` succeeds there); with the module in place that
+setting is no longer needed for ctron. The module is evaluated and its
+udev rules pass NixOS's build-time check; running it as the system
+configuration of the FA507NVR is still an open field item (NEXT.md).
 
 ### 4.5 Verifying an install
 

@@ -51,25 +51,38 @@ kimliği v2 tamamlandı):
 
 ## Açık saha ve aday maddeler
 
-1. **`flake.nix` doğrulaması (FA507NVR / Arcioth):** Bu makinede nix yok →
-   `nix build`, `nix develop` içinde `make`, ilk koşuda `flake.lock` üretilip
-   commit edilmeli (`AUDIT.md` I2).
+1. **NixOS modülünün bu makinede devreye alınması (FA507NVR / Arcioth):**
+   `nix build`, `nix develop`, `flake.lock` ve `nix flake check` 2026-11-29'da
+   geçti (`AUDIT.md` I2 kapandı). `programs.ctron` bir deneme `nixosSystem`'de
+   değerlendirildi, udev kuralları NixOS'un yapı-zamanı kontrolünden ve
+   `udevadm verify`'dan geçti — ama makinenin kendi `/etc/nixos`'una eklenip
+   `nixos-rebuild` sonrası gerçek açılışta görülmedi: grup üyeliğiyle
+   `sudo`suz yazım (`ls -l` düğümleri), `ctron-ppt` sudo kuralı,
+   `wheelNeedsPassword = false` kaldırılınca hâlâ çalışması.
+   `~/.local/bin/ctron` v0.5.0 (eski) PATH'te önde; modüle geçince silinmeli.
 2. **FA507NVR canlı testleri (Arcioth):**
-   - `pwmN_enable=1` yazımı (custom mod canlı), asılı daeboard soketi
-     (`SO_RCVTIMEO` canlı), `--gpu-clock` canlı, çok monitör canlı kanıtı
-     (HDMI-A-1 + panel).
-   - `security.sudo.extraRules` + `ryzenadj` `secure_path` doğrulaması.
-   - **Rembrandt-R (7435HS) sensör-fark kontrolü:** (a) `ryzenadj -i` canlı PPT
-     okuma denemesi (Dragon Range'de NO-GO, Rembrandt'ta çalışabilir);
-     (b) k10temp tek-CCD (`Tccd1` var, `Tccd2` yok — label-doğrulamalı okuma
-     sorunsuz küçülmeli); (c) `/sys/class/hwmon` içinde `amd_energy` varlığı.
+   - Kalan: asılı daeboard soketi (`SO_RCVTIMEO` canlı), `--gpu-clock` canlı,
+     çok monitör canlı kanıtı (HDMI-A-1 + panel), ryzen_smu yüklüyken
+     (`programs.ctron.ryzenSmu.enable`) SMU PPT/Tctl yazımı.
+   - 2026-11-29'da görüldü: `pwmN_enable=1` yazımı + geri okuma (custom mod
+     canlı); k10temp yalnız `Tctl` (`Tccd` hiç yok, tek-CCD görünümü
+     `CORES` grubuna düzgün küçülüyor); `amd_energy` yok; iGPU gizli
+     (amdgpu düğümü yok, lspci yalnız RTX 4060).
+   - **Rembrandt-R telemetri boşluğu:** ryzen_smu `pm_table` sürümü burada
+     `0x00540208` olmayacak (beklenen `0x4500xx`) → çekirdek başına T/W/V ve
+     SMU geri okuma yok. Yeni düzen için canlı tablo dökümü gerekir; paket
+     gücü için RAPL `energy_uj` (0400 root) bir tmpfiles grup-okuma satırı
+     ister. İkisi de karar bekliyor.
+   - `ryzenadj -i` canlı PPT okuma denemesi (ryzenadj kurulu değil).
 3. **FA507NVR / Hyprland'de TUI mouse:** Bilinen açık (v1 edge-tab geçmişi;
    `README.md` Display backends → Hyprland handoff state).
 4. **FA608PP kalan saha testleri:** Post-OCCT kernel clamp → reboot → yeniden
    test; fırsat çıkarsa harici monitör takılıyken KDE çok-ekran listesi.
 5. **FA507NVR aura doğrulaması (Arcioth):** TUF aura arayüzü asusctl 6.x
    şemasıyla okunuyor (`/xyz/ljones/aura/tuf`, D-Bus; yedek
-   `/etc/asusd/aura_tuf.ron` — NixOS'ta yol aynı mı?). `aura_support.ron` FA507
+   `/etc/asusd/aura_tuf.ron` — NixOS'ta yol aynı, 2026-11-29'da okundu;
+   ama `services.asusd.auraConfigs` ayarlıysa dosyayı NixOS yönetir ve her
+   `nixos-rebuild` ctron/asusd ile yapılan renk değişikliğini geri alır). `aura_support.ron` FA507
    için 5 efekt listeliyor: `ctron --doctor` → `aura effects`, çok-efektli
    klavyede `--aura breathe red` geri okuması ve daeboard açıkken aura'nın
    `--` kalması canlı görülmedi.
@@ -97,11 +110,9 @@ kimliği v2 tamamlandı):
    paket içerikleri kaynakla bayt bayt aynı); `git+https://…#tag=v0.14.0`
    kaynağı yalnız tag push edildikten sonra denenebilir. `namcap` kurulu
    değil — paket lint edilmedi.
-10. **Nix tarafı (Arcioth):** `flake.nix` bu turda yalnız yorumla değişti;
-     `version` satırı artık `make check-version`'da doğrulanıyor (VERSION
-     dosyasını doğrudan okuyan biçim, `nix build` doğrulanmadan denenmedi).
-     Aday: tamamlamaların flake'e bağlanması (`installShellFiles`) ve 4.6'nın
-     Nix karşılığı (`systemd.tmpfiles.rules` + `services.udev.extraRules`).
+10. **Nix tarafı:** paket + `nixosModules.default` 2026-11-29'da eklendi
+     (README "NixOS", SECURITY.md 4.4). Açık: `aarch64-linux` derlenmedi;
+     modül yalnız x86_64 bir deneme sisteminde değerlendirildi.
 11. **GitHub:** `hardware` etiketi (donanım raporu şablonu onu uyguluyor)
     oluşturulmalı; Release sayfaları açılmadı (tag'ler origin'de, `gh` kurulu
     değil).

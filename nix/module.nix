@@ -158,6 +158,7 @@ in
     security.sudo.extraRules = mkIf cfg.sudoRules [
       {
         groups = [ cfg.group ];
+        runAs = "root";   # the module default is ALL:ALL
         commands = [
           { command = "${cfg.package}/libexec/ctron-ppt"; options = [ "NOPASSWD" ]; }
           # ctron resolves nvidia-smi through PATH before handing it to sudo
