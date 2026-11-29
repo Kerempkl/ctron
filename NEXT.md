@@ -16,7 +16,7 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.14.0`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.15.0`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
@@ -24,7 +24,9 @@ Ayrıntılı teknik gerekçeler ve kod referansları için bkz. [REVIEW.md](REVI
 (`v0.10.0` P0 doğruluk/hata kapanışı, `v0.11.0` CLI/JSON/sıfır-shell,
 `v0.12.0` Konsept C TUI + birleşik kısayol yenilemesi, `v0.13.0` iki panelli
 Snapshot Editor, AURA okuma/doğrulama, Fan Eğrisi altyapısı + Kayıtlı Fan
-Eğrileri, dürüst PPT/revert + `Boot snapshot` ve `v0.14.0` paketleme tamamlandı):
+Eğrileri, dürüst PPT/revert + `Boot snapshot`, `v0.14.0` paketleme ve
+`v0.15.0` SMU yazma arka ucu + telemetri genişlemesi + Snapshot çekirdek-
+kimliği v2 tamamlandı):
 
 - **`v0.14.0` (Paketleme, `udev` Ayrıcalık Azaltma & CLI/Masaüstü Artefaktları) — KESİLDİ:**
   `Makefile` (`PREFIX`/`DESTDIR`, `LDFLAGS`, `STRIP=0`, `uninstall`, kök
@@ -33,7 +35,14 @@ Eğrileri, dürüst PPT/revert + `Boot snapshot` ve `v0.14.0` paketleme tamamlan
   `ctron-ppt`, `sudoers.ctron.example`, `ctron.desktop`, `PKGBUILD`),
   `CONTRIBUTING.md` + donanım raporu şablonu. Kalan saha kalemleri aşağıda
   ("Açık saha" 8–10).
-- **`v0.15.0` (Offline Test Kalkanı, CI/CD & Modüler Temizlik):**
+- **`v0.15.0` (SMU Yazma Arka Ucu, Telemetri Genişlemesi & Snapshot Çekirdek-Kimliği v2) — KESİLDİ:**
+  Native `ryzen_smu` MP1 PPT/`Tctl` yazmaları + canlı `pm_table` geri okuma +
+  `--cpu-temp` (`60..95`), `Tccd1`/`Tccd2` serileri + per-core T°/W/V telemetri
+  + CCD tablolu `5 Telemetry` CPU detayı; snapshot tarafında 3 katmanlı
+  `.ctr` `freq` modeli (aggregate → `ccd` → `core`) + `# topo:` parmak izi +
+  strict apply-öncesi doğrulama (`docs/design-snapshot-topology-v2.md`;
+  ayrıntılar `CHANGELOG.md` `[0.15.0]`).
+- **`v0.16.0` (Offline Test Kalkanı, CI/CD & Modüler Temizlik):**
   `CTRON_SYSFS_ROOT` sahte `/sys`+`/proc` testleri +
   `scripts/tui_smoke.py --offline`, `.github/workflows/ci.yml`
   (`gcc`+`clang`, `HARDEN=1`, UBSan/LSan, `clang --analyze`, `shellcheck`,

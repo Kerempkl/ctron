@@ -27,6 +27,10 @@
 
 Signed: **Antigravity** — snapshot core-identity v2, `# topo:` fingerprint, 3-tier `freq`, and unified pre-apply validation.
 
+**Independent verification + `v0.15.0` release (ZCode / GLM 5.3 / Kerempkl / FA608PP, 2026-11-29):** clean rebuild 0 warnings (`-Wall -Wextra`) under gcc, `HARDEN=1 LTO=1`, and `CC=clang`; `make test` green in all four builds (normal, HARDEN/LTO, clang, UBSan+LSan through env `CFLAGS`/`LDFLAGS`); `clang --analyze` 0 findings on the 9 modified units; `nm -u build/ctron` still zero `popen`/`pclose`/`system`; live `--doctor` / `--status` honest (`ryzen_smu` per-core T°/W/V + MP1 iface), `--doctor --json` / `--status --json` parse clean; `make check-help`, `make comptest` (3 × 61/61), `make tuitest` (all flows) PASS. Live v2 sanity on the user's real legacy 32-line `30w-silent.ctr`: `snapshot diff` + `apply --dry-run` pass strict `profile_plan_build()` validation untouched. Cut `v0.15.0` (SMU write backend + telemetry expansion + snapshot v2 as one MINOR over `v0.14.0`): `VERSION`, README badge, `flake.nix`, `contrib/PKGBUILD`, `CHANGELOG.md [0.15.0] — 2026-11-29` in one release commit, `NEXT.md`/`REVIEW.md` roadmap shifted (offline test shield → `v0.16.0`), annotated tag `v0.15.0` (local; push is the user's), `make check-version` green on `0.15.0`.
+
+Signed: **GLM 5.3** — independent verification + `v0.15.0` release.
+
 ---
 
 ## Previous session — 2026-11-28 (Native `ryzen_smu` SMU write backend + live limit read-back + `--cpu-temp` (`Tctl`) + per-core/rail voltage telemetry + profile-order clobber fix)

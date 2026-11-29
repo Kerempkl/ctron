@@ -9,7 +9,7 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
-## [Unreleased]
+## [0.15.0] — 2026-11-29
 
 ### Added
 - **Snapshot core-identity v2, `# topo:` topology fingerprint & unified pre-apply validation (`src/hw.{h,c}`, `src/control.{h,c}`, `src/cmds.c`, `src/modes.c`, `src/profile.{h,c}`, `src/main.c`, `src/ui/ui.c`, `src/ui/ui_internal.h`, `src/ui/panel_profiles.c`, `src/ui/editor_corefreq.c`, `man/ctron.1`, `README.md`, `HARDWARE.md`, `docs/design-snapshot-topology-v2.md`):**
