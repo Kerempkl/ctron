@@ -47,6 +47,13 @@ work here. Local branch `nixos-fa507nvr` (not pushed).
   shown-value logic); `tui_smoke.py` host-aware (TCCD, aura, PPT source,
   fan-curve values) + new `profile_rewrite` flow; `completion_test.py`
   zsh `TERM=dumb`.
+- **Fresh review (Opus 5.5 agent, whole branch):** no high-severity
+  defects; three fixed: FA507N Quiet tables repeat the EC's last
+  temperature (78, 78) so a written reference never matched its table →
+  `fan_preset_builtin` normalizes, unit check builtin == `fan_to_hw8`
+  for every board; `ctron-toggle` put konsole last → konsole first again
+  on KDE; NV JSON gained `*_from_mem`, and "legacy" now also requires the
+  nb-wmi node. The NixOS module's sudo rule is `runAs = "root"`.
 - **Verification on FA507NVR:** `make` 0 warnings, `make test` green,
   `make tuitest` 73/73, `make comptest` bash/zsh/fish 61/61 each,
   `make check-help`, `make check-version`, `groff -ww` clean,

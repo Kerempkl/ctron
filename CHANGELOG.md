@@ -34,11 +34,12 @@ Hyprland, kitty).
   the node is the driver's cached default (5 W / 75 °C), so ctron shows
   `--` until it writes the value this boot, remembers it per boot
   (`last_nv_boost` / `last_nv_temp`) and logs writes as unverifiable.
+  `--status --json` adds `nv_boost_from_mem` / `nv_temp_from_mem`.
 - `--status` lists every DIMM and NVMe temperature (`51/47 °C`).
 - `daeboard.binds` honours `XDG_CONFIG_HOME` like the rest of the config.
 - `ctron-toggle` prefers the `ctron` next to it, then `PATH`, then
   `~/.local/bin`; it finds kitty, foot, alacritty, wezterm, ghostty and
-  `xdg-terminal-exec`, not only konsole.
+  `xdg-terminal-exec`, not only konsole (konsole stays first on KDE).
 
 ### Added
 - **Nix package and NixOS module.** `nix/package.nix` installs through
