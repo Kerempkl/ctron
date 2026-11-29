@@ -1267,7 +1267,7 @@ def flow_power_revert_and_boot_snap():
                     return
                 ok("power_unset", "PPT limits off stages the known maxima (not written)")
             else:
-                if not s0.wait_for(b"no safe maxima", since=m_lim, timeout=6.0):
+                if not s0.wait_for(b"no known safe maxima", since=m_lim, timeout=6.0):
                     fail("power_unset", "PPT limits toggle did not log honest BIOS refusal")
                     return
                 ok("power_unset", "PPT limits off refuses without fabricating 90/120/120 W")

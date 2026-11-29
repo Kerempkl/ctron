@@ -531,7 +531,7 @@ static void pw_nudge_row(int row, int dir)
     case PW_PPT_LIMITS:
         pw_refresh_limits();
         if (!pw_lim_known) {
-            ut_log("ppt limits: unavailable — BIOS exposes no safe maxima "
+            ut_log("ppt limits: unavailable — no known safe maxima for this board "
                    "(set SPL/SPPT/FPPT manually)");
             return;
         }

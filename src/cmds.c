@@ -63,7 +63,7 @@ static int cmd_ppt(hw_state_t *hw, const char *val, bool dry,
     if (!strcasecmp(val, "off")) {
         int smin, smax, pmin, pmax, fmin, fmax;
         if (!ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
-            errf(err, errn, "ppt off: no safe maxima known for this board (set explicit SPL,SPPT,FPPT)");
+            errf(err, errn, "ppt off: no known safe maxima for this board (set explicit SPL,SPPT,FPPT)");
             return -1;
         }
         return dry ? 0 : ctrl_ppt_off(hw);

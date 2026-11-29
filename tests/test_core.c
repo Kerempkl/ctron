@@ -2691,10 +2691,10 @@ static void check_no_sudo(void)
             CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
                   "no-sudo ppt_off logs honest reason");
         } else {
-            CHECK(strstr(ut_log_get(0), "BIOS exposes no safe maxima") != NULL,
+            CHECK(strstr(ut_log_get(0), "no known safe maxima") != NULL,
                   "ppt_off refuses without BIOS max_value");
             CHECK(cmd_validate(&hw, "ppt", "off", perr, sizeof(perr)) != 0 &&
-                      strstr(perr, "BIOS exposes no safe maxima") != NULL,
+                      strstr(perr, "no known safe maxima") != NULL,
                   "dry-run ppt off refuses without BIOS max_value");
         }
     }

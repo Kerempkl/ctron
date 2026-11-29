@@ -11,24 +11,25 @@
       packages = forAll (system:
         let pkgs = nixpkgs.legacyPackages.${system};
         in {
-          ctron = pkgs.stdenv.mkDerivation {
-            pname = "ctron";
-            # keep in sync with the root VERSION file — bumps ride the
-            # release commit, and `make check-version` verifies this line
-            # (see NEXT.md "Sürüm politikası")
-            version = "0.15.0";
-            src = self;
-            nativeBuildInputs = [ pkgs.pkg-config ];
-            buildInputs = [ pkgs.notcurses ];
-            # plain Makefile (no configure); it honors stdenv CFLAGS
-            installPhase = ''
-              runHook preInstall
-              install -Dm755 build/ctron -t $out/bin
-              runHook postInstall
-            '';
-          };
+          ctron = pkgs.callPackage ./nix/package.nix { src = self; };
           default = self.packages.${system}.ctron;
         });
+
+      overlays.default = final: _prev: {
+        ctron = final.callPackage ./nix/package.nix { src = self; };
+      };
+
+      # programs.ctron: package + group + sysfs write access + sudo rule +
+      # optional boot/resume units (README, "NixOS").
+      nixosModules.default = import ./nix/module.nix self;
+      nixosModules.ctron = self.nixosModules.default;
+
+      apps = forAll (system: {
+        default = {
+          type = "app";
+          program = "${self.packages.${system}.ctron}/bin/ctron";
+        };
+      });
 
       # the documented `nix-shell -p gcc pkg-config notcurses gnumake`
       # workflow, made permanent: `nix develop` then `make`

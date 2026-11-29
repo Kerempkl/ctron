@@ -36,6 +36,18 @@ ifeq ($(VERSION),)
 $(error VERSION file missing or empty in the repository root)
 endif
 
+# Where the root-owned ctron-ppt wrapper lives (SECURITY.md 4.3). The
+# default, /usr/local/bin/ctron-ppt, is compiled in by src/control.h; a
+# distro without /usr/local (NixOS: the wrapper sits in the store) passes
+# `make PPT_WRAPPER=<absolute path>`. Outside CFLAGS for the same reason
+# as the version.
+PPT_WRAPPER ?=
+ifneq ($(strip $(PPT_WRAPPER)),)
+PPT_WRAPPER_DEF = -DCTRON_PPT_WRAPPER='"$(strip $(PPT_WRAPPER))"'
+else
+PPT_WRAPPER_DEF =
+endif
+
 SRC = src/main.c src/util.c src/hw.c src/control.c src/daeboard.c src/fan.c src/cmds.c \
       src/modes.c src/profile.c src/settings.c src/telem.c src/tinput.c \
       src/ui/ui.c src/ui/panel_profiles.c \
@@ -62,7 +74,7 @@ HEADERS = $(wildcard src/*.h src/ui/*.h src/display/*.h)
 
 build/%.o: src/%.c $(HEADERS) VERSION
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -DCTRON_VERSION='"$(VERSION)"' -c $< -o $@
+	$(CC) $(CFLAGS) -DCTRON_VERSION='"$(VERSION)"' $(PPT_WRAPPER_DEF) -c $< -o $@
 
 test: $(TEST_BIN) build/test_daeboard
 	$(TEST_BIN)
@@ -86,11 +98,11 @@ comptest: $(TARGET)
 
 build/test_daeboard: tests/test_daeboard.c src/daeboard.c src/util.c src/daeboard.h src/util.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -o $@ tests/test_daeboard.c src/daeboard.c src/util.c
+	$(CC) $(CFLAGS) $(PPT_WRAPPER_DEF) -o $@ tests/test_daeboard.c src/daeboard.c src/util.c
 
 $(TEST_BIN): $(TEST_SRC) $(TEST_LIBOBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_SRC) $(TEST_LIBOBJ)
+	$(CC) $(CFLAGS) $(PPT_WRAPPER_DEF) $(LDFLAGS) -o $@ $(TEST_SRC) $(TEST_LIBOBJ)
 
 # Install layout. The default is the historical user-local one (the
 # binary, the ctron-toggle helper, the man page and the bash/zsh/fish

@@ -77,7 +77,9 @@ void ctrl_ppt_ryzen_argv(const char *path, int spl, int sppt, int fppt,
  * that only ever takes three mW integers. Probed FIRST when present
  * and executable, so an installed wrapper hides ryzenadj from ctron
  * entirely. Same argv contract. Unit-tested. */
+#ifndef CTRON_PPT_WRAPPER   /* packaging override: make PPT_WRAPPER=<path> */
 #define CTRON_PPT_WRAPPER "/usr/local/bin/ctron-ppt"
+#endif
 void ctrl_ppt_wrapper_argv(const char *path, int spl, int sppt, int fppt,
                            const char *av[7], char bufs[3][16]);
 
