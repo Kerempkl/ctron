@@ -2604,6 +2604,28 @@ static void check_fan_presets(void)
     CHECK(fan_preset_builtin(FAN_PRESET_ACTIVE, &q_cpu, &pfc) == -1,
           "builtin rejects active");
 
+    /* per-board tables: FA507N carries its own EC factory curves */
+    CHECK(fan_preset_board_idx(NULL) == 0 && fan_preset_board_idx("") == 0 &&
+              fan_preset_board_idx("ASUS TUF Gaming A16 FA608PP") == 0,
+          "unknown board / FA608PP use the default row");
+    CHECK(fan_preset_board_idx("ASUS TUF Gaming A15 FA507NVR") > 0,
+          "FA507NVR has its own row");
+    fan_preset_set_board("ASUS TUF Gaming A15 FA507NVR");
+    fan_curve_t n_cpu = {0}, n_gpu = {0};
+    CHECK(fan_preset_builtin(FAN_PRESET_PERF, &n_cpu, &n_gpu) == 0 &&
+              n_cpu.n == 8 && n_cpu.temp_c[0] == 20 && n_cpu.pwm[7] == 181 &&
+              n_gpu.temp_c[7] == 76 && n_gpu.pwm[7] == 201,
+          "FA507N performance factory curve");
+    CHECK(fan_preset_builtin(FAN_PRESET_QUIET, &n_cpu, &n_gpu) == 0 &&
+              n_cpu.temp_c[0] == 60 && n_cpu.pwm[7] == 81 && n_gpu.pwm[7] == 84,
+          "FA507N quiet factory curve");
+    CHECK(fan_preset_builtin(FAN_PRESET_BALANCED, &n_cpu, &n_gpu) == 0 &&
+              n_cpu.temp_c[7] == 89 && n_cpu.pwm[7] == 94 && n_gpu.pwm[5] == 204,
+          "FA507N balanced factory curve");
+    fan_preset_set_board(NULL);
+    CHECK(fan_preset_builtin(FAN_PRESET_QUIET, &q_cpu, NULL) == 0 &&
+              q_cpu.temp_c[0] == 38, "default row restored");
+
     /* fan_preset_get for Quiet, Balanced, Performance (source is the
      * real /etc/asusd file when present, else the pinned snapshot) */
     fan_curve_t p_cpu = {0}, p_gpu = {0};

@@ -91,6 +91,12 @@ struct hw_state;
 /* Pure built-in snapshot fill (no file/hardware access) — exported for
  * tests so the tables can be pinned without /etc present. */
 int fan_preset_builtin(fan_preset_t preset, fan_curve_t *cpu, fan_curve_t *gpu);
+/* The tables are per board: FA507N has the EC factory curves of that
+ * board, everything else the FA608PP snapshot. fan_preset_set_board picks
+ * the row from the DMI model once at hardware init; fan_preset_board_idx
+ * is the pure lookup behind it (0 = default row). */
+int fan_preset_board_idx(const char *model);
+void fan_preset_set_board(const char *model);
 
 /* Retrieve preset curves. For QUIET/BALANCED/PERF, tries /etc/asusd/fan_curves.ron
  * first, falling back to the built-in snapshot. For ACTIVE, re-reads live sysfs

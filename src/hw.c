@@ -2224,6 +2224,7 @@ void hw_init(hw_state_t *hw)
         hw->hz_count = d->modes_hz(hw->hz_modes, HZ_MAX_MODES);
     }
 
+    fan_preset_set_board(hw->model);
     ut_log("hw init: %s", hw->model);
 }
 

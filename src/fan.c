@@ -332,8 +332,8 @@ int fan_raw_is_on(int raw)
  * reference, most plausibly seeded from the EC by asusd at first
  * init. Residual caveat: asusd rewrites the file on every curve
  * change and ctron's own fan writes persist here too, so edits made
- * on this machine before 2026-10-17 may be baked in. Used only when
- * asusd is absent. */
+ * on this machine before 2026-10-17 may be baked in. This is also the
+ * reference for every board that has no table of its own below. */
 static const int S_SNAPSHOT_QUIET_CPU_T[FAN_POINTS] = { 38, 63, 66, 69, 71, 76, 79, 105 };
 static const int S_SNAPSHOT_QUIET_CPU_P[FAN_POINTS] = { 22, 25, 35, 43, 50, 60, 85, 100 };
 static const int S_SNAPSHOT_QUIET_GPU_T[FAN_POINTS] = { 60, 62, 63, 64, 65, 68, 70, 105 };
@@ -348,6 +348,70 @@ static const int S_SNAPSHOT_PERF_CPU_T[FAN_POINTS]  = { 38, 62, 71, 79, 83, 89, 
 static const int S_SNAPSHOT_PERF_CPU_P[FAN_POINTS]  = { 47, 105, 135, 163, 205, 230, 255, 255 };
 static const int S_SNAPSHOT_PERF_GPU_T[FAN_POINTS]  = { 58, 62, 71, 76, 84, 91, 98, 105 };
 static const int S_SNAPSHOT_PERF_GPU_P[FAN_POINTS]  = { 78, 113, 158, 193, 210, 220, 230, 255 };
+
+/* FA507N (TUF A15, Rembrandt-R): the EC's own factory curves, read
+ * 2026-11-29 on an FA507NVR (kernel 6.18) by writing pwmN_enable = 3 in
+ * each platform profile — asus-wmi then loads the firmware default for
+ * the active thermal policy into the curve points. Not asusd's ron: that
+ * file had the owner's edits in it. The fans, their PWM-to-RPM mapping
+ * and the thermal budget differ from FA608PP, so its tables must not be
+ * the base of Silent/Cool/Full here (FA608PP Quiet x 0.85 is about half
+ * the duty of this board's own Quiet curve at 80 C). */
+static const int S_FA507N_QUIET_CPU_T[FAN_POINTS] = { 60, 63, 66, 69, 72, 75, 78, 78 };
+static const int S_FA507N_QUIET_CPU_P[FAN_POINTS] = { 5, 22, 38, 45, 56, 63, 81, 81 };
+static const int S_FA507N_QUIET_GPU_T[FAN_POINTS] = { 58, 60, 63, 65, 67, 70, 72, 72 };
+static const int S_FA507N_QUIET_GPU_P[FAN_POINTS] = { 5, 20, 38, 43, 56, 66, 84, 84 };
+
+static const int S_FA507N_BAL_CPU_T[FAN_POINTS]   = { 45, 49, 54, 68, 74, 79, 84, 89 };
+static const int S_FA507N_BAL_CPU_P[FAN_POINTS]   = { 5, 22, 38, 45, 56, 63, 81, 94 };
+static const int S_FA507N_BAL_GPU_T[FAN_POINTS]   = { 40, 42, 43, 60, 65, 69, 74, 78 };
+static const int S_FA507N_BAL_GPU_P[FAN_POINTS]   = { 5, 20, 38, 43, 56, 204, 204, 204 };
+
+static const int S_FA507N_PERF_CPU_T[FAN_POINTS]  = { 20, 52, 57, 62, 67, 72, 81, 86 };
+static const int S_FA507N_PERF_CPU_P[FAN_POINTS]  = { 28, 45, 63, 81, 94, 109, 147, 181 };
+static const int S_FA507N_PERF_GPU_T[FAN_POINTS]  = { 20, 39, 45, 50, 55, 60, 70, 76 };
+static const int S_FA507N_PERF_GPU_P[FAN_POINTS]  = { 25, 43, 66, 84, 112, 127, 173, 201 };
+
+/* One row per board with its own factory reference; index 0 is the
+ * default (FA608PP snapshot). [quiet, balanced, performance] each as
+ * { cpu temps, cpu pwms, gpu temps, gpu pwms }. */
+static const struct {
+    const char *board;   /* substring of the DMI model, NULL = default */
+    const int *tab[3][4];
+} S_FAN_BOARDS[] = {
+    { NULL, {
+        { S_SNAPSHOT_QUIET_CPU_T, S_SNAPSHOT_QUIET_CPU_P,
+          S_SNAPSHOT_QUIET_GPU_T, S_SNAPSHOT_QUIET_GPU_P },
+        { S_SNAPSHOT_BAL_CPU_T, S_SNAPSHOT_BAL_CPU_P,
+          S_SNAPSHOT_BAL_GPU_T, S_SNAPSHOT_BAL_GPU_P },
+        { S_SNAPSHOT_PERF_CPU_T, S_SNAPSHOT_PERF_CPU_P,
+          S_SNAPSHOT_PERF_GPU_T, S_SNAPSHOT_PERF_GPU_P } } },
+    { "FA507N", {
+        { S_FA507N_QUIET_CPU_T, S_FA507N_QUIET_CPU_P,
+          S_FA507N_QUIET_GPU_T, S_FA507N_QUIET_GPU_P },
+        { S_FA507N_BAL_CPU_T, S_FA507N_BAL_CPU_P,
+          S_FA507N_BAL_GPU_T, S_FA507N_BAL_GPU_P },
+        { S_FA507N_PERF_CPU_T, S_FA507N_PERF_CPU_P,
+          S_FA507N_PERF_GPU_T, S_FA507N_PERF_GPU_P } } },
+};
+
+/* Which row fan_preset_builtin reads. Set once from the DMI model at
+ * hardware init; 0 until then, so the pure tests see the default row. */
+static int s_fan_board;
+
+int fan_preset_board_idx(const char *model)
+{
+    if (model && model[0])
+        for (size_t i = 1; i < sizeof(S_FAN_BOARDS) / sizeof(S_FAN_BOARDS[0]); i++)
+            if (strstr(model, S_FAN_BOARDS[i].board))
+                return (int)i;
+    return 0;
+}
+
+void fan_preset_set_board(const char *model)
+{
+    s_fan_board = fan_preset_board_idx(model);
+}
 
 const char *fan_preset_name(fan_preset_t p)
 {
@@ -470,23 +534,16 @@ int fan_ron_parse(const char *text, fan_preset_t preset, fan_curve_t *cpu,
 /* Pure built-in snapshot fill — no file or hardware access. */
 int fan_preset_builtin(fan_preset_t preset, fan_curve_t *cpu, fan_curve_t *gpu)
 {
-    const int *ct = NULL, *cp = NULL, *gt = NULL, *gp = NULL;
+    int row;
     switch (preset) {
-    case FAN_PRESET_QUIET:
-        ct = S_SNAPSHOT_QUIET_CPU_T; cp = S_SNAPSHOT_QUIET_CPU_P;
-        gt = S_SNAPSHOT_QUIET_GPU_T; gp = S_SNAPSHOT_QUIET_GPU_P;
-        break;
-    case FAN_PRESET_BALANCED:
-        ct = S_SNAPSHOT_BAL_CPU_T; cp = S_SNAPSHOT_BAL_CPU_P;
-        gt = S_SNAPSHOT_BAL_GPU_T; gp = S_SNAPSHOT_BAL_GPU_P;
-        break;
-    case FAN_PRESET_PERF:
-        ct = S_SNAPSHOT_PERF_CPU_T; cp = S_SNAPSHOT_PERF_CPU_P;
-        gt = S_SNAPSHOT_PERF_GPU_T; gp = S_SNAPSHOT_PERF_GPU_P;
-        break;
+    case FAN_PRESET_QUIET:    row = 0; break;
+    case FAN_PRESET_BALANCED: row = 1; break;
+    case FAN_PRESET_PERF:     row = 2; break;
     default:
         return -1;
     }
+    const int *const *t = S_FAN_BOARDS[s_fan_board].tab[row];
+    const int *ct = t[0], *cp = t[1], *gt = t[2], *gp = t[3];
 
     if (cpu && ct && cp) {
         cpu->n = FAN_POINTS;
