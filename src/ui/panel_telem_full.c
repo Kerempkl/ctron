@@ -1542,9 +1542,16 @@ static void detail_gpu(struct ncplane *n, const rect_t *r)
     if (hw->gpu_clock_lock > 0)
         snprintf(l0 + strlen(l0), sizeof(l0) - strlen(l0),
                  " · locked %d MHz (this session)", hw->gpu_clock_lock);
-    snprintf(l1, sizeof l1, " NV dynamic boost %s · temp target %s",
-             hw->nv_boost > 0 ? "on" : "--",
-             hw->nv_temp >= 70 ? "on" : "--");
+    {
+        bool bmem, tmem;
+        int nvb = hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                              hw->nv_boost_set_w, &bmem);
+        int nvt = hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                              hw->nv_temp_set_c, &tmem);
+        snprintf(l1, sizeof l1, " NV dynamic boost %s%s · temp target %s%s",
+                 nvb > 0 ? "on" : "--", bmem ? " (set)" : "",
+                 nvt >= 70 ? "on" : "--", tmem ? " (set)" : "");
+    }
     /* pstate is the driver's own performance level (P0 top .. P12
      * idle); throttle names come straight from the query, 0 = none */
     if (hw->gpu_pstate[0]) {

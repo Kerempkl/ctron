@@ -314,6 +314,15 @@ typedef struct hw_state {
     int cpu_temp_set_c;
     int nv_boost;          /* W, -1 unknown */
     int nv_temp;           /* °C, -1 unknown */
+    /* Legacy nb-wmi path (no asus-armoury attribute for the value):
+     * asus-wmi starts both at driver defaults (5 W / 75 °C) and its show
+     * functions return the driver's own cached copy, never firmware
+     * state, so nv_boost/nv_temp stay -1 there. A ctron write in this
+     * boot is remembered in nv_*_set (settings.ini last_nv_*, guarded by
+     * last_boot_id like last_ppt_*); hw_nv_shown() picks what to show. */
+    bool nv_boost_legacy, nv_temp_legacy;
+    bool nv_boost_set_valid, nv_temp_set_valid;
+    int nv_boost_set_w, nv_temp_set_c;
 
     /* telemetry extras (refresh_fast reads; -1/0 = unknown) */
     double load1;                              /* /proc/loadavg 1-min */
@@ -427,6 +436,11 @@ void hw_asusd_auto_read(hw_state_t *hw);
  * and != hw->profile) means a manual profile choice gets reverted on
  * the next power event. */
 int hw_asusd_enforced(const hw_state_t *hw);
+
+/* Pure: the NVIDIA boost/temp value to show or capture — the live read
+ * when known (> 0), else the value ctron wrote this boot (set_valid),
+ * else -1 ("--"). *from_mem (may be NULL) is true for the written one. */
+int hw_nv_shown(int live, bool set_valid, int set_v, bool *from_mem);
 
 /* Pure: parse the asusd.ron body for the power-source profile takeover.
  * *ac and *bat: -1 auto-switching off, 0..2 the hw_profile_t, -2 unknown

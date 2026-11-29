@@ -329,8 +329,19 @@ static int cmd_status(hw_state_t *hw)
            dash_if(v2, sizeof(v2), hw->ppt_sppt),
            dash_if(v3, sizeof(v3), hw->ppt_fppt),
            hw->smu_limits_live ? "; live ryzen_smu" : "; -- until written");
-    printf("  NV boost/temp  : %s W / %s °C\n",
-           dash_if(v4, sizeof(v4), hw->nv_boost), dash_if(v5, sizeof(v5), hw->nv_temp));
+    {
+        bool bmem, tmem;
+        int nvb = hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                              hw->nv_boost_set_w, &bmem);
+        int nvt = hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                              hw->nv_temp_set_c, &tmem);
+        bool unwritten = (hw->nv_boost_legacy && nvb <= 0) ||
+                         (hw->nv_temp_legacy && nvt <= 0);
+        printf("  NV boost/temp  : %s W%s / %s °C%s%s\n",
+               dash_if(v4, sizeof(v4), nvb), bmem ? " (set)" : "",
+               dash_if(v5, sizeof(v5), nvt), tmem ? " (set)" : "",
+               unwritten ? " (nb-wmi; -- until written)" : "");
+    }
     printf("  Panel OD       : %s   CPU boost: %s\n",
            hw->panel_od ? "on" : "off", hw->cpu_boost ? "on" : "off");
     printf("  Keyboard       : %s\n", hw_kbd_name(hw->kbd));
@@ -482,8 +493,13 @@ static int cmd_status_json(const hw_state_t *hw)
     printf(", \"ppt_sppt_w\": "); json_int_min(hw->ppt_sppt, 1);
     printf(", \"ppt_fppt_w\": "); json_int_min(hw->ppt_fppt, 1);
     printf(", \"ppt_off\": %s", hw->ppt_off ? "true" : "false");
-    printf(", \"nv_boost_w\": "); json_int_min(hw->nv_boost, 1);
-    printf(", \"nv_temp_c\": "); json_int_min(hw->nv_temp, 1);
+    /* legacy nb-wmi: null until ctron wrote it this boot (hw_nv_shown) */
+    printf(", \"nv_boost_w\": ");
+    json_int_min(hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                             hw->nv_boost_set_w, NULL), 1);
+    printf(", \"nv_temp_c\": ");
+    json_int_min(hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                             hw->nv_temp_set_c, NULL), 1);
     printf(", \"cpu_boost\": %s}", hw->cpu_boost ? "true" : "false");
 
     printf(",\n  \"battery\": {\"pct\": "); json_int_min(hw->bat_pct, 0);
