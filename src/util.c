@@ -811,3 +811,21 @@ long ut_mono_ms(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long)ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
+
+void ut_config_dir(char *out, size_t n)
+{
+    const char *env = getenv("CTRON_CONFIG");
+    if (env && env[0]) {
+        snprintf(out, n, "%s", env);
+        return;
+    }
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && xdg[0]) {
+        snprintf(out, n, "%s/ctron", xdg);
+        return;
+    }
+    const char *home = getenv("HOME");
+    if (!home)
+        home = "/tmp";
+    snprintf(out, n, "%s/.config/ctron", home);
+}

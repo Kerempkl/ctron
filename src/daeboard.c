@@ -187,17 +187,12 @@ int db_reload(char *err, int errn)
 
 void db_binds_path(char *out, int n)
 {
-	const char *cfg = getenv("CTRON_CONFIG");
-	const char *home;
+	char dir[400];
 
-	if (cfg && cfg[0]) {
-		snprintf(out, (size_t)n, "%s/daeboard.binds", cfg);
-		return;
-	}
-	home = getenv("HOME");
-	if (!home)
-		home = "/tmp";
-	snprintf(out, (size_t)n, "%s/.config/ctron/daeboard.binds", home);
+	/* the settings_dir() resolution (--config-dir, XDG_CONFIG_HOME,
+	 * ~/.config), through util so test_daeboard links without settings.c */
+	ut_config_dir(dir, sizeof dir);
+	snprintf(out, (size_t)n, "%s/daeboard.binds", dir);
 }
 
 static int pick_bin(char *out, int n)
