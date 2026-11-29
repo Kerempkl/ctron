@@ -312,11 +312,17 @@ unsigned mode_snapshot(const hw_state_t *hw, unsigned want, mode_snap_t *snap)
     if (want & MS_KBD)   { kept |= MS_KBD;   snap->kbd = hw->kbd; }
     if (want & MS_BOOST) { kept |= MS_BOOST; snap->boost = hw->cpu_boost; }
     if (want & MS_OD)    { kept |= MS_OD;    snap->od = hw->panel_od; }
+    /* legacy nb-wmi: "--" until ctron wrote it this boot, never the
+     * driver's 5 W / 75 °C defaults (hw_nv_shown) */
+    int nvb = hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                          hw->nv_boost_set_w, NULL);
+    int nvt = hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                          hw->nv_temp_set_c, NULL);
     if (want & MS_NVB) {
-        if (hw->nv_boost > 0) { kept |= MS_NVB; snap->nvb = hw->nv_boost; }
+        if (nvb > 0) { kept |= MS_NVB; snap->nvb = nvb; }
     }
     if (want & MS_NVT) {
-        if (hw->nv_temp > 0) { kept |= MS_NVT; snap->nvt = hw->nv_temp; }
+        if (nvt > 0) { kept |= MS_NVT; snap->nvt = nvt; }
     }
     if (want & MS_FREQ) {
         if (hw->cpu_mhz_limit > 0) { kept |= MS_FREQ; snap->mhz = hw->cpu_mhz_limit; }
@@ -394,11 +400,15 @@ int mode_drift_count(const hw_state_t *hw, unsigned mask,
             drift++;
     }
     if (mask & MS_NVB) {
-        if (hw->nv_boost > 0 && hw->nv_boost != snap->nvb)
+        int nvb = hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                              hw->nv_boost_set_w, NULL);
+        if (nvb > 0 && nvb != snap->nvb)
             drift++;
     }
     if (mask & MS_NVT) {
-        if (hw->nv_temp > 0 && hw->nv_temp != snap->nvt)
+        int nvt = hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                              hw->nv_temp_set_c, NULL);
+        if (nvt > 0 && nvt != snap->nvt)
             drift++;
     }
     if (mask & MS_FREQ) {

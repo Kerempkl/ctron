@@ -242,6 +242,7 @@ int settings_load(hw_state_t *hw)
     char saved_boot[SETTINGS_BOOT_ID_MAX] = {0};
     int last_spl = -1, last_sppt = -1, last_fppt = -1;
     int last_ppt_off = -1, last_gpu = -1, last_cputemp = -1;
+    int last_nvb = -1, last_nvt = -1;
     char line[256];
     int r;
     while ((r = ut_fgets_full(line, sizeof(line), f)) != 0) {
@@ -310,6 +311,14 @@ int settings_load(hw_state_t *hw)
             int v = atoi(val);
             if (v >= 40 && v <= 115)
                 last_cputemp = v;
+        } else if (!strcmp(key, "last_nv_boost")) {
+            int v = atoi(val);
+            if (v >= 5 && v <= 25)
+                last_nvb = v;
+        } else if (!strcmp(key, "last_nv_temp")) {
+            int v = atoi(val);
+            if (v >= 75 && v <= 87)
+                last_nvt = v;
         } else if (!strcmp(key, "fan_cpu_on")) {
             if (!hw->has_fan_curve)
                 hw->fan_cpu_on = (atoi(val) != 0);
@@ -368,6 +377,14 @@ int settings_load(hw_state_t *hw)
             hw->cpu_temp_set_valid = true;
             hw->cpu_temp_set_c = last_cputemp;
         }
+        if (last_nvb > 0) {
+            hw->nv_boost_set_valid = true;
+            hw->nv_boost_set_w = last_nvb;
+        }
+        if (last_nvt > 0) {
+            hw->nv_temp_set_valid = true;
+            hw->nv_temp_set_c = last_nvt;
+        }
     }
     return 0;
 }
@@ -405,6 +422,10 @@ int settings_save(const hw_state_t *hw)
                 fprintf(f, "last_gpu_clock = %d\n", hw->gpu_clock_lock);
             if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
                 fprintf(f, "last_cpu_temp = %d\n", hw->cpu_temp_set_c);
+            if (hw->nv_boost_set_valid && hw->nv_boost_set_w > 0)
+                fprintf(f, "last_nv_boost = %d\n", hw->nv_boost_set_w);
+            if (hw->nv_temp_set_valid && hw->nv_temp_set_c > 0)
+                fprintf(f, "last_nv_temp = %d\n", hw->nv_temp_set_c);
         }
     }
     fprintf(f, "fan_cpu_on = %d\n", hw->fan_cpu_on ? 1 : 0);

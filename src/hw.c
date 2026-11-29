@@ -2177,9 +2177,18 @@ void hw_init(hw_state_t *hw)
         hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
         hw->ppt_fppt = ppt_from_node("ppt_fppt");
     }
-    int v = nbwmi_read("nv_dynamic_boost");
+    /* rule 3: without the armoury attribute the nb-wmi node is the
+     * driver's cache (defaults 5 W / 75 °C until written), not a read */
+    {
+        char nvp[32];
+        hw->nv_boost_legacy =
+            hw_armoury_read("nv_dynamic_boost", nvp, sizeof nvp) != 0;
+        hw->nv_temp_legacy =
+            hw_armoury_read("nv_temp_target", nvp, sizeof nvp) != 0;
+    }
+    int v = hw->nv_boost_legacy ? -1 : nbwmi_read("nv_dynamic_boost");
     hw->nv_boost = (v >= 5 && v <= 90) ? v : -1;
-    v = nbwmi_read("nv_temp_target");
+    v = hw->nv_temp_legacy ? -1 : nbwmi_read("nv_temp_target");
     hw->nv_temp = (v >= 70 && v <= 95) ? v : -1;
     hw->panel_od = (nbwmi_read("panel_od") == 1);
     hw->cpu_boost = (ut_read_int("/sys/devices/system/cpu/cpufreq/boost") != 0);
@@ -2890,6 +2899,20 @@ void hw_asusd_auto_read(hw_state_t *hw)
     hw_asusd_ron_parse(buf, &hw->asusd_ac, &hw->asusd_bat);
 }
 
+int hw_nv_shown(int live, bool set_valid, int set_v, bool *from_mem)
+{
+    if (from_mem)
+        *from_mem = false;
+    if (live > 0)
+        return live;
+    if (set_valid && set_v > 0) {
+        if (from_mem)
+            *from_mem = true;
+        return set_v;
+    }
+    return -1;
+}
+
 int hw_asusd_enforced(const hw_state_t *hw)
 {
     int v = hw->ac_online ? hw->asusd_ac : hw->asusd_bat;
@@ -2911,10 +2934,10 @@ void hw_refresh_live(hw_state_t *hw)
         hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
         hw->ppt_fppt = ppt_from_node("ppt_fppt");
     }
-    int v = nbwmi_read("nv_dynamic_boost");
+    int v = hw->nv_boost_legacy ? -1 : nbwmi_read("nv_dynamic_boost");
     if (v >= 5 && v <= 90)
         hw->nv_boost = v;
-    v = nbwmi_read("nv_temp_target");
+    v = hw->nv_temp_legacy ? -1 : nbwmi_read("nv_temp_target");
     if (v >= 70 && v <= 95)
         hw->nv_temp = v;
     v = nbwmi_read("panel_od");

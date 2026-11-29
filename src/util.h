@@ -155,4 +155,9 @@ void ut_progress_pct(int pct);
 const char *ut_progress_get(char *out, size_t n, int *pct);
 void ut_progress_clear(void);
 
+/* ctron's config directory: $CTRON_CONFIG (--config-dir), else
+ * $XDG_CONFIG_HOME/ctron, else ~/.config/ctron. Same resolution as
+ * settings_dir(), for code built without settings.c. */
+void ut_config_dir(char *out, size_t n);
+
 #endif /* CTRON_UTIL_H */

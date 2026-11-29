@@ -161,6 +161,25 @@ static const char *dash_if(char *buf, size_t n, int v)
     return buf;
 }
 
+/* Every value of a small per-device array, slash-separated
+ * ("51/47"); "--" when there is none. */
+static const char *dash_list(char *buf, size_t n, const int *v, int cnt)
+{
+    size_t len = 0;
+    char one[16];
+    if (cnt <= 0)
+        return "--";
+    buf[0] = '\0';
+    for (int i = 0; i < cnt && len < n; i++) {
+        int w = snprintf(buf + len, n - len, "%s%s", i ? "/" : "",
+                         dash_if(one, sizeof one, v[i]));
+        if (w < 0)
+            break;
+        len += (size_t)w;
+    }
+    return buf;
+}
+
 static int cmd_status(hw_state_t *hw)
 {
     char v1[16], v2[16], v3[16], v4[16], v5[16];
@@ -230,15 +249,13 @@ static int cmd_status(hw_state_t *hw)
             printf("\n");
     }
     if (hw->mem_total_mb > 0)
-        printf("  RAM            : %s/%d MB used · modules %s%s °C%s\n",
+        printf("  RAM            : %s/%d MB used · modules %s °C%s\n",
                dash_if(v2, sizeof(v2), hw->mem_used_mb), hw->mem_total_mb,
-               hw->ram_temp_n > 0 ? dash_if(v1, sizeof(v1), hw->ram_temp[0]) : "--",
-               hw->ram_temp_n > 1 ? "/…" : "",
+               dash_list(v1, sizeof(v1), hw->ram_temp, hw->ram_temp_n),
                hw->ram_alarm ? " !over max" : "");
     if (hw->nvme_temp_n > 0 || hw->fs_total_mb > 0)
-        printf("  Storage        : NVMe %s °C%s · / %s/%s MB\n",
-               hw->nvme_temp_n > 0 ? dash_if(v2, sizeof(v2), hw->nvme_temp[0]) : "--",
-               hw->nvme_temp_n > 1 ? "+1" : "",
+        printf("  Storage        : NVMe %s °C · / %s/%s MB\n",
+               dash_list(v2, sizeof(v2), hw->nvme_temp, hw->nvme_temp_n),
                dash_if(v3, sizeof(v3), hw->fs_used_mb),
                hw->fs_total_mb > 0 ? dash_if(v4, sizeof(v4), hw->fs_total_mb) : "--");
     if (hw->net_n > 0) {
@@ -312,8 +329,19 @@ static int cmd_status(hw_state_t *hw)
            dash_if(v2, sizeof(v2), hw->ppt_sppt),
            dash_if(v3, sizeof(v3), hw->ppt_fppt),
            hw->smu_limits_live ? "; live ryzen_smu" : "; -- until written");
-    printf("  NV boost/temp  : %s W / %s °C\n",
-           dash_if(v4, sizeof(v4), hw->nv_boost), dash_if(v5, sizeof(v5), hw->nv_temp));
+    {
+        bool bmem, tmem;
+        int nvb = hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                              hw->nv_boost_set_w, &bmem);
+        int nvt = hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                              hw->nv_temp_set_c, &tmem);
+        bool unwritten = (hw->nv_boost_legacy && nvb <= 0) ||
+                         (hw->nv_temp_legacy && nvt <= 0);
+        printf("  NV boost/temp  : %s W%s / %s °C%s%s\n",
+               dash_if(v4, sizeof(v4), nvb), bmem ? " (set)" : "",
+               dash_if(v5, sizeof(v5), nvt), tmem ? " (set)" : "",
+               unwritten ? " (nb-wmi; -- until written)" : "");
+    }
     printf("  Panel OD       : %s   CPU boost: %s\n",
            hw->panel_od ? "on" : "off", hw->cpu_boost ? "on" : "off");
     printf("  Keyboard       : %s\n", hw_kbd_name(hw->kbd));
@@ -465,8 +493,13 @@ static int cmd_status_json(const hw_state_t *hw)
     printf(", \"ppt_sppt_w\": "); json_int_min(hw->ppt_sppt, 1);
     printf(", \"ppt_fppt_w\": "); json_int_min(hw->ppt_fppt, 1);
     printf(", \"ppt_off\": %s", hw->ppt_off ? "true" : "false");
-    printf(", \"nv_boost_w\": "); json_int_min(hw->nv_boost, 1);
-    printf(", \"nv_temp_c\": "); json_int_min(hw->nv_temp, 1);
+    /* legacy nb-wmi: null until ctron wrote it this boot (hw_nv_shown) */
+    printf(", \"nv_boost_w\": ");
+    json_int_min(hw_nv_shown(hw->nv_boost, hw->nv_boost_set_valid,
+                             hw->nv_boost_set_w, NULL), 1);
+    printf(", \"nv_temp_c\": ");
+    json_int_min(hw_nv_shown(hw->nv_temp, hw->nv_temp_set_valid,
+                             hw->nv_temp_set_c, NULL), 1);
     printf(", \"cpu_boost\": %s}", hw->cpu_boost ? "true" : "false");
 
     printf(",\n  \"battery\": {\"pct\": "); json_int_min(hw->bat_pct, 0);

@@ -1191,7 +1191,15 @@ int ctrl_set_nv_boost(hw_state_t *hw, int watts)
 {
     watts = ut_clamp_i(watts, 5, 25);
     int rc = nbwmi_write("nv_dynamic_boost", watts);
-    if (rc == 0) {
+    if (rc == 0 && hw->nv_boost_legacy) {
+        /* rules 3/4: the legacy node echoes the driver's cached copy of
+         * this very write, so a read-back proves nothing. Same-boot
+         * memory instead of a live value (see hw_state_t). */
+        hw->nv_boost_set_valid = true;
+        hw->nv_boost_set_w = watts;
+        ut_log("nv dynamic boost: %d W via legacy nb-wmi (applied, "
+               "unverifiable on this platform)", watts);
+    } else if (rc == 0) {
         /* rule 4: read the node back. The WMI layer may report stale
          * values right after a write, and on laptops the platform can
          * own the effective limit — a mismatch is reported, not faked. */
@@ -1215,7 +1223,13 @@ int ctrl_set_nv_temp(hw_state_t *hw, int celsius)
 {
     celsius = ut_clamp_i(celsius, 75, 87);
     int rc = nbwmi_write("nv_temp_target", celsius);
-    if (rc == 0) {
+    if (rc == 0 && hw->nv_temp_legacy) {
+        /* legacy node: cached echo, not a read-back (as for boost) */
+        hw->nv_temp_set_valid = true;
+        hw->nv_temp_set_c = celsius;
+        ut_log("nv temp target: %d°C via legacy nb-wmi (applied, "
+               "unverifiable on this platform)", celsius);
+    } else if (rc == 0) {
         int back = ut_read_int(NB_WMI "/nv_temp_target");
         if (back == celsius) {
             hw->nv_temp = celsius;

@@ -1887,6 +1887,41 @@ static void check_mode_drift(void)
     CHECK(mode_drift_count(&hw, full, &snap) == 0, "restore clears drift");
 }
 
+/* Legacy nb-wmi NV boost / temp target: the node is the driver's cache
+ * (5 W / 75 °C until written), so hw.nv_* stay -1 and only a same-boot
+ * ctron write is shown or captured. */
+static void check_nv_legacy_shown(void)
+{
+    bool mem = true;
+    CHECK(hw_nv_shown(15, false, 0, &mem) == 15 && !mem, "nv live read wins");
+    CHECK(hw_nv_shown(15, true, 20, &mem) == 15 && !mem,
+          "nv live read wins over memory");
+    CHECK(hw_nv_shown(-1, true, 20, &mem) == 20 && mem, "nv memory when no read");
+    CHECK(hw_nv_shown(-1, false, 20, &mem) == -1 && !mem, "nv invalid memory unused");
+    CHECK(hw_nv_shown(-1, true, 0, &mem) == -1 && !mem, "nv empty memory unused");
+    CHECK(hw_nv_shown(-1, false, 0, NULL) == -1, "nv from_mem may be NULL");
+
+    hw_state_t hw;
+    memset(&hw, 0, sizeof(hw));
+    hw.nv_boost_legacy = hw.nv_temp_legacy = true;
+    hw.nv_boost = -1;
+    hw.nv_temp = -1;
+    unsigned mask = mode_touch_mask("nv-boost 15, nv-temp 80");
+    mode_snap_t snap;
+    unsigned kept = mode_snapshot(&hw, mask, &snap);
+    CHECK(!(kept & MS_NVB) && !(kept & MS_NVT),
+          "unwritten legacy nv values are not captured");
+
+    hw.nv_boost_set_valid = true;
+    hw.nv_boost_set_w = 15;
+    kept = mode_snapshot(&hw, mask, &snap);
+    CHECK((kept & MS_NVB) && snap.nvb == 15 && !(kept & MS_NVT),
+          "same-boot nv boost captured, temp still dropped");
+    CHECK(mode_drift_count(&hw, kept, &snap) == 0, "nv memory no drift");
+    hw.nv_boost_set_w = 20;
+    CHECK(mode_drift_count(&hw, kept, &snap) == 1, "nv memory change drifts");
+}
+
 static void check_gpu_clock(void)
 {
     /* probe 2026-10-04: -lgc 1400 -> current reads 1395 (driver grid) */
@@ -3130,6 +3165,10 @@ static void check_boot_memory_and_startup_snap(void)
     hw.ppt_set_fppt = 75;
     hw.ppt_set_off = false;
     hw.gpu_clock_lock = 1400;
+    hw.nv_boost_set_valid = true;
+    hw.nv_boost_set_w = 20;
+    hw.nv_temp_set_valid = true;
+    hw.nv_temp_set_c = 82;
     settings_set_startup_snapshot("daily");
     g_prefs.poll_ms = 500;
     CHECK(settings_save(&hw) == 0, "settings_save with boot memory");
@@ -3152,6 +3191,10 @@ static void check_boot_memory_and_startup_snap(void)
           "same-boot PPT memory restored");
     CHECK(live.gpu_clock_lock == 1400 && live.gpu_clock_from_mem,
           "same-boot GPU clock memory restored");
+    CHECK(live.nv_boost_set_valid && live.nv_boost_set_w == 20 &&
+              live.nv_temp_set_valid && live.nv_temp_set_c == 82 &&
+              live.nv_boost == 0 && live.nv_temp == 0,
+          "same-boot NV memory restored without touching the live fields");
 
     /* 3. Simulated reboot (different boot_id) drops volatile PPT/GPU memory
      * while preserving startup_snapshot and user prefs. */
@@ -3186,6 +3229,8 @@ static void check_boot_memory_and_startup_snap(void)
     CHECK(!rebooted.ppt_set_valid && !rebooted.ppt_off &&
               rebooted.gpu_clock_lock == 0 && !rebooted.gpu_clock_from_mem,
           "mismatched boot_id ignores stale PPT/GPU memory");
+    CHECK(!rebooted.nv_boost_set_valid && !rebooted.nv_temp_set_valid,
+          "mismatched boot_id ignores stale NV memory");
     CHECK(!strcmp(g_prefs.startup_snapshot, "daily") && g_prefs.poll_ms == 500,
           "prefs and startup_snapshot survive reboot");
 
@@ -3792,6 +3837,7 @@ int main(void)
     check_cell_join();
     check_mode_touch_mask();
     check_mode_drift();
+    check_nv_legacy_shown();
     check_ppt_board_limits();
     check_ppt_order();
     check_ppt_ryzen_argv();
