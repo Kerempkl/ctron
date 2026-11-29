@@ -1152,20 +1152,32 @@ def flow_saved_fan_curves():
             ok("fcurves", "fan curve note saved and displayed")
 
             # 'e' opens interactive Fan Curve Editor; edit point 1 PWM and save ('w')
+            # The saved curve is this board's preset (FA608PP and FA507N
+            # differ), so the expected result is read from the file: point 1
+            # PWM +5, everything else unchanged.
+            fc_path = os.path.join(cfg, "fan_curves", "fc2.fc")
+            with open(fc_path, "r") as ff:
+                m_cur = re.search(r"^fan-curve cpu = (\S+) (\S+)$", ff.read(), re.M)
+            if not m_cur:
+                fail("fcurves", "fc2.fc has no 'fan-curve cpu' line before the edit")
+                return
+            want_pwm = [int(v) for v in m_cur.group(2).split(",")]
+            want_pwm[0] = min(255, want_pwm[0] + 5)
+            want_cpu = "fan-curve cpu = %s %s" % (
+                m_cur.group(1), ",".join(str(v) for v in want_pwm))
             m_ed = s.mark()
             s.key(b"e")
             if not s.wait_for(b"EDIT FAN CURVE", since=m_ed, timeout=6.0):
                 fail("fcurves", "'e' did not open EDIT FAN CURVE")
                 return
-            s.key(b"j")            # CPU point 1 (40°C, 22 PWM -> +5 = 27 PWM)
+            s.key(b"j")            # CPU point 1 PWM +5
             s.key(b"l")
             time.sleep(0.2)
             s.key(b"w")
             time.sleep(0.5)
-            fc_path = os.path.join(cfg, "fan_curves", "fc2.fc")
             with open(fc_path, "r") as ff:
                 fc_body = ff.read()
-            if "# note: quiet-gpu" not in fc_body or "27,75,80,98" not in fc_body:
+            if "# note: quiet-gpu" not in fc_body or want_cpu not in fc_body.splitlines():
                 fail("fcurves", f"edited .fc content mismatch: {fc_body!r}")
                 return
             ok("fcurves", "interactive Fan Curve Editor saves edited points + note to .fc")
@@ -1202,8 +1214,10 @@ def flow_saved_fan_curves():
             sn_path = os.path.join(cfg, "profiles", "sn1.ctr")
             with open(sn_path, "r") as sf:
                 sn_body = sf.read()
-            if ("fan-curve cpu = 40,54,61,67,71,75,80,90 27,75,80,98,125,160,190,210" not in sn_body or
-                    "fan-curve gpu = 51,53,59,64,66,70,74,83 33,53,73,93,140,180,215,245" not in sn_body):
+            # the snapshot must carry exactly fc2's two curves (board-specific)
+            fc_lines = [ln for ln in fc_body.splitlines() if ln.startswith("fan-curve ")]
+            sn_lines = sn_body.splitlines()
+            if len(fc_lines) != 2 or any(ln not in sn_lines for ln in fc_lines):
                 fail("fcurves", f"snapshot sn1 did not embed fc2 curves: {sn_body!r}")
                 return
             ok("fcurves", "saved fan curve 'fc2' selectable + applied to CPU & GPU inside Snapshot")
