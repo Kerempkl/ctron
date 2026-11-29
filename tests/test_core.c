@@ -820,6 +820,22 @@ static void check_model_sanitize(void)
     CHECK(!m[0], "model empty stays empty");
 }
 
+static void check_ppt_board_limits(void)
+{
+    int lim[6] = { -1, -1, -1, -1, -1, -1 };
+    /* kernel asus-armoury.h FA507N row, matched as a board_name substring */
+    CHECK(ctrl_ppt_board_limits("FA507NVR", true, lim), "FA507NVR has a row");
+    CHECK(lim[0] == 15 && lim[1] == 80 && lim[2] == 35 && lim[3] == 80 &&
+          lim[4] == 35 && lim[5] == 80, "FA507N AC 15-80/35-80/35-80");
+    CHECK(ctrl_ppt_board_limits("FA507NVR\n", false, lim), "trailing newline ok");
+    CHECK(lim[1] == 65 && lim[3] == 65 && lim[5] == 65, "FA507N DC max 65");
+    int keep[6] = { 1, 2, 3, 4, 5, 6 };
+    CHECK(!ctrl_ppt_board_limits("FA608PP", true, keep), "FA608PP: no row");
+    CHECK(keep[0] == 1 && keep[5] == 6, "miss leaves lim untouched");
+    CHECK(!ctrl_ppt_board_limits("", true, keep), "empty board");
+    CHECK(!ctrl_ppt_board_limits(NULL, true, keep), "NULL board");
+}
+
 static void check_ppt_order(void)
 {
     /* staging SPL above the others pulls the chain up, like the write */
@@ -3754,6 +3770,7 @@ int main(void)
     check_cell_join();
     check_mode_touch_mask();
     check_mode_drift();
+    check_ppt_board_limits();
     check_ppt_order();
     check_ppt_ryzen_argv();
     check_gpu_clock();

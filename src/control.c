@@ -165,12 +165,37 @@ static void recompute_cpu_mhz_limit(hw_state_t *hw)
 
 /* ---- platform --------------------------------------------------------- */
 
+static int active_profile_read(void);
+
+/* Custom fan-curve state across a platform-profile write that does not
+ * change the profile (defined in the fans section). */
+typedef struct {
+    bool valid;       /* asus_custom_fan_curve hwmon present */
+    bool cpu_on, gpu_on;
+    int  profile;     /* live platform profile at capture */
+    char base[256];
+} fan_keep_t;
+static void fan_keep_begin(hw_state_t *hw, fan_keep_t *k);
+static void fan_keep_end(hw_state_t *hw, const fan_keep_t *k);
+
 int ctrl_set_profile(hw_state_t *hw, hw_profile_t p)
 {
     if (p < 0 || p >= HW_PROF_COUNT)
         return -1;
     const char *name = hw_profile_name(p);
     int rc = -1;
+
+    /* Writing the profile that is already active is not a no-op for the
+     * EC: asus-wmi switches both custom fan curves off on every
+     * throttle-policy write, and asusd re-applies its stored curves only
+     * when the profile really changes (measured on FA507NVR, kernel
+     * 6.18, asusd 6.3.7: `--profile performance` on Performance left
+     * pwm1/2_enable at 2 for good). Nothing to apply, so write nothing. */
+    if (active_profile_read() == (int)p) {
+        hw->profile = p;
+        ut_log("profile: %s (already active)", name);
+        return 0;
+    }
 
     if (hw->has_asusctl && use_asusctl_first()) {
         const char *av[] = { "asusctl", "profile", "set", name, NULL };
@@ -475,6 +500,11 @@ int ctrl_set_asusd_auto(hw_state_t *hw, int ac, int bat)
      * immediately when running on that power source — the user asked
      * for a future-behavior change, so remember the current mode */
     int prev_active = active_profile_read();
+    /* ...and that immediate apply is a throttle-policy write: when it
+     * re-applies the mode that is already active, the kernel drops the
+     * custom fan curves and nobody puts them back (see ctrl_set_profile) */
+    fan_keep_t keep;
+    fan_keep_begin(hw, &keep);
 
     for (int side = 0; side < 2; side++) {
         int mode = side == 0 ? ac : bat;
@@ -527,6 +557,8 @@ int ctrl_set_asusd_auto(hw_state_t *hw, int ac, int bat)
             }
         }
     }
+
+    fan_keep_end(hw, &keep);
 
     /* rule 4: verify against the daemon's live state */
     for (int side = 0; side < 2; side++) {
@@ -884,12 +916,51 @@ static void ppt_log_ok(const hw_state_t *hw, int spl, int sppt, int fppt,
     }
 }
 
-bool ctrl_ppt_limits(const hw_state_t *hw,
-                     int *spl_min, int *spl_max,
-                     int *sppt_min, int *sppt_max,
-                     int *fppt_min, int *fppt_max)
+/* Board fallback for kernels without the asus-armoury firmware-attributes
+ * driver (FA507NVR on 6.18 is the measured case): without it the only
+ * range left was the generic one below, which is sized for Dragon Range
+ * and would let 120/135/150 W through on an 80 W Rembrandt board. Rows are
+ * the kernel's own asus-armoury.h power_limits and match the way the
+ * kernel matches them — a DMI board_name substring.
+ * Order per row: spl min,max · sppt min,max · fppt min,max. */
+static const struct {
+    const char *board;
+    int ac[6], dc[6];
+} PPT_BOARD[] = {
+    { "FA507N", { 15, 80, 35, 80, 35, 80 }, { 15, 65, 35, 65, 35, 65 } },
+};
+
+bool ctrl_ppt_board_limits(const char *board, bool on_ac, int lim[6])
 {
-    (void)hw;
+    if (!board || !board[0])
+        return false;
+    for (size_t i = 0; i < sizeof(PPT_BOARD) / sizeof(PPT_BOARD[0]); i++) {
+        if (!strstr(board, PPT_BOARD[i].board))
+            continue;
+        memcpy(lim, on_ac ? PPT_BOARD[i].ac : PPT_BOARD[i].dc, 6 * sizeof(int));
+        return true;
+    }
+    return false;
+}
+
+static const char *dmi_board_name(void)
+{
+    static char board[64];
+    static bool read_once;
+    if (!read_once) {
+        read_once = true;
+        if (ut_read_file("/sys/devices/virtual/dmi/id/board_name",
+                         board, sizeof(board)) != 0)
+            board[0] = '\0';
+    }
+    return board;
+}
+
+ppt_lim_src_t ctrl_ppt_limits_src(const hw_state_t *hw,
+                                  int *spl_min, int *spl_max,
+                                  int *sppt_min, int *sppt_max,
+                                  int *fppt_min, int *fppt_max)
+{
     /* Try firmware-attributes limits first; generic fallback maxima cover
      * Dragon Range stock Performance limits (100/115/135 W on FA608PP). */
     struct { const char *attr; int *min, *max; int dmin, dmax; } req[] = {
@@ -914,7 +985,28 @@ bool ctrl_ppt_limits(const hw_state_t *hw,
             fw_max_n++;
         }
     }
-    return fw_max_n == 3;
+    if (fw_max_n == 3)
+        return PPT_LIM_FIRMWARE;
+
+    /* an unknown power source takes the battery row: the lower one */
+    int lim[6];
+    if (ctrl_ppt_board_limits(dmi_board_name(), hw && hw->ac_online, lim)) {
+        for (size_t i = 0; i < sizeof(req) / sizeof(req[0]); i++) {
+            *req[i].min = lim[i * 2];
+            *req[i].max = lim[i * 2 + 1];
+        }
+        return PPT_LIM_BOARD;
+    }
+    return PPT_LIM_GENERIC;
+}
+
+bool ctrl_ppt_limits(const hw_state_t *hw,
+                     int *spl_min, int *spl_max,
+                     int *sppt_min, int *sppt_max,
+                     int *fppt_min, int *fppt_max)
+{
+    return ctrl_ppt_limits_src(hw, spl_min, spl_max, sppt_min, sppt_max,
+                               fppt_min, fppt_max) != PPT_LIM_GENERIC;
 }
 
 void ctrl_ppt_order(int *spl, int *sppt, int *fppt,
@@ -1044,8 +1136,8 @@ int ctrl_ppt_off(hw_state_t *hw)
 {
     int smin, smax, pmin, pmax, fmin, fmax;
     if (!ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
-        ut_log("ppt: cannot remove limits — BIOS exposes no safe maxima "
-               "(set SPL/SPPT/FPPT manually)");
+        ut_log("ppt: cannot remove limits — no known safe maxima for this "
+               "board (set SPL/SPPT/FPPT manually)");
         return -1;
     }
 
@@ -1569,6 +1661,58 @@ static int fan_enable_ok(const char *base, const char *pwm, bool on)
     char p[300];
     snprintf(p, sizeof(p), "%s/%s_enable", base, pwm);
     return ut_read_int(p) == fan_enable_raw(on);
+}
+
+static void fan_keep_begin(hw_state_t *hw, fan_keep_t *k)
+{
+    memset(k, 0, sizeof(*k));
+    if (fan_curve_base(hw, k->base, sizeof(k->base)) != 0)
+        return;
+    k->profile = active_profile_read();
+    if (k->profile < 0)
+        return;
+    k->cpu_on = fan_enable_ok(k->base, "pwm1", true);
+    k->gpu_on = fan_enable_ok(k->base, "pwm2", true);
+    k->valid = true;
+}
+
+/* Put back a custom curve that a same-profile write switched off. A real
+ * profile change is left alone: the new profile's own curve state (asusd's
+ * fan_curves.ron) is what should apply there. */
+static void fan_keep_end(hw_state_t *hw, const fan_keep_t *k)
+{
+    static const char *const PWM[2] = { "pwm1", "pwm2" };
+    static const char *const FAN[2] = { "cpu", "gpu" };
+
+    if (!k->valid || active_profile_read() != k->profile)
+        return;
+    const char *prof = hw_profile_name((hw_profile_t)k->profile);
+    for (int f = 0; f < 2; f++) {
+        bool was_on = f == 0 ? k->cpu_on : k->gpu_on;
+        if (!was_on || fan_enable_ok(k->base, PWM[f], true))
+            continue;
+        int rc = -1;
+        if (hw->has_asusctl && use_asusctl_first()) {
+            const char *av[] = {
+                "asusctl", "fan-curve", "--mod-profile", prof,
+                "--enable-fan-curve", "true", "--fan", FAN[f], NULL
+            };
+            rc = asusctl_exec_ok(av);
+        }
+        if (rc != 0 || !fan_enable_ok(k->base, PWM[f], true)) {
+            char path[300];
+            snprintf(path, sizeof(path), "%s/%s_enable", k->base, PWM[f]);
+            rc = ut_priv_write(path, "1");
+        }
+        bool ok = false;
+        for (int t = 0; t < 4 && !ok; t++) {
+            if (t > 0)
+                usleep(50 * 1000);
+            ok = fan_enable_ok(k->base, PWM[f], true);
+        }
+        ut_log("fan curve %s: %s after the profile re-apply switched it off",
+               FAN[f], ok ? "re-enabled" : "re-enable FAILED");
+    }
 }
 
 /* Rule 4 — verify the writes by reading back from asus_custom_fan_curve

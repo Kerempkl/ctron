@@ -711,7 +711,9 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     const display_ops_t *d = display_get();
     bool ppt_sysfs = ut_path_exists("/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl");
     int smin, smax, pmin, pmax, fmin, fmax;
-    bool ppt_bios_lim = ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+    ppt_lim_src_t ppt_lim_src = ctrl_ppt_limits_src(hw, &smin, &smax, &pmin, &pmax,
+                                                    &fmin, &fmax);
+    bool ppt_bios_lim = ppt_lim_src == PPT_LIM_FIRMWARE;
     const char *ppt_iface = hw->ppt_mode == HW_PPT_ARMOURY ? "armoury"
                           : hw->ppt_mode == HW_PPT_RYZEN_SMU ? "ryzen_smu"
                           : hw->ppt_mode == HW_PPT_RYZENADJ ? "ryzenadj"
@@ -743,6 +745,9 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
         printf(", \"ppt_sysfs\": %s", ppt_sysfs ? "true" : "false");
         printf(", \"ppt_iface\": "); json_str(ppt_iface);
         printf(", \"ppt_limits_bios\": %s", ppt_bios_lim ? "true" : "false");
+        printf(", \"ppt_limits_source\": \"%s\"",
+               ppt_lim_src == PPT_LIM_FIRMWARE ? "firmware"
+               : ppt_lim_src == PPT_LIM_BOARD ? "board" : "generic");
         printf(", \"display_backend\": "); json_str(d ? d->name : NULL);
         printf(", \"sudo_nopass\": %s}", sudo_ok ? "true" : "false");
         printf(",\n  \"startup_snapshot\": ");
@@ -803,6 +808,10 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     if (ppt_bios_lim)
         printf("  ppt limits    : armoury BIOS (%d–%d / %d–%d / %d–%d W)\n",
                smin, smax, pmin, pmax, fmin, fmax);
+    else if (ppt_lim_src == PPT_LIM_BOARD)
+        printf("  ppt limits    : board table (%d–%d / %d–%d / %d–%d W on %s; kernel asus-armoury row)\n",
+               smin, smax, pmin, pmax, fmin, fmax,
+               hw->ac_online ? "AC" : "battery");
     else
         printf("  ppt limits    : unavailable from BIOS (asus-armoury ENODEV; ppt off disabled)\n");
     printf("  display       : %s\n", d ? d->name : "no backend detected");

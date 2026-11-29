@@ -29,14 +29,31 @@ int ctrl_set_cpu_boost(hw_state_t *hw, bool on);
 
 /* ---- power ------------------------------------------------------------ */
 
+/* Where the PPT range came from, best first. */
+typedef enum {
+    PPT_LIM_GENERIC = 0,  /* nothing known: wide clamp ceilings only */
+    PPT_LIM_BOARD,        /* kernel asus-armoury row for this DMI board */
+    PPT_LIM_FIRMWARE      /* asus-armoury min_value/max_value attributes */
+} ppt_lim_src_t;
+
 /* Watts. Values are clamped to the resolved limits; invariant
- * fppt >= sppt >= spl is enforced. Returns true ONLY when BIOS
- * (asus-armoury) explicitly exposed all three max_value attributes
- * (safe for ctrl_ppt_off); false means generic clamp ceilings were used. */
+ * fppt >= sppt >= spl is enforced. The range is the firmware's
+ * (asus-armoury max_value attributes) when all three exist, else the
+ * kernel's row for this board, else generic clamp ceilings. */
+ppt_lim_src_t ctrl_ppt_limits_src(const hw_state_t *hw,
+                                  int *spl_min, int *spl_max,
+                                  int *sppt_min, int *sppt_max,
+                                  int *fppt_min, int *fppt_max);
+/* Same, as a yes/no: true when the maxima are known for this machine
+ * (firmware or board row — safe for ctrl_ppt_off); false means the
+ * generic ceilings were used. */
 bool ctrl_ppt_limits(const hw_state_t *hw,
                      int *spl_min, int *spl_max,
                      int *sppt_min, int *sppt_max,
                      int *fppt_min, int *fppt_max);
+/* Pure board-row lookup (unit-tested). lim = spl min,max · sppt min,max ·
+ * fppt min,max; false and lim untouched when the board has no row. */
+bool ctrl_ppt_board_limits(const char *board, bool on_ac, int lim[6]);
 /* Clamp each value into its window, then enforce fppt >= sppt >= spl —
  * exactly what the write path will do. Shared with the POWER staging
  * so what is staged is what gets written. */
