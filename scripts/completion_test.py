@@ -189,6 +189,12 @@ class Zsh:
             env["PS1"] = PROMPT
             env["COLUMNS"] = "400"
             env["LINES"] = "50"
+            # The parser below reads the prompt zsh reprints under the
+            # candidate list. zsh only does that on a terminal without
+            # cursor-up; on xterm-256color / xterm-kitty it moves back up
+            # to the old prompt instead and the list is never matched
+            # (19/61 from a kitty shell, 61/61 from a TERM-less runner).
+            env["TERM"] = "dumb"
             os.environ.clear()
             os.environ.update(env)
             os.execvp("zsh", ["zsh", "-f", "-i"])

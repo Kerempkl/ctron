@@ -336,6 +336,104 @@ def flow_power_stage_apply():
             s.close()
 
 
+def host_has_tccd1():
+    """True when k10temp exposes a Tccd1 label (absent on single-CCD APUs)."""
+    base = "/sys/class/hwmon"
+    try:
+        hws = os.listdir(base)
+    except OSError:
+        return False
+    for h in hws:
+        try:
+            with open(os.path.join(base, h, "name")) as f:
+                if f.read().strip() != "k10temp":
+                    continue
+            for ent in os.listdir(os.path.join(base, h)):
+                if ent.startswith("temp") and ent.endswith("_label"):
+                    with open(os.path.join(base, h, ent)) as f:
+                        if f.read().strip() == "Tccd1":
+                            return True
+        except OSError:
+            continue
+    return False
+
+
+# src/control.c AURA_COLOR_HEX — the palette the Snapshot Editor steps through
+AURA_PALETTE = ("00ffff", "ff0000", "00ff00", "0055ff",
+                "ffff00", "ff00ff", "ff7700", "ffffff")
+
+
+def aura_after_step_right(ctr_body):
+    """Colour one 'l' step lands on, from the snapshot's stored aura line.
+
+    A colour on the palette moves to its right neighbour; anything else (a
+    custom hex such as daeboard's ccfffe, or no aura line) lands on entry 0.
+    """
+    m = re.search(r"^aura = \S+ ([0-9a-fA-F]{6})$", ctr_body, re.M)
+    cur = m.group(1).lower() if m else ""
+    if cur in AURA_PALETTE:
+        return AURA_PALETTE[(AURA_PALETTE.index(cur) + 1) % len(AURA_PALETTE)]
+    return AURA_PALETTE[0]
+
+
+def host_ppt_limits_known():
+    """True when ctron resolved real PPT maxima here (firmware or board row)."""
+    import json
+    try:
+        proc = subprocess.run([BIN, "--doctor", "--json"], capture_output=True,
+                              text=True, timeout=20)
+        caps = json.loads(proc.stdout).get("capabilities", {})
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return caps.get("ppt_limits_source") in ("firmware", "board")
+
+
+def fan_curve_enables():
+    """(pwm1_enable, pwm2_enable) of asus_custom_fan_curve, or None."""
+    base = "/sys/class/hwmon"
+    try:
+        for h in sorted(os.listdir(base)):
+            with open(os.path.join(base, h, "name")) as f:
+                if f.read().strip() != "asus_custom_fan_curve":
+                    continue
+            out = []
+            for n in ("pwm1_enable", "pwm2_enable"):
+                with open(os.path.join(base, h, n)) as f:
+                    out.append(f.read().strip())
+            return tuple(out)
+    except OSError:
+        return None
+    return None
+
+
+def flow_profile_rewrite_keeps_fan_curves():
+    """Writing the platform profile that is already active must leave the
+    custom fan curves on: asus-wmi switches them off on every throttle-policy
+    write and asusd puts them back only on a real change (FA507NVR, 6.18)."""
+    before = fan_curve_enables()
+    try:
+        with open("/sys/firmware/acpi/platform_profile") as f:
+            prof = f.read().strip()
+    except OSError:
+        prof = ""
+    if before is None or "1" not in before or \
+            prof not in ("quiet", "balanced", "performance"):
+        ok("profile_rewrite", "skipped (no custom fan curve on / no platform profile)")
+        return
+    with IsolatedConfig():
+        proc = subprocess.run([BIN, "--profile", prof], capture_output=True,
+                              text=True, timeout=30)
+        time.sleep(1.5)
+        after = fan_curve_enables()
+        if proc.returncode != 0:
+            fail("profile_rewrite", f"--profile {prof} rc={proc.returncode} {proc.stderr!r}")
+        elif after != before:
+            fail("profile_rewrite",
+                 f"--profile {prof} (already active) moved fan enables {before} -> {after}")
+        else:
+            ok("profile_rewrite", f"--profile {prof} (already active) kept custom fan curves on")
+
+
 def host_cpu_info():
     """Return (ccd_n, ccd0_threads, cpu_mhz_limit) for live topology-agnostic assertions."""
     l3_sets = []
@@ -586,8 +684,19 @@ def flow_telemetry():
                 fail("telemetry", "Enter on CPU 1 did not open expanded CPU detail")
                 return
             cpu_frame = s.bytes_since(m_cpu)
-            if b"TCCD1" not in cpu_frame or b"CCD1" not in cpu_frame or b"thermals" not in cpu_frame:
-                fail("telemetry", "expanded CPU detail missing thermals/TCCD1/CCD1")
+            # TCCD rows and the named "CCDn" core header exist only where
+            # k10temp exposes Tccd (or the CPU has >= 2 CCDs); a single-CCD
+            # APU such as the 7435HS shows Tctl and a plain "CORES" group.
+            ccd_n, _, _ = host_cpu_info()
+            if b"thermals" not in cpu_frame:
+                fail("telemetry", "expanded CPU detail missing thermals group")
+                return
+            if host_has_tccd1() or ccd_n >= 2:
+                if b"TCCD1" not in cpu_frame or b"CCD1" not in cpu_frame:
+                    fail("telemetry", "expanded CPU detail missing TCCD1/CCD1")
+                    return
+            elif b"TCCD1" in cpu_frame or b"CORES" not in cpu_frame:
+                fail("telemetry", "no Tccd sensor: want plain CORES group and no TCCD1 row")
                 return
             if os.path.exists("/sys/kernel/ryzen_smu_drv/pm_table") and (
                 b"TEMP" not in cpu_frame or b"PWR" not in cpu_frame or
@@ -763,10 +872,12 @@ def flow_snapshots():
             s.key(b"e")
             time.sleep(0.2)
             s.key(b"\x15")         # drop the seed (live or 60,75,75)
-            s.key(b"62,77,77")     # manual triple
+            # watts every supported board accepts (FA507N tops out at 80 W on
+            # AC and 65 W on battery; sppt/fppt start at 35 W)
+            s.key(b"42,57,57")     # manual triple
             s.key(b"\r")
-            s.key(b"l")            # +5 W on all three -> 67,82,82
-            if not s.wait_for(b"67", since=m_p, timeout=6.0):
+            s.key(b"l")            # +5 W on all three -> 47,62,62
+            if not s.wait_for(b"47", since=m_p, timeout=6.0):
                 fail("snapshots", "manual watts + step did not land on the PPT row")
                 return
             ok("snapshots", "PPT row takes typed watts and steps 5 W (no preset snap)")
@@ -780,7 +891,8 @@ def flow_snapshots():
             time.sleep(0.2)
             for _ in range(8):     # keyboard colour row (field 13, 8 rows down)
                 s.key(b"j")
-            s.key(b"l")            # Ice -> Red
+            want_hex = aura_after_step_right(cbody)
+            s.key(b"l")            # one palette step (Ice -> Red on a stock Ice keyboard)
             time.sleep(0.2)
             s.key(b"w")            # the toast may still be on screen: judge the file
             time.sleep(1.5)
@@ -797,9 +909,9 @@ def flow_snapshots():
                            len(core_lines) == 0)
             if (not freq_ok or
                     "# topo: " not in cbody3 or
-                    "\nppt = 67,82,82\n" not in cbody3 or
+                    "\nppt = 47,62,62\n" not in cbody3 or
                     "\ncpu-temp = 85\n" not in cbody3 or
-                    "\naura = static ff0000\n" not in cbody3):
+                    not re.search(r"^aura = \S+ %s$" % want_hex, cbody3, re.M)):
                 fail("snapshots", f"ccd rule / topo / watts / cpu-temp / colour not saved: {cbody3!r}")
                 return
             ok("snapshots", "v2 ccd rule + # topo: + watts + cpu-temp + colour saved to .ctr")
@@ -1121,10 +1233,19 @@ def flow_power_revert_and_boot_snap():
             if b"45 W" in f0 or b"55 W" in f0:
                 fail("power_unset", "fresh Power screen must not show fake 45/55 W")
                 return
-            if b"BIOS limits unavailable" not in f0:
-                fail("power_unset", "PPT limits row must show BIOS limits unavailable")
-                return
-            ok("power_unset", "fresh Power screen has no fake PPT values and locks PPT limits off")
+            # PPT maxima are unknown on a box with neither asus-armoury limits
+            # nor a board row (FA608PP); a board with a row (FA507N) knows them.
+            lim_known = host_ppt_limits_known()
+            if lim_known:
+                if b"BIOS limits unavailable" in f0:
+                    fail("power_unset", "known PPT limits must not read 'BIOS limits unavailable'")
+                    return
+                ok("power_unset", "fresh Power screen has no fake PPT values and shows its PPT range")
+            else:
+                if b"BIOS limits unavailable" not in f0:
+                    fail("power_unset", "PPT limits row must show BIOS limits unavailable")
+                    return
+                ok("power_unset", "fresh Power screen has no fake PPT values and locks PPT limits off")
 
             # Move to Presets (row 5), stage Q45 -> '-- → 45 W ●'
             for _ in range(5):
@@ -1139,10 +1260,17 @@ def flow_power_revert_and_boot_snap():
                 s0.key(b"j")
             m_lim = s0.mark()
             s0.key(b"l")
-            if not s0.wait_for(b"no safe maxima", since=m_lim, timeout=6.0):
-                fail("power_unset", "PPT limits toggle did not log honest BIOS refusal")
-                return
-            ok("power_unset", "PPT limits off refuses without fabricating 90/120/120 W")
+            if lim_known:
+                # staged only (no 'w'): 'r' below takes it back
+                if not s0.wait_for(b"removed (max)", since=m_lim, timeout=6.0):
+                    fail("power_unset", "PPT limits toggle did not stage 'removed (max)'")
+                    return
+                ok("power_unset", "PPT limits off stages the known maxima (not written)")
+            else:
+                if not s0.wait_for(b"no safe maxima", since=m_lim, timeout=6.0):
+                    fail("power_unset", "PPT limits toggle did not log honest BIOS refusal")
+                    return
+                ok("power_unset", "PPT limits off refuses without fabricating 90/120/120 W")
 
             # Press 'r' -> reverts back to honest '--' (zero fake 45 W) + synced
             m_r = s0.mark()
@@ -1185,6 +1313,13 @@ def flow_power_revert_and_boot_snap():
                 "[power]\nppt = 60,75,75\n"
             )
         has_live_smu = os.path.exists("/sys/kernel/ryzen_smu_drv/pm_table")
+        # a legacy nb-wmi PPT write earlier in this boot stays in the driver's
+        # cache and is shown as the live value, ahead of the seeded memory
+        try:
+            with open("/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl") as nf:
+                has_live_smu = has_live_smu or int(nf.read().strip()) > 5
+        except (OSError, ValueError):
+            pass
         ccd_n, _, _ = host_cpu_info()
         s = Session("power_boot")
         try:
@@ -1289,6 +1424,7 @@ def main():
         flow_saved_fan_curves,
         flow_log_and_help,
         flow_narrow_terminal,
+        flow_profile_rewrite_keeps_fan_curves,
     ]
     for f in flows:
         f()
