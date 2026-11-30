@@ -1716,7 +1716,7 @@ static void fan_keep_end(hw_state_t *hw, const fan_keep_t *k)
         if (rc != 0 || !fan_enable_ok(k->base, PWM[f], true)) {
             char path[300];
             snprintf(path, sizeof(path), "%s/%s_enable", k->base, PWM[f]);
-            rc = ut_priv_write(path, "1");
+            (void)ut_priv_write(path, "1");
         }
         bool ok = false;
         for (int t = 0; t < 4 && !ok; t++) {

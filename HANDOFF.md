@@ -5,7 +5,55 @@
 
 ---
 
-## Latest session — 2026-11-29 (FA507NVR / NixOS pass: fan curves kept across same-profile writes, board PPT + fan tables, honest NV reads, Nix package + `programs.ctron` module)
+## Latest session — 2026-11-30 (FA608PP verification of `api-design` / `nixos-fa507nvr` pass + smoke & static-analysis fixes)
+
+**Antigravity / Kerempkl / FA608PP** — verified the `api-design` branch
+(`c1da8b0` = `nixos-fa507nvr` 16 commits + `docs/design-api-dbus.md`
+Phase 1 read-only draft; no `ctrond` code yet) on FA608PP (CachyOS,
+kernel `7.3.6-3-cachyos`, `ryzen_smu` `pm_table 0x00540208`, `libsystemd
+262`) and fixed the findings surfaced on this host:
+
+- **FA608PP checks requested by the previous session:**
+  - Fan presets still select the FA608PP row (`2 Fans` → `m` → `Balanced`
+    saves `40,54,61,67,71,75,80,90 22,75,80,98,125,160,190,210`).
+  - `profile_rewrite` (`--profile performance` while already on
+    Performance) skipped the write and kept both custom fan curves on
+    (`pwm1/2_enable = 1`).
+  - Honest legacy NV reads improve FA608PP too (`asus-armoury`
+    `nv_dynamic_boost`/`nv_temp_target` return `ENODEV` here as well, so
+    `--status` now reports `-- W / -- °C (nb-wmi; -- until written)` and
+    JSON `null` instead of the driver's 5 W / 75 °C defaults).
+- **Fixes (`scripts/tui_smoke.py`, `src/control.c`):**
+  - `scripts/tui_smoke.py`: `flow_power_revert_and_boot_snap()` previously
+    failed on every `lim_known == False` host (FA608PP) because
+    `wait_for(b"no known safe maxima")` overlapped row 49's initial
+    `"TUI ready (0 snapshots, 5 modes)"` log and notcurses elided
+    matching `' '` / `'a'` cells with CSI jumps; matched the non-overlapping
+    `b"ppt limits: unavailable"` prefix instead. Also added
+    `host_live_ppt()` + `ppt_next_preset_diff()` so `power_unset` and
+    `power_boot` derive expected PPT transitions from live `--status
+    --json` instead of assuming live SMU PPT never contains 45/55 W
+    (caught live while the laptop was running `45/55/65 W`).
+  - `src/control.c`: `fan_keep_end()` casts `ut_priv_write(path, "1")` to
+    `(void)` so `clang --analyze` reports zero `deadcode.DeadStores`
+    (verdict comes from the `fan_enable_ok()` read-back loop below).
+- **Verification on FA608PP:** `make`, `HARDEN=1 LTO=1 make`, and
+  `CC=clang make` all 0 warnings with `make test` green; UBSan + ASan
+  tests & CLI JSON/dry-run clean; `clang --analyze` 0 findings across all
+  12 branch-modified `.c` units; `make tuitest` **73/73 assertions PASS**
+  (all 16 flows incl. `power_unset`, `power_boot`, `profile_rewrite`);
+  `make comptest` **bash/zsh/fish 3 × 61/61**; `make check-version`
+  (`0.15.0`), `make check-help`, `nm -u` (0 forbidden symbols),
+  `groff -ww`, `udevadm verify`, and `desktop-file-validate` all clean.
+- **Open:** owner answers to `docs/design-api-dbus.md` §12 (AGS write
+  scope, Phase 2 key set, `io.github.kerempkl.Ctron1` name, splitting
+  `src/hw.c` into per-group readers) before implementing Phase 1.
+
+Signed: **Antigravity** — FA608PP verification of `api-design` / `nixos-fa507nvr` & smoke/analyzer fixes.
+
+---
+
+## Previous session — 2026-11-29 (FA507NVR / NixOS pass: fan curves kept across same-profile writes, board PPT + fan tables, honest NV reads, Nix package + `programs.ctron` module)
 
 **Claude (Fable 5.2 → Opus 5.5) / Arcioth / FA507NVR** — the user pulled
 `v0.15.0` (89 commits since this machine's last build, all made on

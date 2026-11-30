@@ -388,6 +388,32 @@ def host_ppt_limits_known():
     return caps.get("ppt_limits_source") in ("firmware", "board")
 
 
+def host_live_ppt():
+    """Return live (spl, sppt, fppt) watts from --status --json, or None."""
+    import json
+    try:
+        proc = subprocess.run([BIN, "--status", "--json"], capture_output=True,
+                              text=True, timeout=20)
+        pwr = json.loads(proc.stdout).get("power", {})
+        vals = (pwr.get("ppt_spl_w"), pwr.get("ppt_sppt_w"), pwr.get("ppt_fppt_w"))
+        if all(isinstance(v, int) and v > 0 for v in vals):
+            return vals
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+PPT_PRESETS = ((45, 55, 55), (60, 75, 75), (80, 80, 80))
+
+
+def ppt_next_preset_diff(base_ppt):
+    """Return the first changed 'N W' token after one 'l' step on PW_PRESET."""
+    pidx = PPT_PRESETS.index(base_ppt) if base_ppt in PPT_PRESETS else -1
+    nxt = PPT_PRESETS[(pidx + 1) % len(PPT_PRESETS)]
+    cur = base_ppt if base_ppt is not None else (0, 0, 0)
+    return next(f"{n} W".encode() for c, n in zip(cur, nxt) if c != n)
+
+
 def fan_curve_enables():
     """(pwm1_enable, pwm2_enable) of asus_custom_fan_curve, or None."""
     base = "/sys/class/hwmon"
@@ -1238,15 +1264,22 @@ def flow_power_revert_and_boot_snap():
     # Part A: clean boot (no PPT set yet) -> no fake 45 W, PPT limits unavailable,
     # stage Q45 -> '-- → 45 W ●', 'r' reverts cleanly back to '--' (synced).
     with IsolatedConfig():
+        live_ppt = host_live_ppt()
         s0 = Session("power_unset")
         try:
             if not s0.wait_render(6.0):
                 fail("power_unset", "no frame rendered")
                 return
             f0 = s0.bytes_since(0)
-            if b"45 W" in f0 or b"55 W" in f0:
-                fail("power_unset", "fresh Power screen must not show fake 45/55 W")
-                return
+            if live_ppt is None:
+                if b"45 W" in f0 or b"55 W" in f0:
+                    fail("power_unset", "fresh Power screen must not show fake 45/55 W")
+                    return
+            else:
+                want_live = f"{live_ppt[0]} W".encode()
+                if want_live not in f0:
+                    fail("power_unset", f"fresh Power screen missing live SPL {want_live!r}")
+                    return
             # PPT maxima are unknown on a box with neither asus-armoury limits
             # nor a board row (FA608PP); a board with a row (FA507N) knows them.
             lim_known = host_ppt_limits_known()
@@ -1254,20 +1287,21 @@ def flow_power_revert_and_boot_snap():
                 if b"BIOS limits unavailable" in f0:
                     fail("power_unset", "known PPT limits must not read 'BIOS limits unavailable'")
                     return
-                ok("power_unset", "fresh Power screen has no fake PPT values and shows its PPT range")
+                ok("power_unset", "fresh Power screen has honest PPT baseline and shows its PPT range")
             else:
                 if b"BIOS limits unavailable" not in f0:
                     fail("power_unset", "PPT limits row must show BIOS limits unavailable")
                     return
-                ok("power_unset", "fresh Power screen has no fake PPT values and locks PPT limits off")
+                ok("power_unset", "fresh Power screen has honest PPT baseline and locks PPT limits off")
 
-            # Move to Presets (row 5), stage Q45 -> '-- → 45 W ●'
+            # Move to Presets (row 5), step 'l' -> stages next preset
             for _ in range(5):
                 s0.key(b"j")
             m_q = s0.mark()
             s0.key(b"l")
-            if not s0.wait_for(b"45 W", since=m_q, timeout=6.0):
-                fail("power_unset", "stepping Presets from unset did not stage 45 W")
+            want_q = ppt_next_preset_diff(live_ppt)
+            if not s0.wait_for(want_q, since=m_q, timeout=6.0):
+                fail("power_unset", f"stepping Presets did not stage {want_q!r}")
                 return
             # Move to PPT limits (row 9: 4x j) and try toggling off -> must refuse cleanly
             for _ in range(4):
@@ -1281,22 +1315,26 @@ def flow_power_revert_and_boot_snap():
                     return
                 ok("power_unset", "PPT limits off stages the known maxima (not written)")
             else:
-                if not s0.wait_for(b"no known safe maxima", since=m_lim, timeout=6.0):
+                # Match the prefix on previously blank cells (cols 93..115):
+                # the tail ("no known safe maxima") overlaps the initial
+                # right-aligned "TUI ready (0 snapshots, 5 modes)" log on
+                # row 49, so notcurses skips matching cells with CSI jumps.
+                if not s0.wait_for(b"ppt limits: unavailable", since=m_lim, timeout=6.0):
                     fail("power_unset", "PPT limits toggle did not log honest BIOS refusal")
                     return
                 ok("power_unset", "PPT limits off refuses without fabricating 90/120/120 W")
 
-            # Press 'r' -> reverts back to honest '--' (zero fake 45 W) + synced
+            # Press 'r' -> reverts back to honest baseline ('--' or live SMU) + synced
             m_r = s0.mark()
             s0.key(b"r")
             if not s0.wait_for(b"reverted", since=m_r, timeout=6.0) or \
                not s0.wait_for(b"synced", since=m_r, timeout=6.0):
-                fail("power_unset", "'r' did not revert unset PPT cleanly to synced")
+                fail("power_unset", "'r' did not revert PPT cleanly to synced")
                 return
-            if b"45 W" in s0.bytes_since(m_r):
+            if live_ppt is None and b"45 W" in s0.bytes_since(m_r):
                 fail("power_unset", "'r' repainted fake 45 W on unset PPT")
                 return
-            ok("power_unset", "'r' reverts unset PPT back to honest '--' (no fake values)")
+            ok("power_unset", "'r' reverts PPT back to honest baseline (no fake values)")
             rc0 = s0.quit_expect0()
             if rc0 != 0:
                 fail("power_unset", f"q exit {rc0!r}")
@@ -1326,14 +1364,8 @@ def flow_power_revert_and_boot_snap():
                 "[perf]\nprofile = balanced\nepp = balance_performance\n"
                 "[power]\nppt = 60,75,75\n"
             )
-        has_live_smu = os.path.exists("/sys/kernel/ryzen_smu_drv/pm_table")
-        # a legacy nb-wmi PPT write earlier in this boot stays in the driver's
-        # cache and is shown as the live value, ahead of the seeded memory
-        try:
-            with open("/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl") as nf:
-                has_live_smu = has_live_smu or int(nf.read().strip()) > 5
-        except (OSError, ValueError):
-            pass
+        live_ppt = host_live_ppt()
+        has_live_smu = live_ppt is not None
         ccd_n, _, _ = host_cpu_info()
         s = Session("power_boot")
         try:
@@ -1354,10 +1386,10 @@ def flow_power_revert_and_boot_snap():
             for _ in range(5):     # PW_PRESET
                 s.key(b"j")
             m_st = s.mark()
-            s.key(b"l")            # custom->Q45 (when live SMU) or B60->P80 (when boot mem)
-            want_w = b"45 W" if has_live_smu else b"80 W"
+            s.key(b"l")            # step to next preset from live SMU or seeded B60
+            want_w = ppt_next_preset_diff(live_ppt if has_live_smu else (60, 75, 75))
             if not s.wait_for(want_w, since=m_st, timeout=6.0):
-                fail("power_boot", f"staging preset did not update SPL to {want_w!r}")
+                fail("power_boot", f"staging preset did not update PPT to {want_w!r}")
                 return
             s.key(b"c")            # focus inline CORE LIMITS
             if ccd_n > 1:

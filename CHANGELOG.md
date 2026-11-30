@@ -60,7 +60,9 @@ Hyprland, kitty).
   before: zsh moves the cursor instead of reprinting the prompt).
 - `make tuitest` follows the host: TCCD rows only where k10temp has
   them, aura step and fan-curve edits judged from the stored values, PPT
-  assertions from the resolved limit source.
+  assertions from the resolved limit source and live `--status --json`
+  SMU watts (avoiding notcurses cell-diff splits on the footer log and
+  false failures when live SMU PPT already holds 45/55 W).
 
 ## [0.15.0] — 2026-11-29
 
