@@ -2149,6 +2149,9 @@ void hw_init(hw_state_t *hw)
 
     int min_khz = ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq");
     int max_khz = ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq");
+    int pmax_khz = ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/amd_pstate_max_freq");
+    if (pmax_khz > max_khz)
+        max_khz = pmax_khz;
     hw->cpu_mhz_min = min_khz > 0 ? min_khz / 1000 : 400;
     hw->cpu_mhz_max = max_khz > 0 ? max_khz / 1000 : 5500;
     hw->cpu_mhz_limit = hw->cpu_mhz_max;
@@ -2182,7 +2185,7 @@ void hw_init(hw_state_t *hw)
     v = nbwmi_read("nv_temp_target");
     hw->nv_temp = (v >= 70 && v <= 95) ? v : -1;
     hw->panel_od = (nbwmi_read("panel_od") == 1);
-    hw->cpu_boost = (ut_read_int("/sys/devices/system/cpu/cpufreq/boost") != 0);
+    hw->cpu_boost = hw_cpu_boost_read_live(hw, NULL);
 
     /* GPU hardware clock ceiling — read once, it is a fixed property */
     if (hw->has_nvidia_smi) {
@@ -2308,6 +2311,11 @@ static void cpu_limits_sweep(hw_state_t *hw, bool full)
             v = ut_read_int(p);
             if (v > max_khz)
                 max_khz = v;
+            snprintf(p, sizeof p,
+                     "/sys/devices/system/cpu/cpu%d/cpufreq/amd_pstate_max_freq", i);
+            v = ut_read_int(p);
+            if (v > max_khz)
+                max_khz = v;
         }
         snprintf(p, sizeof p,
                  "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", i);
@@ -2326,6 +2334,45 @@ static void cpu_limits_sweep(hw_state_t *hw, bool full)
             quiet silently rewrote 5386 as 2401) */
     if (lim_khz > 0)
         hw->cpu_mhz_limit = lim_khz / 1000;
+    if (full) {
+        bool bknown = false;
+        bool bon = hw_cpu_boost_read_live(hw, &bknown);
+        if (bknown)
+            hw->cpu_boost = bon;
+    }
+}
+
+bool hw_eval_cpu_boost(int global_boost, int per_cpu_seen, int per_cpu_on)
+{
+    if (global_boost == 0)
+        return false;
+    if (per_cpu_seen > 0)
+        return per_cpu_on == per_cpu_seen;
+    return global_boost > 0;
+}
+
+bool hw_cpu_boost_read_live(const hw_state_t *hw, bool *known_out)
+{
+    int g = ut_read_int("/sys/devices/system/cpu/cpufreq/boost");
+    int seen = 0, on = 0;
+    if (hw && hw->cpu_n > 0) {
+        int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+        for (int c = 0; c < ncpus; c++) {
+            char p[96];
+            snprintf(p, sizeof p,
+                     "/sys/devices/system/cpu/cpu%d/cpufreq/boost",
+                     hw->cpu_ids[c]);
+            int v = ut_read_int(p);
+            if (v >= 0) {
+                seen++;
+                if (v != 0)
+                    on++;
+            }
+        }
+    }
+    if (known_out)
+        *known_out = (g >= 0 || seen > 0);
+    return hw_eval_cpu_boost(g, seen, on);
 }
 
 bool hw_cpu_present(const hw_state_t *hw, int id)
@@ -2919,9 +2966,12 @@ void hw_refresh_live(hw_state_t *hw)
     v = nbwmi_read("panel_od");
     if (v >= 0)
         hw->panel_od = (v == 1);
-    v = ut_read_int("/sys/devices/system/cpu/cpufreq/boost");
-    if (v >= 0)
-        hw->cpu_boost = (v != 0);
+    {
+        bool bknown = false;
+        bool bon = hw_cpu_boost_read_live(hw, &bknown);
+        if (bknown)
+            hw->cpu_boost = bon;
+    }
 
     char bat[256];
     hw->bat_health = -1;

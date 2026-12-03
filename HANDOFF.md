@@ -5,7 +5,75 @@
 
 ---
 
-## Latest session — 2026-12-03 (FA608PP root-cause diagnosis: EPP `-EBUSY` lock & `2401 MHz` CPU ceiling latch — docs only)
+## Latest session — 2026-12-03 (Fix & live FA608PP verification: EPP `-EBUSY` unlock, per-CPU `boost` sync & `2401 MHz` `processor_thermal` QoS unlatch)
+
+**Antigravity / Kerempkl / FA608PP** — the `2401 MHz` CPU ceiling clamp and
+EPP `-EBUSY` lock recurred live on FA608PP after a suspend/resume cycle under
+`power-saver` (`22:39:20` `PM: suspend exit` ran `cpufreq_set_cur_state(0)` while
+`cpuinfo.max_freq == 2401000`, latching `&pr->thermal_req` at `2401 MHz`,
+followed at `22:39:32` by switching to `performance` which restored
+`cpuinfo_max_freq = 5386028` and locked `scaling_governor = performance`).
+Implemented and live-verified the complete fix across `util`, `hw`, `control`,
+`profile`, `modes`, `panel_workspace`, `contrib`, and unit tests:
+
+- **Fixes implemented:**
+  1. **`src/util.{h,c}` & `src/control.{h,c}` (`sysfs_write_paths`,
+     `ctrl_classify_tee_err`, `ut_write_via_argv_err`):** preserved `fwrite`/
+     `fflush` `errno` across `fclose()` in `ut_write_file()`; skipped doomed
+     `sudo -n tee` on non-permission errors; captured child stderr so `tee:`
+     kernel rejections (`-EBUSY`/`-EINVAL`) never trigger 32× per-CPU `sudo`
+     fallback storms or false `ut_priv_denied_mark()`; single-arg `pathv[0]`
+     probe short-circuits multi-arg sudoers checks in 1 call instead of 32.
+  2. **EPP unlock + read-back (`ctrl_set_epp`, `ctrl_epp_needs_powersave_gov`):**
+     on `amd-pstate-epp` / `intel_pstate`, automatically switches any present
+     CPU with `scaling_governor == "performance"` to `"powersave"` before
+     writing a non-`performance` EPP hint, then verifies read-back on all CPUs.
+  3. **Global + per-CPU `boost` reconciliation & `amd_pstate_max_freq`
+     (`src/hw.{h,c}`, `ctrl_set_cpu_boost`):** `hw_eval_cpu_boost()` /
+     `hw_cpu_boost_read_live()` combine global `/sys/devices/system/cpu/cpufreq/boost`
+     with per-policy `cpuN/cpufreq/boost` (honestly reporting `off` under
+     `power-profiles-daemon` `Quiet`); `ctrl_set_cpu_boost()` orders global `1`
+     before per-CPU `1` (avoiding `-EINVAL`) and verifies read-back; `hw_init()`
+     and `cpu_limits_sweep()` also read `amd_pstate_max_freq` so `cpu_mhz_max`
+     (`5386 MHz`) is known even if `ctron` starts under `Quiet`.
+  4. **Automatic rebootless `processor_thermal` `2401 MHz` QoS unlatch
+     (`ctrl_thermal_qos_latched`, `refresh_thermal_qos_if_latched`):** when a
+     user-initiated ceiling/boost write leaves `scaling_max_freq` clamped below
+     `min(requested, cpuinfo_max_freq)` while
+     `/sys/devices/system/cpu/cpuN/firmware_node/thermal_cooling/cur_state` is
+     already `0`, `ctron` writes `"0"` to those `cur_state` nodes (covered by
+     existing `tee /sys/devices/system/cpu/*` sudoers and `contrib/ctron.tmpfiles.conf`,
+     never touching active passive throttling `cur_state > 0`), re-applies
+     `scaling_max_freq`, and verifies read-back. Also fast-fails with an honest
+     `(CPU boost is off)` log instead of sleeping `6.3 s` when boost is off and
+     no profile switch occurred.
+  5. **Profile-switch ordering (`src/ui/panel_workspace.c`, `src/profile.c`,
+     `src/modes.c`):** settled `300 ms` after profile changes so asynchronous
+     `power-profiles-daemon` / `asusd` / EC updates finish before `cpu-boost`,
+     `epp`, `freq`, and SMU `ppt`/`cpu-temp` writes, and ordered `cpu-boost`
+     before `freq` in `.ctr` snapshot imports.
+  6. **`contrib/ctron.tmpfiles.conf` & `SECURITY.md`:** added `0664` `z` rules
+     for `cpu*/cpufreq/scaling_governor`, `cpu*/cpufreq/boost`, and
+     `cpu*/firmware_node/thermal_cooling/cur_state` (verified with
+     `systemd-tmpfiles --create` across symlinked sysfs directories).
+- **Verification on FA608PP:**
+  - `make`, `HARDEN=1 LTO=1 make`, `clang --analyze` (0 warnings across all
+    modified `.c` units), `make test` (`core tests ok` incl.
+    `check_epp_boost_and_thermal_qos`, `test_daeboard ok`), `make comptest`
+    (bash/zsh/fish 3 × 61/61), `make check-version`, `make check-help`, and
+    `make tuitest` (all smoke flows PASS).
+  - **Live hardware proof on the stuck `2401 MHz` / `gov=performance` state:**
+    `./build/ctron --freq 5386` cleared the stale `cur_state=0` QoS clamp
+    rebootlessly (`policy0..31/scaling_max_freq`: `2401000 → 5386000`);
+    `./build/ctron --epp balance_performance` unlocked
+    `policy0..31/scaling_governor` (`performance → powersave`) and verified
+    `balance_performance` across all 32 threads.
+
+Signed: **Antigravity** — EPP governor unlock, per-CPU `boost` reconciliation, and rebootless `2401 MHz` `processor_thermal` QoS unlatch.
+
+---
+
+## Previous session — 2026-12-03 (FA608PP root-cause diagnosis: EPP `-EBUSY` lock & `2401 MHz` CPU ceiling latch — docs only)
 
 **Antigravity / Kerempkl / FA608PP** — investigated why `ctron` on FA608PP
 (Ryzen 9 8940HX, CachyOS, kernel `7.3.6-3-cachyos`, `asusd 6.5.0`,

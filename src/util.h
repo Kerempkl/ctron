@@ -64,6 +64,8 @@ bool ut_priv_denied(void);
  * when it could not be started/reaped. The writer survives a child
  * that exits before reading (EPIPE is not fatal). */
 int ut_write_via_argv(const char *const argv[], const char *data);
+int ut_write_via_argv_err(const char *const argv[], const char *data,
+                          char *err_out, size_t err_n);
 int ut_write_bytes_via_argv(const char *const argv[], const void *data,
                             size_t len);
 

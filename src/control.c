@@ -77,75 +77,295 @@ static bool use_asusctl_first(void)
  * (the old printf|sudo pipeline was the last privileged write through
  * /bin/sh, and its 4 KB command string refused machines beyond a few
  * dozen cpus). */
-static int cpufreq_write_ids(const int *ids, int nids, const char *leaf,
-                             const char *val)
+cpu_write_err_t ctrl_classify_tee_err(int direct_errno, int sudo_allowed,
+                                      int rc, const char *stderr_msg)
 {
-    if (!ids || nids <= 0)
-        return -1;
+    if (rc == 0)
+        return CPU_W_OK;
+    if (direct_errno != EACCES && direct_errno != EPERM)
+        return direct_errno == EBUSY ? CPU_W_KERNEL_BUSY : CPU_W_KERNEL_ERR;
+    if (!sudo_allowed)
+        return CPU_W_NO_SUDO;
+    if (stderr_msg && (strncmp(stderr_msg, "tee:", 4) == 0 ||
+                       strstr(stderr_msg, "\ntee:") != NULL)) {
+        if (strcasestr(stderr_msg, "busy") != NULL)
+            return CPU_W_KERNEL_BUSY;
+        return CPU_W_KERNEL_ERR;
+    }
+    return CPU_W_PRIV_DENIED;
+}
 
-    char pathv[HW_CPU_MAX][96];
-    int ncpus = nids < HW_CPU_MAX ? nids : HW_CPU_MAX;
-    for (int c = 0; c < ncpus; c++)
-        snprintf(pathv[c], sizeof pathv[c],
-                 "/sys/devices/system/cpu/cpu%d/cpufreq/%s",
-                 ids[c], leaf);
+static bool word_eq_trimmed(const char *s, const char *want)
+{
+    if (!s || !want)
+        return false;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    size_t wl = strlen(want);
+    if (strncmp(s, want, wl) != 0)
+        return false;
+    s += wl;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    return *s == '\0';
+}
+
+bool ctrl_epp_needs_powersave_gov(const char *driver, const char *governor,
+                                  hw_epp_t target)
+{
+    if (target == HW_EPP_PERF || target < 0 || target >= HW_EPP_COUNT)
+        return false;
+    if (!word_eq_trimmed(governor, "performance"))
+        return false;
+    return word_eq_trimmed(driver, "amd-pstate-epp") ||
+           word_eq_trimmed(driver, "amd_pstate_epp") ||
+           word_eq_trimmed(driver, "intel_pstate");
+}
+
+bool ctrl_thermal_qos_latched(int req_khz, int info_khz,
+                              int scaling_max_khz, int cooling_cur_state)
+{
+    if (cooling_cur_state != 0 || info_khz <= 0 || scaling_max_khz <= 0)
+        return false;
+    int eff_req = (req_khz > 0 && req_khz < info_khz) ? req_khz : info_khz;
+    return eff_req - scaling_max_khz > 2000;
+}
+
+static const char *cpu_write_err_reason(cpu_write_err_t e)
+{
+    switch (e) {
+    case CPU_W_NO_SUDO:     return "disabled by write_pref=no sudo";
+    case CPU_W_PRIV_DENIED: return "needs root; no passwordless sudo";
+    case CPU_W_KERNEL_BUSY: return "kernel returned EBUSY (governor/policy lock)";
+    case CPU_W_KERNEL_ERR:  return "kernel rejected value";
+    default:                return "write failed";
+    }
+}
+
+static int sysfs_write_paths(const char (*pathv)[112], int npaths,
+                             const char *val, cpu_write_err_t *err_out)
+{
+    if (err_out)
+        *err_out = CPU_W_KERNEL_ERR;
+    if (!pathv || npaths <= 0 || !val)
+        return -1;
+    int n = npaths < HW_CPU_MAX ? npaths : HW_CPU_MAX;
 
     /* Direct sysfs first (zero forks when running as root or when
      * systemd-tmpfiles.d / udev grants group write access); stop on the
-     * first denied node and fall back to a single batched sudo tee. */
+     * first failed node. */
     bool direct_ok = true;
     int first_err = 0;
-    for (int c = 0; c < ncpus; c++) {
+    for (int c = 0; c < n; c++) {
         if (ut_write_file(pathv[c], val) != 0) {
             first_err = errno;
             direct_ok = false;
             break;
         }
     }
-    if (direct_ok)
+    if (direct_ok) {
+        if (err_out)
+            *err_out = CPU_W_OK;
         return 0;
+    }
+
+    /* Non-permission kernel error (EBUSY, EINVAL, ENOENT, ...): running
+     * sudo -n tee hits the exact same kernel rejection, so stop cleanly
+     * without spawning sudo or marking privilege denial. */
+    if (first_err != EACCES && first_err != EPERM) {
+        if (err_out)
+            *err_out = ctrl_classify_tee_err(first_err, 1, -1, NULL);
+        return -1;
+    }
 
     if (!ut_sudo_fallback_allowed()) {
-        if (first_err == EACCES || first_err == EPERM)
-            ut_priv_denied_mark();
+        ut_priv_denied_mark();
+        if (err_out)
+            *err_out = CPU_W_NO_SUDO;
         return -1;
     }
 
     /* "timeout -k1 3 sudo -n tee p1 p2 ... pn" — one invocation,
-     * explicit paths as argv words, value fed through the pipe */
+     * explicit paths as argv words, value fed through the pipe. */
     const char *av[HW_CPU_MAX + 7];
-    int n = 0;
+    int ac = 0;
+    av[ac++] = "timeout";
+    av[ac++] = "-k1";
+    av[ac++] = "3";
+    av[ac++] = "sudo";
+    av[ac++] = "-n";
+    av[ac++] = "tee";
+    for (int c = 0; c < n; c++)
+        av[ac++] = pathv[c];
+    av[ac] = NULL;
 
-    av[n++] = "timeout";
-    av[n++] = "-k1";
-    av[n++] = "3";
-    av[n++] = "sudo";
-    av[n++] = "-n";
-    av[n++] = "tee";
-    for (int c = 0; c < ncpus; c++)
-        av[n++] = pathv[c];
-    av[n] = NULL;
-    int rc = ut_write_via_argv(av, val);
-    if (rc != 0) {
-        /* fallback for a sudoers rule that rejects multi-arg tee */
-        bool all_ok = true;
-        for (int c = 0; c < ncpus; c++) {
-            if (ut_priv_write(pathv[c], val) != 0)
-                all_ok = false;
-        }
-        rc = all_ok ? 0 : -1;
+    char errbuf[256];
+    int rc = ut_write_via_argv_err(av, val, errbuf, sizeof errbuf);
+    cpu_write_err_t cls = ctrl_classify_tee_err(first_err, 1, rc, errbuf);
+    if (cls == CPU_W_OK) {
+        if (err_out)
+            *err_out = CPU_W_OK;
+        return 0;
     }
-    if (rc != 0 && (first_err == EACCES || first_err == EPERM))
-        ut_priv_denied_mark();
-    return rc;
+
+    /* If stderr starts with "tee:", sudo succeeded and the kernel driver
+     * itself rejected the write (e.g. -EBUSY / -EINVAL): never retry 32
+     * times per CPU and never mark privilege-denied. */
+    if (cls == CPU_W_KERNEL_BUSY || cls == CPU_W_KERNEL_ERR) {
+        if (err_out)
+            *err_out = cls;
+        return -1;
+    }
+
+    /* cls == CPU_W_PRIV_DENIED: for n > 1, a single-arg-only sudoers rule
+     * could reject multi-arg tee. Probe pathv[0] ONCE first; if pathv[0]
+     * also fails, bail immediately instead of spawning N doomed sudo calls. */
+    if (n > 1) {
+        const char *av0[] = {
+            "timeout", "-k1", "3", "sudo", "-n", "tee", pathv[0], NULL
+        };
+        int rc0 = ut_write_via_argv_err(av0, val, errbuf, sizeof errbuf);
+        cpu_write_err_t cls0 = ctrl_classify_tee_err(first_err, 1, rc0, errbuf);
+        if (cls0 != CPU_W_OK) {
+            if (cls0 == CPU_W_PRIV_DENIED)
+                ut_priv_denied_mark();
+            if (err_out)
+                *err_out = cls0;
+            return -1;
+        }
+        for (int c = 1; c < n; c++) {
+            const char *avc[] = {
+                "timeout", "-k1", "3", "sudo", "-n", "tee", pathv[c], NULL
+            };
+            int rcc = ut_write_via_argv_err(avc, val, errbuf, sizeof errbuf);
+            cpu_write_err_t clsc = ctrl_classify_tee_err(first_err, 1, rcc, errbuf);
+            if (clsc != CPU_W_OK) {
+                if (clsc == CPU_W_PRIV_DENIED)
+                    ut_priv_denied_mark();
+                if (err_out)
+                    *err_out = clsc;
+                return -1;
+            }
+        }
+        if (err_out)
+            *err_out = CPU_W_OK;
+        return 0;
+    }
+
+    ut_priv_denied_mark();
+    if (err_out)
+        *err_out = cls;
+    return -1;
 }
 
-static int cpufreq_write_all(const hw_state_t *hw, const char *leaf,
-                             const char *val)
+static int cpufreq_write_ids_ex(const int *ids, int nids, const char *leaf,
+                                const char *val, cpu_write_err_t *err_out)
 {
-    if (!hw || hw->cpu_n <= 0)
+    if (!ids || nids <= 0) {
+        if (err_out)
+            *err_out = CPU_W_KERNEL_ERR;
         return -1;
-    return cpufreq_write_ids(hw->cpu_ids, hw->cpu_n, leaf, val);
+    }
+    char pathv[HW_CPU_MAX][112];
+    int ncpus = nids < HW_CPU_MAX ? nids : HW_CPU_MAX;
+    for (int c = 0; c < ncpus; c++)
+        snprintf(pathv[c], sizeof pathv[c],
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/%s",
+                 ids[c], leaf);
+    return sysfs_write_paths(pathv, ncpus, val, err_out);
+}
+
+static int cpufreq_write_all_ex(const hw_state_t *hw, const char *leaf,
+                                const char *val, cpu_write_err_t *err_out)
+{
+    if (!hw || hw->cpu_n <= 0) {
+        if (err_out)
+            *err_out = CPU_W_KERNEL_ERR;
+        return -1;
+    }
+    return cpufreq_write_ids_ex(hw->cpu_ids, hw->cpu_n, leaf, val, err_out);
+}
+
+static int read_cooling_cur_state_exact(int cpu_id)
+{
+    char p[112], buf[32];
+    snprintf(p, sizeof p,
+             "/sys/devices/system/cpu/cpu%d/firmware_node/thermal_cooling/cur_state",
+             cpu_id);
+    if (ut_read_file(p, buf, sizeof buf) != 0)
+        return -1;
+    char *end = NULL;
+    long v = strtol(buf, &end, 10);
+    if (end == buf || *end != '\0' || v < 0 || v > 1000)
+        return -1;
+    return (int)v;
+}
+
+/* Kernel 7.3.x `drivers/acpi/processor_thermal.c` (`cpufreq_set_cur_state`)
+ * latches `&pr->thermal_req` (`FREQ_QOS_MAX`) to `(policy->cpuinfo.max_freq *
+ * 100) / 100` when passive cooling returns to `cur_state = 0`. If that ran
+ * while `cpuinfo.max_freq` was at base clock (`Quiet` / resume under
+ * `power-saver`), `&pr->thermal_req` stays pinned at nominal (`2401 MHz` on
+ * FA608PP) even after `cpuinfo_max_freq` returns to boost max (`5386 MHz`).
+ * Re-writing `"0"` to `thermal_cooling/cur_state` ONLY when `cur_state` is
+ * ALREADY `0` (never overriding active passive throttling `cur_state > 0`)
+ * refreshes `&pr->thermal_req` to the live `cpuinfo_max_freq`.
+ * Returns >0 count of refreshed CPUs, 0 when none were latched, -1 on write error. */
+static int refresh_thermal_qos_if_latched(const int *ids, int n,
+                                          const int *mhz_vals)
+{
+    if (!ids || n <= 0)
+        return 0;
+    char pathv[HW_CPU_MAX][112];
+    int k = 0;
+    int lim = n < HW_CPU_MAX ? n : HW_CPU_MAX;
+    for (int i = 0; i < lim; i++) {
+        char ip[96], sp[96];
+        snprintf(ip, sizeof ip,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",
+                 ids[i]);
+        snprintf(sp, sizeof sp,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq",
+                 ids[i]);
+        int info_khz = ut_read_int(ip);
+        int smax_khz = ut_read_int(sp);
+        int cstate = read_cooling_cur_state_exact(ids[i]);
+        int req_khz = mhz_vals ? mhz_vals[i] * 1000 : 0;
+        if (ctrl_thermal_qos_latched(req_khz, info_khz, smax_khz, cstate)) {
+            snprintf(pathv[k], sizeof pathv[k],
+                     "/sys/devices/system/cpu/cpu%d/firmware_node/thermal_cooling/cur_state",
+                     ids[i]);
+            k++;
+        }
+    }
+    if (k == 0)
+        return 0;
+    if (sysfs_write_paths(pathv, k, "0", NULL) != 0)
+        return -1;
+    ut_log("cpu thermal QoS: cleared stale cur_state=0 clamp on %d cpu(s)", k);
+    return k;
+}
+
+static bool any_cpu_boost_enabled(const int *ids, int n)
+{
+    int g = ut_read_int("/sys/devices/system/cpu/cpufreq/boost");
+    if (g == 0)
+        return false;
+    int seen = 0, on = 0;
+    for (int i = 0; i < n; i++) {
+        char p[96];
+        snprintf(p, sizeof p,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/boost", ids[i]);
+        int v = ut_read_int(p);
+        if (v >= 0) {
+            seen++;
+            if (v != 0)
+                on++;
+        }
+    }
+    if (seen > 0)
+        return on > 0;
+    return g > 0;
 }
 
 static void recompute_cpu_mhz_limit(hw_state_t *hw)
@@ -193,23 +413,84 @@ int ctrl_set_profile(hw_state_t *hw, hw_profile_t p)
 
 int ctrl_set_epp(hw_state_t *hw, hw_epp_t e)
 {
-    if (e < 0 || e >= HW_EPP_COUNT)
+    if (!hw || hw->cpu_n <= 0 || e < 0 || e >= HW_EPP_COUNT)
         return -1;
-    int rc = cpufreq_write_all(hw, "energy_performance_preference",
-                               hw_epp_name(e));
-    if (rc == 0) {
-        hw->epp = e;
-        ut_log("epp: %s", hw_epp_name(e));
-    } else if (!ut_sudo_fallback_allowed()) {
-        ut_log("epp: FAILED (disabled by write_pref=no sudo)");
-    } else {
-        ut_log("epp: FAILED (needs root; no passwordless sudo)");
+
+    int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+    const char *ename = hw_epp_name(e);
+    bool unlocked_gov = false;
+
+    /* On amd-pstate-epp / intel_pstate, power-profiles-daemon sets
+     * scaling_governor = "performance" under the Performance profile, which
+     * makes store_energy_performance_preference() reject every non-performance
+     * hint with -EBUSY even as root. Switching scaling_governor back to
+     * "powersave" first unlocks all four EPP hints while keeping full
+     * hardware boost when EPP is "performance". */
+    if (e != HW_EPP_PERF) {
+        char dp[96], drv[48] = {0};
+        snprintf(dp, sizeof dp,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver",
+                 hw->cpu_ids[0]);
+        (void)ut_read_file(dp, drv, sizeof drv);
+
+        int gov_ids[HW_CPU_MAX], gov_n = 0;
+        for (int c = 0; c < ncpus; c++) {
+            char gp[96], gov[48] = {0};
+            snprintf(gp, sizeof gp,
+                     "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor",
+                     hw->cpu_ids[c]);
+            if (ut_read_file(gp, gov, sizeof gov) == 0 &&
+                ctrl_epp_needs_powersave_gov(drv, gov, e)) {
+                gov_ids[gov_n++] = hw->cpu_ids[c];
+            }
+        }
+        if (gov_n > 0) {
+            cpu_write_err_t gerr = CPU_W_OK;
+            if (cpufreq_write_ids_ex(gov_ids, gov_n, "scaling_governor",
+                                     "powersave", &gerr) != 0) {
+                ut_log("epp: FAILED unlocking scaling_governor (%s)",
+                       cpu_write_err_reason(gerr));
+                return -1;
+            }
+            unlocked_gov = true;
+        }
     }
-    return rc;
+
+    cpu_write_err_t werr = CPU_W_OK;
+    int rc = cpufreq_write_all_ex(hw, "energy_performance_preference",
+                                  ename, &werr);
+    if (rc != 0) {
+        ut_log("epp: FAILED (%s)", cpu_write_err_reason(werr));
+        return -1;
+    }
+
+    /* Rule 4: verify every present CPU's energy_performance_preference. */
+    for (int c = 0; c < ncpus; c++) {
+        char ep[96], got[48] = {0};
+        snprintf(ep, sizeof ep,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference",
+                 hw->cpu_ids[c]);
+        if (ut_read_file(ep, got, sizeof got) != 0 ||
+            hw_epp_from_name(got) != (int)e) {
+            ut_log("epp: %s (VERIFY FAILED: cpu%d reads %s)",
+                   ename, hw->cpu_ids[c], got[0] ? got : "--");
+            return -1;
+        }
+    }
+
+    hw->epp = e;
+    if (unlocked_gov)
+        ut_log("epp: %s (verified; scaling_governor→powersave)", ename);
+    else
+        ut_log("epp: %s (verified)", ename);
+    return 0;
 }
 
-static int write_ceiling_buckets(const int *ids, const int *mhz_vals, int n)
+static int write_ceiling_buckets(const int *ids, const int *mhz_vals, int n,
+                                 cpu_write_err_t *err_out)
 {
+    if (err_out)
+        *err_out = CPU_W_OK;
     bool done[HW_CPU_MAX] = {0};
     for (int i = 0; i < n; i++) {
         if (done[i])
@@ -225,8 +506,12 @@ static int write_ceiling_buckets(const int *ids, const int *mhz_vals, int n)
         }
         char val[24];
         snprintf(val, sizeof(val), "%d", mhz * 1000);
-        if (cpufreq_write_ids(grp, gn, "scaling_max_freq", val) != 0)
+        cpu_write_err_t werr = CPU_W_OK;
+        if (cpufreq_write_ids_ex(grp, gn, "scaling_max_freq", val, &werr) != 0) {
+            if (err_out)
+                *err_out = werr;
             return -1;
+        }
     }
     return 0;
 }
@@ -281,10 +566,13 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
      * and when `profile_switched` is true we also verify after the
      * post-switch settle window before returning. */
     int wrote_at_ms = 0, waited_ms = 0;
-    int bad = 1, back_khz = 0;
+    int bad = n, back_khz = 0;
     int ok_streak = 0;
     int writes_done = 0;
     int rc = 0;
+    bool boost_off_clamp = false;
+    bool thermal_refreshed = false;
+    cpu_write_err_t werr = CPU_W_OK;
 
     for (int round = 0; round < 8; round++) {
         if (round > 0) {
@@ -305,12 +593,24 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
                 if (iv > info_khz)
                     info_khz = iv;
             }
-            if (info_khz > 0 && max_req * 1000 - info_khz > 2000)
+            if (info_khz > 0 && max_req * 1000 - info_khz > 2000) {
+                /* Only wait for cpuinfo_max_freq to open when a profile switch
+                 * is settling or boost is actually enabled on the target CPUs.
+                 * When boost is off and no profile switch occurred, sleeping
+                 * 6.3 s will never raise cpuinfo_max_freq above nominal. */
+                if (!profile_switched && !any_cpu_boost_enabled(ids, n)) {
+                    rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
+                    if (rc == 0)
+                        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+                    boost_off_clamp = true;
+                    break;
+                }
                 continue; /* ceiling not open yet: writing would clamp */
+            }
             if (writes_done >= 3)
                 continue; /* storm cap: verify-only from here on */
 
-            rc = write_ceiling_buckets(ids, mhz_vals, n);
+            rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
             if (rc != 0)
                 break;
             writes_done++;
@@ -318,6 +618,16 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
             wrote_at_ms = waited_ms;
         }
         bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+        if (bad > 0 && !thermal_refreshed) {
+            int trc = refresh_thermal_qos_if_latched(ids, n, mhz_vals);
+            if (trc > 0) {
+                thermal_refreshed = true;
+                rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
+                if (rc != 0)
+                    break;
+                bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+            }
+        }
         if (bad == 0) {
             ok_streak++;
             if (ok_streak >= 2)
@@ -335,7 +645,9 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
         waited_ms += 1500;
         bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
         if (bad != 0) {
-            rc = write_ceiling_buckets(ids, mhz_vals, n);
+            if (!thermal_refreshed)
+                (void)refresh_thermal_qos_if_latched(ids, n, mhz_vals);
+            rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
             if (rc == 0) {
                 wrote_at_ms = waited_ms;
                 usleep(250000);
@@ -343,6 +655,9 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
             }
         }
     }
+
+    if (rc == 0 && bad != 0 && back_khz == 0)
+        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
 
     if (rc == 0 && bad == 0) {
         for (int i = 0; i < n; i++)
@@ -359,15 +674,14 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
         }
     } else if (rc == 0) {
         /* rule 4: the driver clamped the request without failing */
-        ut_log("cpu max: %d MHz requested, kernel kept %d MHz on %d/%d cpus (driver clamp)",
-               max_req, back_khz / 1000, bad, n);
+        ut_log("cpu max: %d MHz requested, kernel kept %d MHz on %d/%d cpus (%s)",
+               max_req, back_khz / 1000, bad, n,
+               boost_off_clamp ? "CPU boost is off" : "driver clamp");
         if (back_khz > 0 && n == hw->cpu_n)
             hw->cpu_mhz_limit = back_khz / 1000;
         return -1;
-    } else if (!ut_sudo_fallback_allowed()) {
-        ut_log("cpu max: FAILED (disabled by write_pref=no sudo)");
     } else {
-        ut_log("cpu max: FAILED (needs root; no passwordless sudo)");
+        ut_log("cpu max: FAILED (%s)", cpu_write_err_reason(werr));
     }
     return rc;
 }
@@ -394,33 +708,44 @@ int ctrl_set_cpu_max_mhz_list(hw_state_t *hw, const int *ids, int nids, int mhz)
 
     char val[24];
     snprintf(val, sizeof(val), "%d", mhz * 1000);
-    int rc = cpufreq_write_ids(ids, nids, "scaling_max_freq", val);
+    cpu_write_err_t werr = CPU_W_OK;
+    int rc = cpufreq_write_ids_ex(ids, nids, "scaling_max_freq", val, &werr);
     if (rc != 0) {
-        if (!ut_sudo_fallback_allowed())
-            ut_log("cpu %d%s max: FAILED (disabled by write_pref=no sudo)",
-                   ids[0], nids > 1 ? "+" : "");
-        else
-            ut_log("cpu %d%s max: FAILED (needs root; no passwordless sudo)",
-                   ids[0], nids > 1 ? "+" : "");
+        ut_log("cpu %d%s max: FAILED (%s)",
+               ids[0], nids > 1 ? "+" : "", cpu_write_err_reason(werr));
         return rc;
     }
 
+    int vals_arr[HW_CPU_MAX];
+    for (int i = 0; i < nids; i++)
+        vals_arr[i] = mhz;
+
     int bad = 0, last_back = -1;
-    for (int i = 0; i < nids; i++) {
-        char rp[96];
-        snprintf(rp, sizeof(rp),
-                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq",
-                 ids[i]);
-        int back_khz = ut_read_int(rp);
-        int back = back_khz > 0 ? back_khz / 1000 : -1;
-        last_back = back;
-        if (back > 0 && back - mhz <= 2 && mhz - back <= 2) {
-            hw->cpu_mhz_core[ids[i]] = mhz;
-        } else {
-            if (back > 0)
-                hw->cpu_mhz_core[ids[i]] = back;
-            bad++;
+    for (int pass = 0; pass < 2; pass++) {
+        bad = 0;
+        last_back = -1;
+        for (int i = 0; i < nids; i++) {
+            char rp[96];
+            snprintf(rp, sizeof(rp),
+                     "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq",
+                     ids[i]);
+            int back_khz = ut_read_int(rp);
+            int back = back_khz > 0 ? back_khz / 1000 : -1;
+            last_back = back;
+            if (back > 0 && back - mhz <= 2 && mhz - back <= 2) {
+                hw->cpu_mhz_core[ids[i]] = mhz;
+            } else {
+                if (back > 0)
+                    hw->cpu_mhz_core[ids[i]] = back;
+                bad++;
+            }
         }
+        if (bad == 0 || pass == 1)
+            break;
+        if (refresh_thermal_qos_if_latched(ids, nids, vals_arr) <= 0)
+            break;
+        if (cpufreq_write_ids_ex(ids, nids, "scaling_max_freq", val, &werr) != 0)
+            break;
     }
     recompute_cpu_mhz_limit(hw);
 
@@ -557,14 +882,81 @@ int ctrl_set_asusd_auto(hw_state_t *hw, int ac, int bat)
 
 int ctrl_set_cpu_boost(hw_state_t *hw, bool on)
 {
-    int rc = ut_priv_write("/sys/devices/system/cpu/cpufreq/boost", on ? "1" : "0");
-    if (rc == 0) {
-        hw->cpu_boost = on;
-        ut_log("cpu boost: %s", on ? "on" : "off");
-    } else {
-        ut_log("cpu boost: FAILED");
+    if (!hw)
+        return -1;
+
+    const char *vstr = on ? "1" : "0";
+    bool has_global = ut_path_exists("/sys/devices/system/cpu/cpufreq/boost");
+    int per_ids[HW_CPU_MAX];
+    int per_n = 0;
+    int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+    for (int c = 0; c < ncpus; c++) {
+        char p[96];
+        snprintf(p, sizeof p,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/boost",
+                 hw->cpu_ids[c]);
+        if (ut_path_exists(p))
+            per_ids[per_n++] = hw->cpu_ids[c];
     }
-    return rc;
+
+    if (!has_global && per_n == 0) {
+        ut_log("cpu boost: FAILED (sysfs boost node unavailable)");
+        return -1;
+    }
+
+    char gpath[1][112];
+    snprintf(gpath[0], sizeof gpath[0], "/sys/devices/system/cpu/cpufreq/boost");
+    cpu_write_err_t werr = CPU_W_OK;
+
+    if (on) {
+        /* Global boost MUST be enabled before per-policy store_local_boost("1"),
+         * otherwise drivers/cpufreq/cpufreq.c rejects per-CPU "1" with -EINVAL. */
+        if (has_global && sysfs_write_paths(gpath, 1, vstr, &werr) != 0) {
+            ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+            return -1;
+        }
+        if (per_n > 0 && cpufreq_write_ids_ex(per_ids, per_n, "boost",
+                                              vstr, &werr) != 0) {
+            ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+            return -1;
+        }
+        if (per_n > 0)
+            (void)refresh_thermal_qos_if_latched(per_ids, per_n, NULL);
+    } else {
+        if (per_n > 0 && cpufreq_write_ids_ex(per_ids, per_n, "boost",
+                                              vstr, &werr) != 0) {
+            ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+            return -1;
+        }
+        if (has_global && sysfs_write_paths(gpath, 1, vstr, &werr) != 0) {
+            ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+            return -1;
+        }
+    }
+
+    /* Rule 4: verify effective boost state across global + per-CPU nodes. */
+    bool known = false;
+    bool got = hw_cpu_boost_read_live(hw, &known);
+    if (!known || got != on) {
+        ut_log("cpu boost: %s (VERIFY FAILED)", on ? "on" : "off");
+        return -1;
+    }
+
+    hw->cpu_boost = on;
+    for (int c = 0; c < ncpus; c++) {
+        int id = hw->cpu_ids[c];
+        if (id < 0 || id >= HW_CPU_MAX)
+            continue;
+        char sp[96];
+        snprintf(sp, sizeof sp,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+        int skhz = ut_read_int(sp);
+        if (skhz > 0)
+            hw->cpu_mhz_core[id] = skhz / 1000;
+    }
+    recompute_cpu_mhz_limit(hw);
+    ut_log("cpu boost: %s (verified)", on ? "on" : "off");
+    return 0;
 }
 
 /* ---- power ------------------------------------------------------------ */
