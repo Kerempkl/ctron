@@ -7,7 +7,7 @@
 
 ## Latest session — 2026-12-04 (`v0.15.1` release: the four verified open findings closed)
 
-**ZCode / GLM 5.3 / Kerempkl / FA608PP** — reviewed the open-work state
+**ZCode / GLM 5.4 / Kerempkl / FA608PP** — reviewed the open-work state
 (`NEXT.md` open findings + `[Unreleased]` CHANGELOG holding the 12-03
 EPP/boost/QoS fixes), then closed the four code-verified findings and cut
 **`v0.15.1`** as one PATCH over `v0.15.0`:
@@ -65,7 +65,24 @@ EPP/boost/QoS fixes), then closed the four code-verified findings and cut
 - **Next:** `v0.16.0` — offline test shield (`CTRON_SYSFS_ROOT`,
   `tui_smoke.py --offline`), CI/CD, `src/hw.c` + UI module split.
 
-Signed: **GLM 5.3** — four-finding closure + `v0.15.1` release.
+Signed: **GLM 5.4** — four-finding closure + `v0.15.1` release.
+
+**Field follow-up (ZCode / GLM 5.4 / Kerempkl / FA608PP, 2026-12-04, after
+the user pushed `v0.15.1`):** first build of `contrib/PKGBUILD` from the
+real tag source. `git+https://…#tag=v0.15.1` + `makepkg -f --noconfirm`
+(build only, nothing installed) in the git-ignored `build/pkg-tagtest/`:
+the bare clone checked out `b202410` (`git describe` → `v0.15.1`), 0
+warnings under the system flags (`-march=native -O3 … -flto=auto`), `check()`
+green inside the build (`core tests ok`, `test_daeboard ok`), package
+`ctron-0.15.1-1-x86_64.pkg.tar.zst` (354 KB) holding exactly the expected
+layout (binary + toggle, both units, desktop entry, three completions, man
+page, LICENSE, five `contrib/` documents), the packaged binary reporting
+`0.15.1`, eleven plain files plus the gunzipped man page byte-identical to
+the tagged tree, and both units pointing at `/usr/bin/ctron`. Not done:
+`namcap` is not installed (no lint). Cosmetic: the `sed`-stripped unit
+files start with a blank line (harmless to systemd). `NEXT.md` 9 updated.
+
+Signed: **GLM 5.4** — PKGBUILD tag-source verification.
 
 ---
 

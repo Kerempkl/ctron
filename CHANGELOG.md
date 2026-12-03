@@ -9,6 +9,16 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [Unreleased]
+
+### Documentation
+- `NEXT.md` 9 closed: `contrib/PKGBUILD` was built for the first time from
+  the real tag source (`git+https://…#tag=v0.15.1`, `makepkg -f`, build
+  only): 0 warnings, `check()` green inside the build, the packaged binary
+  reporting `0.15.1`, every plain file and the gunzipped man page
+  byte-identical to the tagged tree. `namcap` is still not installed, so
+  the package remains unlinted.
+
 ## [0.15.1] — 2026-12-04
 
 ### Fixed

@@ -94,11 +94,13 @@ kimliği v2 tamamlandı):
    çalıştırması ile bir saniyelik zamanlayıcının tetiklenmesi gerçek bir
    açılışta görülmedi. Kurulumdan sonra reboot ve `SECURITY.md` 4.6'daki
    `ls -l` satırları.
-9. **`contrib/PKGBUILD` ile tag kaynağından derleme:** yerel `git+file://`
-   kaynağıyla `makepkg` uçtan uca geçti (0 uyarı, `check()` birim testleri,
-   paket içerikleri kaynakla bayt bayt aynı); `git+https://…#tag=v0.14.0`
-   kaynağı yalnız tag push edildikten sonra denenebilir. `namcap` kurulu
-   değil — paket lint edilmedi.
+9. **`contrib/PKGBUILD` tag kaynağı — DOĞRULANDI 2026-12-04 (`v0.15.1`):**
+   `git+https://…#tag=v0.15.1` kaynağıyla `makepkg -f` (yalnız derleme,
+   kurulum yok; `build/pkg-tagtest/`) uçtan uca geçti: klon `b202410`
+   (`git describe` = `v0.15.1`), 0 uyarı, `check()` birim testleri paket
+   içinde yeşil, paketlenmiş ikili `0.15.1`, 11 düz metin dosyası + açılmış
+   man sayfası tag'li ağaçla bayt bayt aynı, birimler `/usr/bin/ctron`.
+   Kalan: `namcap` kurulu değil — paket lint edilmedi.
 10. **Nix tarafı (Arcioth):** `flake.nix` bu turda yalnız yorumla değişti;
      `version` satırı artık `make check-version`'da doğrulanıyor (VERSION
      dosyasını doğrudan okuyan biçim, `nix build` doğrulanmadan denenmedi).
