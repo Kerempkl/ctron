@@ -5,13 +5,16 @@ Runs the real ./build/ctron TUI under a pty and drives it with keys and
 mouse clicks. A responder answers notcurses's terminal queries during
 the FIRST ~1 s only, then stays silent while draining output.
 
-Usage:  scripts/tui_smoke.py [path-to-ctron]     exit 0 = all pass
+Usage:  scripts/tui_smoke.py [path-to-ctron] [flow-substring ...]   exit 0 = all pass
+
+Flow substrings select a subset, e.g. `scripts/tui_smoke.py ./build/ctron resize`.
 """
 
 import fcntl
 import os
 import pty
 import re
+import select
 import shutil
 import signal
 import struct
@@ -37,6 +40,13 @@ def fail(flow, msg):
 
 def ok(flow, msg):
     print(f"  ok   [{flow}] {msg}")
+
+
+def cpu_ticks(pid):
+    """Processor time of a process in clock ticks (100 per second)."""
+    with open(f"/proc/{pid}/stat") as f:
+        parts = f.read().rsplit(")", 1)[1].split()
+    return int(parts[11]) + int(parts[12])
 
 
 class Session:
@@ -69,9 +79,17 @@ class Session:
             self._respond()
 
     def _reader(self):
+        # poll before each read: a read blocked on the master keeps the pty
+        # open even after close() (see flow_terminal_hangup), while a poll
+        # holds the fd only for its own short wait
+        fd = self.master
+        p = select.poll()
+        p.register(fd, select.POLLIN)
         while True:
+            if not p.poll(50):
+                continue
             try:
-                data = os.read(self.master, 65536)
+                data = os.read(fd, 65536)
             except OSError:
                 return
             if not data:
@@ -148,6 +166,23 @@ class Session:
         time.sleep(0.05)
         self._send(f"\x1b[<0;{col};{row}m".encode())
 
+    def resize(self, rows, cols):
+        """Resize the pty and deliver SIGWINCH the way the kernel does to a
+        terminal's foreground process group. This child was started with
+        setsid and has no controlling terminal, so nobody else sends it."""
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", rows, cols, 0, 0))
+        os.kill(self.proc.pid, signal.SIGWINCH)
+
+    def repaint(self):
+        """Force one full repaint of the current screen by taking one row
+        away (notcurses answers a resize with a complete frame). The
+        differential renderer skips cells whose letter did not change, so a
+        value can be on screen without ever appearing contiguously in the
+        output stream."""
+        self.rows -= 1
+        self.resize(self.rows, self.cols)
+
     def alive(self):
         return self.proc.poll() is None
 
@@ -166,10 +201,12 @@ class Session:
                 self.proc.wait(timeout=2)
             except Exception:
                 pass
-        try:
-            os.close(self.master)
-        except OSError:
-            pass
+        if self.master is not None:
+            try:
+                os.close(self.master)
+            except OSError:
+                pass
+            self.master = None
 
 
 class IsolatedConfig:
@@ -704,6 +741,9 @@ def flow_snapshots():
             ok("snapshots", "'e' focuses interactive Snapshot Editor")
             m_sk = s.mark()
             s.key(b"x")            # toggle Platform profile -> — (skip)
+            # judge a full repaint: against a live "Quiet" the diff leaves
+            # the "i" of "(skip)" untouched, so the needle never appears
+            s.repaint()
             if not s.wait_for(b"(skip)", since=m_sk, timeout=6.0):
                 fail("snapshots", "'x' did not toggle field to skip")
                 return
@@ -780,7 +820,11 @@ def flow_snapshots():
             time.sleep(0.2)
             for _ in range(8):     # keyboard colour row (field 13, 8 rows down)
                 s.key(b"j")
-            s.key(b"l")            # Ice -> Red
+            s.key(b"e")            # typed, not stepped: the live colour is machine state
+            time.sleep(0.2)
+            s.key(b"\x15")
+            s.key(b"static red")
+            s.key(b"\r")
             time.sleep(0.2)
             s.key(b"w")            # the toast may still be on screen: judge the file
             time.sleep(1.5)
@@ -963,6 +1007,102 @@ def flow_narrow_terminal():
             rc = s.quit_expect0()
             if rc != 0:
                 fail("narrow", f"q exit {rc!r}")
+        finally:
+            s.close()
+
+
+def flow_live_resize():
+    """A terminal resized while the TUI runs is redrawn without a restart:
+    below 96 cols the left rail collapses into inline top tabs, and it comes
+    back above. notcurses answers a resize with one full repaint of the
+    screen as it stands, so a second small resize hands us a complete frame
+    of the settled layout to judge."""
+    with IsolatedConfig():
+        s = Session("resize")
+        try:
+            if not s.wait_render(6.0):
+                fail("resize", "no frame rendered at 160x50")
+                return
+            if b"VIEWS" not in s.bytes_since(0):
+                fail("resize", "no left rail at 160x50")
+                return
+            m = s.mark()
+            s.resize(28, 80)
+            if not s.wait_for(b"3 System", since=m, timeout=3.0):
+                fail("resize", "no inline top tabs within 3 s of shrinking to 80 cols")
+                return
+            s.wait_render()
+            m = s.mark()
+            s.resize(26, 80)
+            if not s.wait_for(b"3 System", since=m, timeout=3.0):
+                fail("resize", "no repaint on the second resize")
+                return
+            s.wait_render()
+            if b"VIEWS" in s.bytes_since(m):
+                fail("resize", "left rail still on screen at 80 cols")
+                return
+            ok("resize", "160x50 -> 80 cols: inline top tabs, left rail gone")
+            m = s.mark()
+            s.resize(ROWS, COLS)
+            if not s.wait_for(b"VIEWS", since=m, timeout=3.0):
+                fail("resize", "left rail not back within 3 s of growing to 160x50")
+                return
+            ok("resize", "80x26 -> 160x50: left rail is back")
+            rc = s.quit_expect0()
+            if rc != 0:
+                fail("resize", f"q exit {rc!r}")
+        finally:
+            s.close()
+
+
+def flow_terminal_hangup():
+    """The terminal closing under the running TUI ends the process cleanly
+    instead of leaving it spinning on a dead stdin."""
+    with IsolatedConfig():
+        s = Session("hangup")
+        try:
+            if not s.wait_render(6.0):
+                fail("hangup", "no frame rendered")
+                return
+            t0 = time.monotonic()
+            os.close(s.master)
+            s.master = None  # close() must not touch the fd number again
+            try:
+                s.proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                fail("hangup", "still running 5 s after the terminal closed")
+                return
+            if s.proc.returncode != 0:
+                fail("hangup", f"exit {s.proc.returncode!r} after the terminal closed")
+                return
+            ok("hangup", f"terminal closed -> clean exit in {time.monotonic() - t0:.2f} s")
+        finally:
+            s.close()
+
+
+def flow_poll_ceiling():
+    """poll_ms=2000 (the largest value the settings allow) must be a real
+    wait: the TUI neither leaves on its own nor spins, and still quits."""
+    with IsolatedConfig("poll_ms = 2000\n"):
+        s = Session("pollmax")
+        try:
+            if not s.wait_render(6.0):
+                fail("pollmax", "no frame rendered at poll_ms=2000")
+                return
+            t0 = cpu_ticks(s.proc.pid)
+            time.sleep(2.5)          # longer than one whole poll interval
+            if not s.alive():
+                fail("pollmax", f"TUI left on its own at poll_ms=2000 "
+                                f"(exit {s.proc.returncode!r})")
+                return
+            used = cpu_ticks(s.proc.pid) - t0
+            if used > 20:            # a busy loop burns about 250
+                fail("pollmax", f"TUI spins at poll_ms=2000 ({used} cpu ticks in 2.5 s)")
+                return
+            ok("pollmax", f"poll_ms=2000 idles ({used} cpu ticks in 2.5 s) and stays up")
+            rc = s.quit_expect0()
+            if rc != 0:
+                fail("pollmax", f"q exit {rc!r}")
         finally:
             s.close()
 
@@ -1289,7 +1429,18 @@ def main():
         flow_saved_fan_curves,
         flow_log_and_help,
         flow_narrow_terminal,
+        flow_live_resize,
+        flow_terminal_hangup,
+        flow_poll_ceiling,
     ]
+    total = len(flows)
+    wanted = sys.argv[2:]
+    if wanted:
+        flows = [f for f in flows if any(w in f.__name__ for w in wanted)]
+        if not flows:
+            print(f"no flow matching {wanted}")
+            return 2
+        print(f"tui_smoke: {len(flows)} of {total} flows selected")
     for f in flows:
         f()
     if failures:
