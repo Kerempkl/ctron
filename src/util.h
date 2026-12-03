@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <time.h>
 
 /* ---- file / sysfs access -------------------------------------------- */
 
@@ -136,6 +137,9 @@ void ut_cell_join(char *dst, size_t n, const char *left, int cells,
 
 /* Monotonic clock in milliseconds (never steps backward on NTP updates). */
 long ut_mono_ms(void);
+
+/* Advance an absolute CLOCK_MONOTONIC deadline by whole milliseconds. */
+void ut_ts_add_ms(struct timespec *ts, long ms);
 
 /* ---- ring log (footer of the TUI, --status tail) --------------------- */
 

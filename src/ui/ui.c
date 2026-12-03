@@ -1654,12 +1654,7 @@ int ui_run(hw_state_t *hw)
 
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
-        long ms = g_prefs.poll_ms;
-        ts.tv_nsec += ms * 1000000L;
-        if (ts.tv_nsec >= 1000000000L) {
-            ts.tv_sec += 1;
-            ts.tv_nsec -= 1000000000L;
-        }
+        ut_ts_add_ms(&ts, g_prefs.poll_ms);
 
         struct ncinput ni = {0};
         uint32_t key = notcurses_get(nc, &ts, &ni);

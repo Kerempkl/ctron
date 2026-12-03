@@ -883,3 +883,18 @@ long ut_mono_ms(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long)ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
+
+void ut_ts_add_ms(struct timespec *ts, long ms)
+{
+    if (ms < 0)
+        ms = 0;
+    /* whole seconds go to tv_sec so tv_nsec needs at most one carry step;
+     * a value >= 1e9 left there makes pthread_cond_timedwait() fail
+     * (EINVAL) instead of waiting */
+    ts->tv_sec += ms / 1000;
+    ts->tv_nsec += (ms % 1000) * 1000000L;
+    if (ts->tv_nsec >= 1000000000L) {
+        ts->tv_sec += 1;
+        ts->tv_nsec -= 1000000000L;
+    }
+}

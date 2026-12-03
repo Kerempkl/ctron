@@ -2836,6 +2836,50 @@ static void check_ppt_on_honesty(void)
           "ppt on validates with saved values");
 }
 
+static void check_ts_add_ms(void)
+{
+    /* the main loop once carried tv_nsec in a single step, which left an
+     * invalid timespec behind for poll_ms = 2000 and turned every
+     * notcurses_get() into an immediate EINVAL */
+    struct {
+        struct timespec in;
+        long ms;
+        struct timespec want;
+    } cases[] = {
+        { { 10, 999999999L }, 2000, { 12, 999999999L } },
+        { { 5, 500000000L }, 2000, { 7, 500000000L } },
+        { { 5, 999999999L }, 1, { 6, 999999L } },
+        { { 5, 250000000L }, 250, { 5, 500000000L } },
+        { { 5, 750000000L }, 250, { 6, 0 } },
+        { { 5, 123456789L }, 0, { 5, 123456789L } },
+        { { 5, 123456789L }, 1500, { 6, 623456789L } },
+        { { 5, 999999999L }, -5, { 5, 999999999L } },
+    };
+    bool all = true;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        struct timespec ts = cases[i].in;
+        ut_ts_add_ms(&ts, cases[i].ms);
+        if (ts.tv_sec != cases[i].want.tv_sec ||
+            ts.tv_nsec != cases[i].want.tv_nsec ||
+            ts.tv_nsec >= 1000000000L) {
+            all = false;
+            fprintf(stderr, "  ut_ts_add_ms case %zu: %ld.%09ld + %ld ms -> "
+                            "%ld.%09ld, want %ld.%09ld\n",
+                    i, (long)cases[i].in.tv_sec, cases[i].in.tv_nsec, cases[i].ms,
+                    (long)ts.tv_sec, ts.tv_nsec,
+                    (long)cases[i].want.tv_sec, cases[i].want.tv_nsec);
+        }
+    }
+    CHECK(all, "ut_ts_add_ms keeps tv_nsec < 1e9 for every poll_ms");
+
+    struct timespec live;
+    clock_gettime(CLOCK_MONOTONIC, &live);
+    long before = ut_mono_ms();
+    ut_ts_add_ms(&live, 2000);
+    CHECK((long)live.tv_sec * 1000L + live.tv_nsec / 1000000L >= before + 2000,
+          "ut_ts_add_ms lands a real 2000 ms ahead on the monotonic clock");
+}
+
 static void check_tinput(void)
 {
     tinput_t t;
@@ -3866,6 +3910,7 @@ int main(void)
     check_progress_and_log();
     check_no_sudo();
     check_ppt_on_honesty();
+    check_ts_add_ms();
     check_tinput();
     check_fcurves_and_fan_fixes();
     check_boot_memory_and_startup_snap();
