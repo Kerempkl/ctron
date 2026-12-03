@@ -485,12 +485,15 @@ int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
             ut_log("mode step FAILED: %s", step);
             return -1;
         }
-        if (is_prof)
+        if (is_prof) {
             profile_switched = true;
-        else if (is_ppt)
+            if (i + 1 < n)
+                usleep(300000);
+        } else if (is_ppt) {
             snprintf(ppt_replay, sizeof(ppt_replay), "%s", val);
-        else if (is_ct)
+        } else if (is_ct) {
             snprintf(cputemp_replay, sizeof(cputemp_replay), "%s", val);
+        }
     }
 
     /* Re-assert SMU limits if a profile switch ran after or alongside them */

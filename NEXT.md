@@ -137,48 +137,6 @@ hepsi **açık**:
   işleyici yok → `NCKEY_RESIZE` dalı ölü) ve **stdin kapanınca ana döngü
   boş dönebiliyor** (`src/ui/ui.c`, `key == -1 → continue`; 11-23'te ölçüldü,
   kod aynı) — `REVIEW.md` 2.4 / v0.15.0 kapsamı.
-- **`amd-pstate-epp` altında `scaling_governor == "performance"` iken EPP
-  değiştirilemiyor + 32× `sudo` fırtınası ve yanıltıcı hata mesajı
-  (2026-12-03, FA608PP):** `power-profiles-daemon` (`0.30`) `performance`
-  (`Turbo`) profilinde tüm çekirdeklerde `scaling_governor`'ı `performance`
-  yapıyor; çekirdek (`amd-pstate.c` `store_energy_performance_preference`)
-  bu durumda `performance` dışındaki her EPP yazımına `-EBUSY` dönüyor.
-  - `src/control.c` `ctrl_set_epp()` (`satır 219–234`) önce `scaling_governor`'ı
-    `powersave` yapmıyor, geri-okuma doğrulaması (Kural 4) uygulamıyor ve
-    çekirdek reddine `"needs root; no passwordless sudo"` basıyor.
-  - `src/control.c` `cpufreq_write_ids()` (`satır 128–140`) toplu `sudo -n tee`
-    çekirdekten `-EBUSY` alınca bunu çoklu-argüman sudoers reddi sanıp 32
-    çekirdek için tek tek `sudo -n tee` çağırıyor (33 PAM oturumu / tıklama)
-    ve ilk doğrudan yazım `EACCES` gördüğü için yanlışlıkla
-    `ut_priv_denied_mark()` (çıkış kodu 3) işaretliyor.
-  - Planlanan çözüm: `amd-pstate-epp` altında `performance` dışı EPP
-    istendiğinde önce `scaling_governor = powersave` yaz (ve
-    `contrib/ctron.tmpfiles.conf` + `nix/module.nix` içine `scaling_governor`
-    satırı ekle; `sudoers.ctron.example` zaten `/sys/devices/system/cpu/*`
-    kapsıyor), `cpufreq_write_ids()` tek-çekirdek yedek döngüsünde `cpu0` da
-    başarısızsa erken kes, `ctrl_set_epp()`'ye geri-okuma doğrulaması ve
-    yetki/çekirdek hatası ayrımı ekle.
-- **Per-CPU `policyN/boost` körlüğü ve kernel `7.3.6` `processor_thermal`
-  `2401 MHz` QoS mandalı (2026-12-03, FA608PP):**
-  - `src/hw.c` (`satır 2198, 2950`) ve `src/control.c` `ctrl_set_cpu_boost()`
-    (`satır 590–600`) yalnız global `/sys/devices/system/cpu/cpufreq/boost`
-    düğümünü okuyor/yazıyor. `power-profiles-daemon` ise `Quiet`
-    (`power-saver`) profilinde çekirdek bazlı `policy0..31/boost`'a `0`
-    yazıyor (`store_local_boost`); bu yüzden `ctron` `CPU Boost: on` gösterirken
-    çekirdekler `2401000` kHz'te (`nominal_freq`) kalıyor. Global `boost` `0`
-    ise `store_local_boost("1")` `-EINVAL` döndürüyor.
-  - Kernel `7.3.6` `drivers/acpi/processor_thermal.c` (`cpufreq_set_cur_state`),
-    `cooling_device*/cur_state` `0`'a güncellenirken `&pr->thermal_req`
-    (`FREQ_QOS_MAX`) için `0x7fffffff` yerine `(policy->cpuinfo.max_freq * 100) / 100`
-    yazıyor; bu `Quiet` (`2401000`) sırasında tetiklenirse `Performance`
-    profiline dönülse bile `scaling_max_freq` `2401000`'de kilitli kalıyor
-    (restart ya da `echo 0 | sudo tee /sys/class/thermal/cooling_device1/cur_state`
-    ile açılıyor).
-  - Planlanan çözüm: per-CPU `cpu*/cpufreq/boost` durumunu global `boost` ile
-    birlikte oku/senkronla (`contrib/ctron.tmpfiles.conf` + `nix/module.nix`
-    güncellemesiyle); `ctrl_apply_cpu_ceilings()` / `ctrl_set_cpu_max_mhz_list()`
-    içinde `cpuinfo_max_freq > scaling_max_freq` ve `cooling_device*/cur_state == 0`
-    iken takılı `thermal_req` mandalını tespit edip yenile (veya açıkça raporla).
 
 ## Bilinçli park (tek liste — `README.md` Roadmap ile eş güncellenir)
 
@@ -250,12 +208,13 @@ hepsi **açık**:
 - `amd-pstate-epp` (`active`) altında `scaling_governor == "performance"`
   iken çekirdek `performance` dışındaki her EPP yazımını `-EBUSY` ile
   reddeder (`power-profiles-daemon` `performance` profilinde bunu tetikler);
-  `cpufreq_write_ids()` içinde çekirdek `-EBUSY` reddini sudoers hatası
-  sanıp 32× `sudo` döngüsüne düşme. `power-profiles-daemon` ayrıca `Quiet`'ta
+  `sysfs_write_paths()` `tee:` çekirdek reddini `sudo:` yetki reddinden
+  ayırır (32× `sudo` fırtınası yok). `power-profiles-daemon` ayrıca `Quiet`'ta
   global `cpufreq/boost` yerine per-CPU `policyN/boost = 0` yazar; kernel
-  `7.3.6` `processor_thermal` `cpufreq_set_cur_state(0)` bu sırada çalışırsa
-  `pr->thermal_req` `2401000` kHz'e kilitlenir (`echo 0 > cooling_device1/cur_state`
-  restart'sız açar).
+  `7.3.6` `processor_thermal` `cpufreq_set_cur_state(0)` bu sırada (veya
+  `Quiet`'ta uyku/uyanmada) çalışırsa `pr->thermal_req` `2401000` kHz'e
+  kilitlenir (`cpu*/firmware_node/thermal_cooling/cur_state`'e `0` yazmak
+  `cur_state == 0` iken restart'sız açar).
 
 ## Hızlı komutlar
 

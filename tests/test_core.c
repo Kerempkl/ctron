@@ -3823,6 +3823,91 @@ static void check_snapshot_topology_v2(void)
     rmdir(tmp);
 }
 
+static void check_epp_boost_and_thermal_qos(void)
+{
+    /* 1. hw_eval_cpu_boost: global + per-policy boost reconciliation */
+    CHECK(hw_eval_cpu_boost(1, 32, 32), "global=1 + 32/32 per-cpu -> boost on");
+    CHECK(!hw_eval_cpu_boost(1, 32, 0),
+          "global=1 + 0/32 per-cpu (PPD Quiet) -> boost off");
+    CHECK(!hw_eval_cpu_boost(1, 32, 16), "partial per-cpu boost -> false");
+    CHECK(!hw_eval_cpu_boost(0, 32, 32), "global=0 overrides per-cpu -> off");
+    CHECK(hw_eval_cpu_boost(1, 0, 0), "global=1 with no per-cpu node -> on");
+    CHECK(!hw_eval_cpu_boost(0, 0, 0), "global=0 with no per-cpu node -> off");
+    CHECK(!hw_eval_cpu_boost(-1, 0, 0), "both boost nodes absent -> off");
+
+    /* 2. ctrl_epp_needs_powersave_gov: amd-pstate-epp / intel_pstate unlock */
+    CHECK(ctrl_epp_needs_powersave_gov("amd-pstate-epp\n", "performance\n",
+                                       HW_EPP_BAL_PERF),
+          "amd-pstate-epp + performance gov + bal_perf needs powersave unlock");
+    CHECK(ctrl_epp_needs_powersave_gov("amd-pstate-epp", "performance",
+                                       HW_EPP_POWER),
+          "amd-pstate-epp + performance gov + power needs powersave unlock");
+    CHECK(ctrl_epp_needs_powersave_gov("intel_pstate", "performance",
+                                       HW_EPP_BAL_POWER),
+          "intel_pstate + performance gov + bal_power needs powersave unlock");
+    CHECK(!ctrl_epp_needs_powersave_gov("amd-pstate-epp", "performance",
+                                        HW_EPP_PERF),
+          "target epp=performance needs no governor switch");
+    CHECK(!ctrl_epp_needs_powersave_gov("amd-pstate-epp", "powersave",
+                                        HW_EPP_BAL_PERF),
+          "already powersave needs no governor switch");
+    CHECK(!ctrl_epp_needs_powersave_gov("acpi-cpufreq", "performance",
+                                        HW_EPP_BAL_PERF),
+          "passive acpi-cpufreq never switched to powersave governor");
+    CHECK(!ctrl_epp_needs_powersave_gov("amd-pstate", "performance",
+                                        HW_EPP_BAL_PERF),
+          "passive amd-pstate never switched to powersave governor");
+
+    /* 3. ctrl_thermal_qos_latched: kernel 7.3 processor_thermal cur_state=0 latch */
+    CHECK(ctrl_thermal_qos_latched(5386000, 5386028, 2401000, 0),
+          "FA608PP 2401 MHz latch detected when cpuinfo=5386 and cur_state=0");
+    CHECK(ctrl_thermal_qos_latched(4000000, 5386028, 2401000, 0),
+          "4000 MHz request clamped at 2401 MHz detected");
+    CHECK(ctrl_thermal_qos_latched(0, 5386028, 2401000, 0),
+          "boost-enable probe (req=0) detects 2401 MHz latch");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 5386028, 2401000, 1),
+          "active passive thermal throttle (cur_state=1) is NEVER overridden");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 5386028, 2401000, -1),
+          "missing thermal_cooling node (cur_state=-1) ignored");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 2401000, 2401000, 0),
+          "Quiet boost-off nominal cpuinfo=2401 is not a thermal QoS latch");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 5386028, 5386000, 0),
+          "normal unlatched 5386 MHz is not flagged");
+    CHECK(!ctrl_thermal_qos_latched(4000000, 5386028, 4000000, 0),
+          "intentional 4000 MHz user ceiling is not flagged");
+
+    /* 4. ctrl_classify_tee_err: separate sudo refusal from kernel rejection */
+    CHECK(ctrl_classify_tee_err(EACCES, 1, 0, "") == CPU_W_OK, "rc=0 -> OK");
+    CHECK(ctrl_classify_tee_err(EBUSY, 1, -1, NULL) == CPU_W_KERNEL_BUSY,
+          "direct EBUSY -> KERNEL_BUSY without sudo");
+    CHECK(ctrl_classify_tee_err(EINVAL, 1, -1, NULL) == CPU_W_KERNEL_ERR,
+          "direct EINVAL -> KERNEL_ERR without sudo");
+    CHECK(ctrl_classify_tee_err(EACCES, 0, -1, NULL) == CPU_W_NO_SUDO,
+          "EACCES + no_sudo -> NO_SUDO");
+    CHECK(ctrl_classify_tee_err(
+              EACCES, 1, 1,
+              "tee: /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference: Device or resource busy")
+              == CPU_W_KERNEL_BUSY,
+          "tee EBUSY stderr -> KERNEL_BUSY (not priv denied)");
+    CHECK(ctrl_classify_tee_err(
+              EACCES, 1, 1,
+              "tee: /sys/devices/system/cpu/cpu0/cpufreq/boost: Invalid argument")
+              == CPU_W_KERNEL_ERR,
+          "tee EINVAL stderr -> KERNEL_ERR (not priv denied)");
+    CHECK(ctrl_classify_tee_err(EACCES, 1, 1, "sudo: a password is required")
+              == CPU_W_PRIV_DENIED,
+          "sudo password prompt error -> PRIV_DENIED");
+
+    /* 5. ut_write_via_argv_err captures stderr without shell */
+    {
+        char ebuf[128] = {0};
+        const char *av[] = { "sh", "-c", "cat >/dev/null; echo 'tee: busy' >&2; exit 1", NULL };
+        int rc = ut_write_via_argv_err(av, "power", ebuf, sizeof ebuf);
+        CHECK(rc == 1 && strcmp(ebuf, "tee: busy") == 0,
+              "ut_write_via_argv_err captures trimmed child stderr");
+    }
+}
+
 int main(void)
 {
     check_fan_csv();
@@ -3871,6 +3956,7 @@ int main(void)
     check_boot_memory_and_startup_snap();
     check_smu_native_cputemp_and_volt();
     check_snapshot_topology_v2();
+    check_epp_boost_and_thermal_qos();
 
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);

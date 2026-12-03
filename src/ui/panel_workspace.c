@@ -690,9 +690,10 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
     pw_diff_summary(sum, sumn);
     ut_progress("power: applying");
 
-    /* 1. Platform profile & asusd auto-profiles MUST run BEFORE SMU PPT /
-     * Tctl writes: both platform_profile and ctrl_set_asusd_auto (which
-     * invokes `asusctl profile set`) trigger ASUS EC to reset SMU limits. */
+    /* 1. Platform profile & asusd auto-profiles MUST run BEFORE EPP / boost /
+     * CPU ceilings / SMU PPT / Tctl writes: platform_profile transitions
+     * trigger power-profiles-daemon (governor + per-CPU boost), asusd
+     * (linked EPP), and ASUS EC (SMU limit reset) asynchronously. */
     bool prof_changed = (wm & (PW_W_PROFILE | PW_W_AC | PW_W_BAT)) != 0;
     if (wm & PW_W_PROFILE) {
         if (ctrl_set_profile(hw, (hw_profile_t)g_ui.pwv_profile) != 0)
@@ -709,6 +710,17 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
         if (enf >= 0 && g_ui.pwv_profile != enf)
             strncat(sum, " · asusd will revert (auto on)", sumn - strlen(sum) - 1);
     }
+
+    /* 2. Let power-profiles-daemon / asusd / EC settle after a profile write */
+    if (prof_changed &&
+        (wm & (PW_W_EPP | PW_W_BOOST | PW_W_CPUFREQ | PW_W_CORES |
+               PW_W_PPT_OFF | PW_W_PPT | PW_W_CPUTEMP)))
+        usleep(300000);
+
+    if (wm & PW_W_BOOST) {
+        if (ctrl_set_cpu_boost(hw, g_ui.pwv_cpuboost) != 0)
+            fails++;
+    }
     if (wm & PW_W_EPP) {
         if (ctrl_set_epp(hw, (hw_epp_t)g_ui.pwv_epp) != 0)
             fails++;
@@ -721,14 +733,16 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
             fails++;
         }
     }
-    if (wm & PW_W_BOOST) {
-        if (ctrl_set_cpu_boost(hw, g_ui.pwv_cpuboost) != 0)
-            fails++;
-    }
     int cf_ids[HW_CPU_MAX], cf_vals[HW_CPU_MAX], cf_n = 0;
     cf_capture_staged(hw, cf_ids, cf_vals, &cf_n);
     if (wm & PW_W_CPUFREQ) {
-        if (ctrl_set_cpu_max_mhz(hw, g_ui.pwv_mhz) != 0)
+        int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+        int all_vals[HW_CPU_MAX];
+        for (int i = 0; i < ncpus; i++)
+            all_vals[i] = g_ui.pwv_mhz;
+        if (ncpus <= 0 ||
+            ctrl_apply_cpu_ceilings(hw, hw->cpu_ids, all_vals, ncpus,
+                                    prof_changed) != 0)
             fails++;
     }
     if (cf_n > 0) {
@@ -737,10 +751,6 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
         cf_apply_list(hw, cf_ids, cf_vals, cf_n, &cfails);
         fails += cfails;
     }
-
-    /* 2. Settle EC profile transition before applying SMU PPT / Tctl caps */
-    if (prof_changed && (wm & (PW_W_PPT_OFF | PW_W_PPT | PW_W_CPUTEMP)))
-        usleep(250000);
 
     if (wm & PW_W_PPT_OFF) {
         if (g_ui.pwv_ppt_off ? ctrl_ppt_off(hw) != 0 : ctrl_ppt_restore(hw) != 0)

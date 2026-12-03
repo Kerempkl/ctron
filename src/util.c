@@ -144,9 +144,18 @@ int ut_write_file(const char *path, const char *val)
         return -1;
     size_t len = strlen(val);
     int ok = (fwrite(val, 1, len, f) == len) && (fflush(f) == 0);
+    int saved = ok ? 0 : errno;
     /* fclose always runs — a failed write must not leak the fd. */
-    ok = (fclose(f) == 0) && ok;
-    return ok ? 0 : -1;
+    if (fclose(f) != 0) {
+        if (ok)
+            saved = errno;
+        ok = 0;
+    }
+    if (!ok) {
+        errno = saved ? saved : EIO;
+        return -1;
+    }
+    return 0;
 }
 
 int ut_write_bin(const char *path, const void *data, size_t len)
@@ -190,35 +199,53 @@ __attribute__((weak)) int ut_sudo_fallback_allowed(void)
     return 1;
 }
 
-int ut_write_bytes_via_argv(const char *const argv[], const void *data,
-                            size_t len)
+static int write_bytes_via_argv_impl(const char *const argv[], const void *data,
+                                     size_t len, char *err_out, size_t err_n)
 {
+    if (err_out && err_n > 0)
+        err_out[0] = '\0';
     if (!argv || !argv[0] || (!data && len > 0))
         return -1;
     int fds[2];
     if (pipe2(fds, O_CLOEXEC) != 0)
         return -1;
-    pid_t pid = fork();
-    if (pid < 0) {
+    int efds[2] = { -1, -1 };
+    bool cap_err = (err_out != NULL && err_n > 0);
+    if (cap_err && pipe2(efds, O_CLOEXEC) != 0) {
         close(fds[0]);
         close(fds[1]);
         return -1;
     }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        if (cap_err) {
+            close(efds[0]);
+            close(efds[1]);
+        }
+        return -1;
+    }
     if (pid == 0) {
-        /* child: stdin = pipe read end, output dropped */
+        /* child: stdin = pipe read end, stdout dropped, stderr optional */
         if (dup2(fds[0], STDIN_FILENO) < 0)
             _exit(127);
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) {
             dup2(devnull, STDOUT_FILENO);
-            dup2(devnull, STDERR_FILENO);
+            if (!cap_err)
+                dup2(devnull, STDERR_FILENO);
             if (devnull > STDERR_FILENO)
                 close(devnull);
         }
+        if (cap_err && dup2(efds[1], STDERR_FILENO) < 0)
+            _exit(127);
         execvp(argv[0], (char *const *)argv);
         _exit(127);
     }
     close(fds[0]);
+    if (cap_err)
+        close(efds[1]);
     /* A child that exits before reading would SIGPIPE us — survive it
      * and let the exit status decide (the ignore window is one write). */
     struct sigaction ign, old;
@@ -239,6 +266,32 @@ int ut_write_bytes_via_argv(const char *const argv[], const void *data,
     close(fds[1]);
     sigaction(SIGPIPE, &old, NULL);
 
+    if (cap_err) {
+        size_t eoff = 0;
+        char drain[256];
+        for (;;) {
+            ssize_t r = read(efds[0], drain, sizeof drain);
+            if (r < 0) {
+                if (errno == EINTR)
+                    continue;
+                break;
+            }
+            if (r == 0)
+                break;
+            if (eoff + 1 < err_n) {
+                size_t cp = (size_t)r;
+                if (cp > err_n - 1 - eoff)
+                    cp = err_n - 1 - eoff;
+                memcpy(err_out + eoff, drain, cp);
+                eoff += cp;
+            }
+        }
+        close(efds[0]);
+        err_out[eoff] = '\0';
+        while (eoff > 0 && (err_out[eoff - 1] == '\n' || err_out[eoff - 1] == '\r'))
+            err_out[--eoff] = '\0';
+    }
+
     int st;
     pid_t w;
     do {
@@ -249,9 +302,22 @@ int ut_write_bytes_via_argv(const char *const argv[], const void *data,
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
+int ut_write_bytes_via_argv(const char *const argv[], const void *data,
+                            size_t len)
+{
+    return write_bytes_via_argv_impl(argv, data, len, NULL, 0);
+}
+
 int ut_write_via_argv(const char *const argv[], const char *data)
 {
-    return ut_write_bytes_via_argv(argv, data, data ? strlen(data) : 0);
+    return write_bytes_via_argv_impl(argv, data, data ? strlen(data) : 0, NULL, 0);
+}
+
+int ut_write_via_argv_err(const char *const argv[], const char *data,
+                          char *err_out, size_t err_n)
+{
+    return write_bytes_via_argv_impl(argv, data, data ? strlen(data) : 0,
+                                     err_out, err_n);
 }
 
 static bool s_priv_denied;
@@ -266,20 +332,26 @@ int ut_priv_write(const char *path, const char *val)
         return 0;
     int saved_err = errno;
     bool perm_err = (saved_err == EACCES || saved_err == EPERM);
+    if (!perm_err) {
+        errno = saved_err;
+        return -1;
+    }
 
     if (!ut_sudo_fallback_allowed()) {
-        if (perm_err)
-            ut_priv_denied_mark();
+        ut_priv_denied_mark();
         return -1;
     }
 
     /* No shell anywhere in the chain: the value rides a pipe into
      * `timeout 3 sudo -n tee <path>` exec'd as a pure argv vector, so
      * quotes and metacharacters in path or value are never parsed. */
+    char errbuf[256];
     const char *av[] = { "timeout", "-k1", "3", "sudo", "-n", "tee", path, NULL };
-    if (ut_write_via_argv(av, val) == 0)
+    if (ut_write_via_argv_err(av, val, errbuf, sizeof errbuf) == 0)
         return 0;
-    if (perm_err)
+    /* Only mark privilege-denied if sudo itself refused; if stderr begins
+     * with "tee:", sudo succeeded and the kernel driver rejected the value. */
+    if (strncmp(errbuf, "tee:", 4) != 0 && !strstr(errbuf, "\ntee:"))
         ut_priv_denied_mark();
     return -1;
 }

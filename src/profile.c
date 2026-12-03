@@ -920,8 +920,8 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
     bool profile_switched = false;
     bool freq_settled = false;
 
-    /* 1. Platform / asusd auto-profiles first so EC transitions never
-     *    clobber CPU ceilings or SMU PPT / Tctl written afterward. */
+    /* 1. Platform / asusd auto-profiles first so EC / power-profiles-daemon /
+     *    asusd transitions never clobber CPU boost, EPP, ceilings, or SMU PPT. */
     for (int i = 0; i < plan->n_steps; i++) {
         const profile_step_t *st = &plan->steps[i];
         if (st->kind != PSTEP_CMD || !is_prof_step(st->key))
@@ -933,6 +933,25 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
             failed++;
         } else {
             profile_switched = true;
+        }
+    }
+
+    if (profile_switched) {
+        usleep(300000);
+        freq_settled = true;
+    }
+
+    /* 1b. Apply cpu-boost BEFORE CPU frequency ceilings so `cpu-boost = on`
+     *     opens `cpuinfo_max_freq` before `scaling_max_freq` is written. */
+    for (int i = 0; i < plan->n_steps; i++) {
+        const profile_step_t *st = &plan->steps[i];
+        if (st->kind != PSTEP_CMD || !ut_ascii_ieq(st->key, "cpu-boost"))
+            continue;
+        char serr[128] = "";
+        if (cmd_run(hw, st->key, st->val, serr, sizeof(serr)) != 0) {
+            ut_log("snapshot '%s': step '%s' failed (%s)",
+                   name, st->key, serr);
+            failed++;
         }
     }
 
@@ -988,10 +1007,11 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
         }
     }
 
-    /* 3. Non-profile, non-freq, non-SMU commands. */
+    /* 3. Non-profile, non-cpu-boost, non-freq, non-SMU commands. */
     for (int i = 0; i < plan->n_steps; i++) {
         const profile_step_t *st = &plan->steps[i];
         if (st->kind != PSTEP_CMD || is_prof_step(st->key) ||
+            ut_ascii_ieq(st->key, "cpu-boost") ||
             ut_ascii_ieq(st->key, "freq") || is_smu_step(st->key))
             continue;
         /* avoid needless sudo nvidia-smi -rgc if GPU is already unlocked */

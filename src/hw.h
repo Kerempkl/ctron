@@ -469,6 +469,16 @@ const char *hw_aura_effects_label(const hw_state_t *hw, char *out, size_t n);
 /* true when `id` is a present cpu (kernel numbering, hw->cpu_ids) */
 bool hw_cpu_present(const hw_state_t *hw, int id);
 
+/* Pure: combine global /sys/devices/system/cpu/cpufreq/boost (-1 absent,
+ * 0/1 state) with per-policy /sys/devices/system/cpu/cpuN/cpufreq/boost
+ * counts (`power-profiles-daemon` toggles per-policy boost on Quiet while
+ * leaving global boost at 1). Unit-tested. */
+bool hw_eval_cpu_boost(int global_boost, int per_cpu_seen, int per_cpu_on);
+
+/* Live read of effective CPU boost across global + per-policy sysfs nodes.
+ * Sets *known_out (when non-NULL) to true if at least one boost node exists. */
+bool hw_cpu_boost_read_live(const hw_state_t *hw, bool *known_out);
+
 /* Pure physical-core lookups over hw->core_* (returns -1 / `cpu_id` when
  * hw->topo_odd or `core_n <= 0` or `cpu_id` is not part of a known core):
  *   hw_cpu_to_core   : physical core index 0..core_n-1, or -1

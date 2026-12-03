@@ -15,6 +15,11 @@ FA507NVR / NixOS pass (kernel 6.18 without asus-armoury, asusd 6.3.7,
 Hyprland, kitty).
 
 ### Fixed
+- **EPP `-EBUSY` governor lock, per-CPU `boost` divergence & kernel `7.3.6` `2401 MHz` `processor_thermal` QoS latch (`src/util.{h,c}`, `src/hw.{h,c}`, `src/control.{h,c}`, `src/profile.c`, `src/modes.c`, `src/ui/panel_workspace.c`, `contrib/ctron.tmpfiles.conf`, `SECURITY.md`):**
+  - `ctrl_set_epp()` now unlocks `scaling_governor` from `"performance"` to `"powersave"` on `amd-pstate-epp` / `intel_pstate` before writing non-`performance` EPP hints (resolving `power-profiles-daemon` locking EPP on `Performance`) and verifies read-back across all present CPUs.
+  - `hw_cpu_boost_read_live()` and `ctrl_set_cpu_boost()` now reconcile global `/sys/devices/system/cpu/cpufreq/boost` with per-policy `cpuN/cpufreq/boost` (ordering global `1` before per-CPU `1` so `store_local_boost` never fails with `-EINVAL`), and `hw_init()` / `cpu_limits_sweep()` also read `amd_pstate_max_freq` so `cpu_mhz_max` (`5386 MHz`) is known even when launched under `Quiet`.
+  - `ctrl_apply_cpu_ceilings()`, `ctrl_set_cpu_max_mhz_list()`, and `ctrl_set_cpu_boost(true)` detect and clear stale `drivers/acpi/processor_thermal.c` `cur_state = 0` `FREQ_QOS_MAX` latches (`2401 MHz` after passive cooling or suspend/resume under `power-saver`) by refreshing `/sys/devices/system/cpu/cpuN/firmware_node/thermal_cooling/cur_state` with `"0"` when `cur_state == 0` and `scaling_max_freq < min(requested, cpuinfo_max_freq)` (never overriding active passive throttling `cur_state > 0`).
+  - `sysfs_write_paths()` / `ut_write_via_argv_err()` classify `tee:` kernel rejections (`-EBUSY` / `-EINVAL`) separately from `sudo:` refusals, eliminating the 32× per-CPU `sudo` fallback storm and false exit-code `3` privilege-denial flags, and `1 Power` / `.ctr` / `mode` applies settle `300 ms` after profile switches and apply `cpu-boost` before `freq`.
 - **Same-profile writes no longer switch the custom fan curves off.**
   asus-wmi disables both curves on every throttle-policy write and asusd
   restores them only on a real profile change, so `--profile performance`

@@ -27,6 +27,23 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
                             const int *mhz_vals, int n, bool profile_switched);
 int ctrl_set_cpu_boost(hw_state_t *hw, bool on);
 
+/* Pure classification & policy helpers for cpufreq/EPP/thermal QoS writes
+ * (unit-tested in tests/test_core.c): */
+typedef enum {
+    CPU_W_OK = 0,
+    CPU_W_NO_SUDO,      /* blocked by write_pref=no sudo */
+    CPU_W_PRIV_DENIED,  /* EACCES/EPERM and sudo -n refused */
+    CPU_W_KERNEL_BUSY,  /* kernel returned EBUSY (governor/policy lock) */
+    CPU_W_KERNEL_ERR,   /* kernel rejected value (EINVAL/EIO/ENOENT) */
+} cpu_write_err_t;
+
+cpu_write_err_t ctrl_classify_tee_err(int direct_errno, int sudo_allowed,
+                                      int rc, const char *stderr_msg);
+bool ctrl_epp_needs_powersave_gov(const char *driver, const char *governor,
+                                  hw_epp_t target);
+bool ctrl_thermal_qos_latched(int req_khz, int info_khz,
+                              int scaling_max_khz, int cooling_cur_state);
+
 /* ---- power ------------------------------------------------------------ */
 
 /* Where the PPT range came from, best first. */
