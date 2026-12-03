@@ -342,7 +342,12 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   çıkış). Kod gardları: body_h < 10 → telemetri katlanır; lw [30,
   W-20] taban/tavan → W/2; split clamp; h ≤ 0 dikdörtgenlerde çizim
   döngüsü hiç dönmez; ui_putln genişlik-1 dersi. Overlay'ler aynı
-  ui_layout tek noktadan.*
+  ui_layout tek noktadan.* *Güncelleme 12-04: çalışırken resize
+  (v0.15.1: SIGWINCH → `NCKEY_RESIZE`) ve terminal ölümünde temiz çıkış
+  (`NCKEY_EOF`) `make tuitest`'te kalıcı: `flow_live_resize` (160×50 →
+  80 kolon → geri: ray kapanır, yine açılır) ve `flow_terminal_hangup`.
+  Kalan: resize'tan sonra eski düzen bir poll aralığı ekranda kalıyor
+  (`NEXT.md` açık bulgu).*
 - [x] **F4. UTF-8 genişlik/yerel metin** — toupper tr_TR 'i'→'WRiTE' dersi;
   çok baytlı karakter hücre sınırlarını bölüyor mu; tablo hizası.
   *Denetim 11-17: ağaçta toupper çağrısı YOK — tek eşleşme

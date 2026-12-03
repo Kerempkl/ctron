@@ -5,7 +5,68 @@
 
 ---
 
-## Latest session — 2026-12-04 (`v0.15.1` release: the four verified open findings closed)
+## Latest session — 2026-12-04 (Smoke coverage for the terminal fixes; a `v0.15.1` regression found and fixed)
+
+**ZCode / GLM 5.4 / Kerempkl / FA608PP** — the user asked for further
+work one job at a time. The job was to make the `v0.15.1` resize and
+terminal-hangup fixes permanent in `make tuitest`; running the whole
+suite then turned up two things that were on no list.
+
+- **Smoke flows (`0c3b1fc`, `scripts/tui_smoke.py`):** `flow_live_resize`
+  (160×50 → 80 columns → back; the left rail collapses into inline top
+  tabs and returns), `flow_terminal_hangup` (the terminal closes →
+  clean exit within 5 s; `v0.15.0` spun forever) and `flow_poll_ceiling`
+  (`poll_ms = 2000`: neither leaves nor spins). Each flow was checked
+  against a planted regression: removing the SIGWINCH handler fails the
+  first, disabling the `NCKEY_EOF` branch the second, restoring the old
+  deadline code (with or without the streak guard) the third. Flow
+  substrings after the binary path select a subset. The suite is 18
+  flows, 76 checks.
+- **A `v0.15.1` regression, fixed in `5263f4c`:** with `poll_ms = 2000`
+  (the largest value the settings accept) the TUI left on its own about
+  one second after start. Root cause, proven with a standalone C test:
+  the main loop added the poll interval to `tv_nsec` and carried once, so
+  at 2000 ms the field stayed above one second and every
+  `notcurses_get()` failed with `EINVAL` and returned at once. Through
+  `v0.15.0` that setting made the TUI spin at 100 % of one core
+  (measured on the old code: 249 of 250 ticks in 2.5 s); the
+  error-streak guard added in `v0.15.1` turned the spin into a clean
+  exit. `ut_ts_add_ms()` now puts whole seconds into `tv_sec` first
+  (unit-tested for every interval) and `flow_poll_ceiling` keeps it so.
+  **`v0.15.1` is pushed and carries the regression**; the fix is on
+  `main` and wants a patch release.
+- **`flow_snapshots` depended on live state (fixed in `0c3b1fc`):** the
+  suite had passed earlier tonight only because the machine was in
+  `Performance` with an `Ice` keyboard. In `Quiet` the value `— (skip)`
+  shares its `i` cell with the live `Quiet`, the differential renderer
+  does not re-emit it and the needle never appears; the colour row
+  stepped once assuming the live colour was `Ice`. It now judges a full
+  repaint and types the colour.
+- **Harness lessons (also in `NEXT.md`):** a reader blocked in
+  `read(master)` keeps the pty open after `close()` — the hangup only
+  arrived with the TUI's next output (0.7–2.9 s; `cat` never saw EOF) —
+  so the reader polls before each read; the harness child has no
+  controlling terminal, so `Session.resize()` delivers SIGWINCH itself;
+  notcurses answers every resize with one full repaint of the screen as
+  it stands, which `Session.repaint()` uses to obtain a complete frame.
+- **Verified, left open (`NEXT.md`):** after a resize the old layout is
+  repainted at the new size and stays until the next poll tick — about
+  300 ms at the default interval, 2 s at `poll_ms = 2000`. A zero-wait
+  loop iteration after a resize would close it.
+- **Verification:** `make` / `HARDEN=1 LTO=1` / `CC=clang` 0 warnings;
+  `make test` green in all four builds (UBSan+LSan through env
+  `CFLAGS`/`LDFLAGS`); `clang --analyze` 0 findings on `util.c` and
+  `ui.c`; `nm -u` still zero `popen`/`pclose`/`system`; `make tuitest`
+  all 18 flows green in four consecutive runs after the last change;
+  `make check-help`, `make check-version` (`0.15.1`).
+- **Next:** cut `v0.15.2` for the regression (release commit + tag; push
+  is the user's), then `v0.16.0`.
+
+Signed: **GLM 5.4** — smoke coverage, `poll_ms = 2000` regression fix.
+
+---
+
+## Previous session — 2026-12-04 (`v0.15.1` release: the four verified open findings closed)
 
 **ZCode / GLM 5.4 / Kerempkl / FA608PP** — reviewed the open-work state
 (`NEXT.md` open findings + `[Unreleased]` CHANGELOG holding the 12-03

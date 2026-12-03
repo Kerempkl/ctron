@@ -127,6 +127,18 @@ kimliği v2 tamamlandı):
 - `daeboard` daemon-taraflı işler (soket efekt komutları, NixOS unit, AUR) —
   daemon repo'sunda yaşar, ctron'da değil
 
+## Kodu doğrulanmış açık bulgu (2026-12-04)
+
+- **Resize'tan sonra eski düzen bir poll aralığı ekranda kalıyor**
+  (`src/ui/ui.c` ana döngü; ölçüldü): SIGWINCH → `NCKEY_RESIZE` ile uygulama
+  önce eski boyutta yeniden çizer, `notcurses_render` geometri değişimini o
+  anda fark eder ve bu **eski düzeni yeni boyutta tam yeniden basar**; doğru
+  düzen ancak sonraki `notcurses_get` zaman aşımından sonra çizilir —
+  varsayılan `poll_ms=250`'de ~300 ms, `poll_ms=2000`'de 2 s. Öneri:
+  resize'u izleyen yinelemede bekleme yapma (sıfır zaman aşımı) ya da
+  `NCKEY_RESIZE`'ta düzlemi hemen yeni boyuta al. Doğrulama:
+  `flow_live_resize`'a "sekmeler N ms içinde" zamanlaması eklenebilir.
+
 ## Teknik dersler (tekrar etme)
 
 - TUI'de `setlocale(LC_ALL, "")` sonrası **`setlocale(LC_NUMERIC, "C")`**
@@ -138,8 +150,25 @@ kimliği v2 tamamlandı):
 - Notcurses'te terminal ölünce (kapalı pty, ssh düşüşü) `notcurses_get`
   her çağrıda **anında** `NCKEY_EOF` döndürür; drain döngüsü EOF'u dışlamazsa
   %100 CPU ile sonsuz döner (12-04'te pty'de kanıtlandı). `NCKEY_RESIZE`
-  için `NCOPTION_NO_WINCH_SIGHANDLER` konmamalı — SIGWINCH anında tam
-  yeniden çizim getirir.
+  için `NCOPTION_NO_WINCH_SIGHANDLER` konmamalı: notcurses her
+  `notcurses_render`'da geometriyi zaten yeniden okur (işleyicisiz de bir
+  poll aralığı sonra uyar), SIGWINCH işleyicisi anında yeniden çizim ve tam
+  bir yeniden basım getirir.
+- Ana döngünün bekleme süresi `ut_ts_add_ms()` ile hesaplanır: `tv_nsec`'e
+  milisaniye ekleyip **bir kez** taşımak `poll_ms=2000`'de geçersiz timespec
+  bırakır → `pthread_cond_timedwait` EINVAL → `notcurses_get` anında `-1`.
+  v0.15.0'a kadar bu %100 CPU boş dönüşüydü, v0.15.1'de (seri koruması) 1
+  saniyede kendi kendine çıkışa döndü. Ayar aralığının uç değerlerini testte
+  koş (`flow_poll_ceiling`: `poll_ms=2000`).
+- Smoke harness: `read(master)`'da bloklu okuyucu pty'nin son referansını
+  tutar — `os.close(master)` terminali öldürmez, TUI EOF'u ancak bir sonraki
+  çıktıyla görür; okuyucu her okumadan önce `poll` yapar. Harness çocuğu
+  `setsid` ile açılır (denetimli terminal yok) → SIGWINCH'i kernel değil
+  `Session.resize()` gönderir.
+- Smoke iğneleri canlı duruma bağlı olmasın: değişmeyen hücre akışa girmez
+  (canlı profil `Quiet` iken `— (skip)`'in `i`'si yerinde kalır, iğne hiç
+  görünmez); tam kare gerekirse `Session.repaint()`. Adım atılan (`l`) değil
+  kesin yazılan (`e`) değerleri kullan.
 - `Makefile`'da `.o` hedefleri header'lara bağımlı olmalı (struct kayması).
 - PPT sysfs okuma bu makinede stale (`0`/`5`) → `--` bas, asla uydurma.
 - `gpu_metrics` u32@28 watt değil gfx **aktivitesi** (yüzde-yüzde-bir) —
@@ -197,7 +226,8 @@ kimliği v2 tamamlandı):
 
 ```bash
 make && make test && ./build/ctron --doctor && ./build/ctron --status
-make tuitest                     # scripts/tui_smoke.py (pty responder)
+make tuitest                     # scripts/tui_smoke.py (pty responder); 18 akış
+python3 scripts/tui_smoke.py build/ctron resize hangup   # yalnız adı eşen akışlar
 make comptest                    # bash/zsh/fish tamamlamaları
 make check-version               # sürüm kopyaları eşleşiyor mu
 make check-help                  # README bayrak bloğu == ctron --help

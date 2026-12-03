@@ -11,6 +11,13 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ## [Unreleased]
 
+### Added
+- **The TUI smoke test covers live resize, terminal hangup and the largest poll interval (`scripts/tui_smoke.py`):** `flow_live_resize` resizes the pty under the running TUI (160×50 → 80 columns → back): the left rail collapses into inline top tabs and returns. `flow_terminal_hangup` closes the terminal and expects a clean exit within 5 s (through `v0.15.0` the TUI spun forever). `flow_poll_ceiling` runs the TUI at `poll_ms = 2000` and fails if it leaves on its own or spins. Each flow was checked against a planted regression. Flow substrings after the binary path select a subset (`scripts/tui_smoke.py build/ctron resize hangup`); the suite is 18 flows and 76 checks.
+
+### Fixed
+- **TUI leaving on its own about one second after start with `poll_ms = 2000` (`src/util.{h,c}`, `src/ui/ui.c`, `tests/test_core.c`) — a `v0.15.1` regression.** The main loop built its wait deadline by adding the poll interval to `tv_nsec` and carrying once. At the largest interval the settings allow (2000 ms) that left `tv_nsec` above one second, so every `notcurses_get()` failed with `EINVAL` and returned at once. Through `v0.15.0` the same setting made the TUI spin at 100 % of one core; the error-streak guard added in `v0.15.1` turned that into a clean exit. The deadline is now built by `ut_ts_add_ms()` (whole seconds first, so one carry always suffices; unit-tested for every interval).
+- **`flow_snapshots` in the smoke test depended on the machine's live state:** it looked for `(skip)` in the differential output, which never contains the needle while the live profile is `Quiet` (the shared `i` cell is not re-emitted), and stepped the keyboard colour assuming the live one was `Ice`. It now judges a full repaint and types the colour, so `make tuitest` passes with a `Quiet` profile and a red keyboard as well.
+
 ### Documentation
 - `NEXT.md` 9 closed: `contrib/PKGBUILD` was built for the first time from
   the real tag source (`git+https://…#tag=v0.15.1`, `makepkg -f`, build
