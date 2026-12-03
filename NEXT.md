@@ -16,7 +16,7 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.15.0`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.15.1`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
@@ -65,8 +65,10 @@ kimliği v2 tamamlandı):
      sorunsuz küçülmeli); (c) `/sys/class/hwmon` içinde `amd_energy` varlığı.
 3. **FA507NVR / Hyprland'de TUI mouse:** Bilinen açık (v1 edge-tab geçmişi;
    `README.md` Display backends → Hyprland handoff state).
-4. **FA608PP kalan saha testleri:** Post-OCCT kernel clamp → reboot → yeniden
-   test; fırsat çıkarsa harici monitör takılıyken KDE çok-ekran listesi.
+4. **FA608PP kalan saha testleri:** Post-OCCT `2401 MHz` kernel clamp'i
+   artık reboot'sız açılıyor (12-03 düzeltmesi canlı kanıtlı:
+   `./build/ctron --freq 5386` stale `cur_state=0` QoS kilidini temizledi);
+   kalan: fırsat çıkarsa harici monitör takılıyken KDE çok-ekran listesi.
 5. **FA507NVR aura doğrulaması (Arcioth):** TUF aura arayüzü asusctl 6.x
    şemasıyla okunuyor (`/xyz/ljones/aura/tuf`, D-Bus; yedek
    `/etc/asusd/aura_tuf.ron` — NixOS'ta yol aynı mı?). `aura_support.ron` FA507
@@ -106,27 +108,6 @@ kimliği v2 tamamlandı):
     oluşturulmalı; Release sayfaları açılmadı (tag'ler origin'de, `gh` kurulu
     değil).
 
-## Kodu doğrulanmış açık bulgular (2026-11-26)
-
-Bunlar 11-23 ikinci taramasından ya da v0.14 turunda koda karşı doğrulandı;
-hepsi **açık**:
-
-- **`--dry-run` yıkıcı alt komutlarda yok sayılıyor:** `snapshot delete`,
-  `fancurve delete`, `mode add` ve `mode delete` `dry_run`'a bakmadan uygular
-  (`src/main.c`: `cmd_profile`, `cmd_fancurve`, `cmd_mode`). Yani
-  `ctron snapshot delete x --dry-run` gerçekten siler. Tamamlamalar bu yüzden
-  `--dry-run`'ı yalnız `apply`'da öneriyor. Öneri: `--dry-run` iken bu alt
-  komutlar "would delete …" yazsın ve dokunmasın.
-- **`--ppt on` kayıtlı değer yoksa sessizce hiçbir şey yapmıyor**
-  (`ctrl_ppt_restore`: kayıt yoksa olay günlüğüne yazıp `0` döner, CLI'ya
-  hiçbir şey basılmaz).
-- **`--tui` terminalsiz çıkış kodu 1**, argsız terminalsiz başlatma ise 2
-  (sözleşme "2 = kullanım hatası" diyor).
-- **Canlı resize takip edilmiyor** (`NCOPTION_NO_WINCH_SIGHANDLER`, SIGWINCH
-  işleyici yok → `NCKEY_RESIZE` dalı ölü) ve **stdin kapanınca ana döngü
-  boş dönebiliyor** (`src/ui/ui.c`, `key == -1 → continue`; 11-23'te ölçüldü,
-  kod aynı) — `REVIEW.md` 2.4 / v0.15.0 kapsamı.
-
 ## Bilinçli park (tek liste — `README.md` Roadmap ile eş güncellenir)
 
 - Waybar renk senkronu (v1 özelliği, v2'de bilinçli yok; `--json` çözecek)
@@ -152,6 +133,11 @@ hepsi **açık**:
   Hyprland 0.55+: `keyword monitor` no-op, `hl.monitor` eval kullan.
 - `amd-pstate`'te her CPU'nun politikası ayrı → cpufreq yazımı `cpu0..cpuN`.
 - `NCKEY_ESC == 0x1b`; onu stray-CSI filtresine sokma. Quit yalnız `q`/`Q`.
+- Notcurses'te terminal ölünce (kapalı pty, ssh düşüşü) `notcurses_get`
+  her çağrıda **anında** `NCKEY_EOF` döndürür; drain döngüsü EOF'u dışlamazsa
+  %100 CPU ile sonsuz döner (12-04'te pty'de kanıtlandı). `NCKEY_RESIZE`
+  için `NCOPTION_NO_WINCH_SIGHANDLER` konmamalı — SIGWINCH anında tam
+  yeniden çizim getirir.
 - `Makefile`'da `.o` hedefleri header'lara bağımlı olmalı (struct kayması).
 - PPT sysfs okuma bu makinede stale (`0`/`5`) → `--` bas, asla uydurma.
 - `gpu_metrics` u32@28 watt değil gfx **aktivitesi** (yüzde-yüzde-bir) —

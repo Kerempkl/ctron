@@ -9,9 +9,14 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
-## [Unreleased]
+## [0.15.1] — 2026-12-04
 
 ### Fixed
+- **`--dry-run` is no longer ignored by the destructive subcommands (`src/main.c`, `man/ctron.1`, `README.md`, `completions/`, `scripts/completion_test.py`):**
+  `snapshot delete <name> --dry-run`, `fancurve delete <name> --dry-run`, `mode add … --dry-run` and `mode delete <name> --dry-run` now validate exactly like the real run (bad name/steps, table full, missing entry) and print `dry-run: would delete/add …` without touching any file; real `snapshot|fancurve delete` failures print an honest error instead of exiting 1 silently. `--help`/synopsis annotate the widened scope (`apply|delete [--dry-run]`), the man page documents it per subcommand, and bash/zsh/fish now offer `--dry-run` after `delete` (and `mode add|delete`) — `make comptest` grew to 63 checks per shell.
+- **`--ppt on` with nothing to restore is no longer a silent no-op (`src/cmds.c`, `tests/test_core.c`):** without same-boot saved limits it refuses with `ppt on: nothing to restore (no limits applied this boot — set Q45/B60/P80 or spl,sppt,fppt)` and exit 1, with the same verdict under `--dry-run` (the `1 Power` row keeps its event-log behavior).
+- **`--tui` without a terminal now exits 2 (`src/main.c`, `man/ctron.1`):** a usage error like the no-argument path, per the documented exit-code contract.
+- **Live terminal resize + the stdin-death spin (`src/ui/ui.c`):** `NCOPTION_NO_WINCH_SIGHANDLER` is gone, so a live resize arrives as `NCKEY_RESIZE` and the whole layout redraws immediately (pty-verified: content past the old 100th column right after the signal). When the terminal goes away (closed pty, ssh drop) notcurses delivers `NCKEY_EOF` on every call — the input drain now leaves through the clean shutdown path instead of spinning at 100 % CPU forever (pty-verified: self-exit in 0.2 s, exit 0), and a 100-streak of `notcurses_get()` error returns exits gracefully too.
 - **EPP `-EBUSY` governor lock, per-CPU `boost` divergence & kernel `7.3.6` `2401 MHz` `processor_thermal` QoS latch (`src/util.{h,c}`, `src/hw.{h,c}`, `src/control.{h,c}`, `src/profile.c`, `src/modes.c`, `src/ui/panel_workspace.c`, `contrib/ctron.tmpfiles.conf`, `SECURITY.md`):**
   - `ctrl_set_epp()` now unlocks `scaling_governor` from `"performance"` to `"powersave"` on `amd-pstate-epp` / `intel_pstate` before writing non-`performance` EPP hints (resolving `power-profiles-daemon` locking EPP on `Performance`) and verifies read-back across all present CPUs.
   - `hw_cpu_boost_read_live()` and `ctrl_set_cpu_boost()` now reconcile global `/sys/devices/system/cpu/cpufreq/boost` with per-policy `cpuN/cpufreq/boost` (ordering global `1` before per-CPU `1` so `store_local_boost` never fails with `-EINVAL`), and `hw_init()` / `cpu_limits_sweep()` also read `amd_pstate_max_freq` so `cpu_mhz_max` (`5386 MHz`) is known even when launched under `Quiet`.

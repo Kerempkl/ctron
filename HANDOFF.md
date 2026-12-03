@@ -5,7 +5,71 @@
 
 ---
 
-## Latest session — 2026-12-03 (Fix & live FA608PP verification: EPP `-EBUSY` unlock, per-CPU `boost` sync & `2401 MHz` `processor_thermal` QoS unlatch)
+## Latest session — 2026-12-04 (`v0.15.1` release: the four verified open findings closed)
+
+**ZCode / GLM 5.3 / Kerempkl / FA608PP** — reviewed the open-work state
+(`NEXT.md` open findings + `[Unreleased]` CHANGELOG holding the 12-03
+EPP/boost/QoS fixes), then closed the four code-verified findings and cut
+**`v0.15.1`** as one PATCH over `v0.15.0`:
+
+- **`--dry-run` honoured by destructive subcommands (`src/main.c`):**
+  `snapshot|fancurve delete <name> --dry-run` validate existence and print
+  `dry-run: would delete …` without touching the file; `mode add …
+  --dry-run` validates name/steps/duplicates/table and prints what would be
+  added; `mode delete <name> --dry-run` validates existence. Real
+  `snapshot|fancurve delete` failures now print an honest error instead of
+  exiting 1 silently. Help lines updated to `apply|delete [--dry-run]`
+  (README block byte-identical, `make check-help`), man page synopsis +
+  per-subcommand wording updated, and bash/zsh/fish now offer `--dry-run`
+  after `delete` and `mode add|delete` (`make comptest` grew 61 → 63 checks
+  per shell, all green).
+- **`--ppt on` honesty (`src/cmds.c` + `check_ppt_on_honesty` in
+  `tests/test_core.c`):** with no same-boot saved limits it now refuses with
+  `ppt on: nothing to restore …` (exit 1) — same verdict under `--dry-run`;
+  the `1 Power` row keeps its event-log behavior (`ctrl_ppt_restore`
+  untouched).
+- **`--tui` without a terminal exits 2** (usage error, matching the
+  no-argument path; man EXIT STATUS updated).
+- **Live resize + terminal-death exit (`src/ui/ui.c`):** dropped
+  `NCOPTION_NO_WINCH_SIGHANDLER` (present since the v2 rewrite, never a
+  deliberate choice) so a live resize arrives as `NCKEY_RESIZE` and the
+  layout redraws immediately — pty-verified: content past the old 100th
+  column right after `TIOCSWINSZ` + SIGWINCH. Root-caused the stdin-death
+  behavior against the notcurses 3.0.17 source (`src/lib/in.c`): once the
+  pty dies its input thread sets `stdineof`, and `internal_get()` then
+  returns `NCKEY_EOF` **immediately on every call** — the drain loop
+  (`while key != -1 && key != 0`) spun at 100 % CPU forever and never
+  returned to the `s_term_flag` check. The loop now treats `NCKEY_EOF` as
+  terminal death and leaves through the clean shutdown path, the drain
+  excludes it, and a 100-streak of `-1` error returns also exits
+  gracefully. Pty-verified end to end: closing the master now self-exits in
+  0.2 s with exit 0 (before: infinite 100 % CPU spin). Diagnostic lesson
+  recorded in `NEXT.md`: a responder-less pty hangs *inside
+  `notcurses_init`* (the known AGENTS.md harness trap) — the earlier
+  "blocked in futex forever" reading was that artifact, not the real
+  failure mode.
+- **Verification:** `make` / `HARDEN=1 LTO=1` / `CC=clang` 0 warnings;
+  `make test` green in all four builds (incl. UBSan+LSan through env
+  `CFLAGS`/`LDFLAGS`); `clang --analyze` 0 findings on the modified units;
+  `nm -u build/ctron` still zero `popen`/`pclose`/`system`; `make tuitest`
+  all flows PASS; `make comptest` 3 × 63/63; `make check-help`;
+  `make check-version` green on `0.15.1`; `groff -man -z -ww` clean; 11-point
+  live CLI verification of the dry-run/ppt/tui fixes against a sandbox
+  config; live `--status`/`--doctor` honest.
+- **Release (`v0.15.1`):** `VERSION`, README badge, `flake.nix`,
+  `contrib/PKGBUILD` and the `CHANGELOG.md [0.15.1] — 2026-12-04` heading
+  in one release commit (carrying the 12-03 EPP/boost/QoS fixes from
+  `[Unreleased]` plus today's four), `NEXT.md` open-findings section closed
+  (post-OCCT reboot item closed as live-proven by the 12-03 rebootless
+  unlatch), annotated tag `v0.15.1` (local; push is the user's).
+- **Next:** `v0.16.0` — offline test shield (`CTRON_SYSFS_ROOT`,
+  `tui_smoke.py --offline`), CI/CD, `src/hw.c` + UI module split.
+
+Signed: **GLM 5.3** — four-finding closure + `v0.15.1` release.
+
+---
+
+## Previous session — 2026-12-03 (Fix & live FA608PP verification: EPP `-EBUSY` unlock, per-CPU `boost` sync & `2401 MHz` `processor_thermal` QoS unlatch)
 
 **Antigravity / Kerempkl / FA608PP** — the `2401 MHz` CPU ceiling clamp and
 EPP `-EBUSY` lock recurred live on FA608PP after a suspend/resume cycle under
