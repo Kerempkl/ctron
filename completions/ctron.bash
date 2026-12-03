@@ -102,10 +102,14 @@ _ctron() {
         if (( j == COMP_CWORD )); then
             list=$subs
         elif [[ $cur == -* ]]; then
-            # the global modifiers work everywhere; --dry-run is offered only
-            # where it does something (delete would act for real under it)
+            # the global modifiers work everywhere; --dry-run is offered
+            # only where it does something: the destructive delete and
+            # mode add only preview under it
             list='--json --config-dir'
-            [[ $word != mode && $sub == apply ]] && list="$list --dry-run"
+            if [[ $sub == apply || $sub == delete ||
+                  ( $word == mode && $sub == add ) ]]; then
+                list="$list --dry-run"
+            fi
         else
             if [[ $word == mode ]]; then
                 [[ $sub == show || $sub == delete ]] && take_name=1

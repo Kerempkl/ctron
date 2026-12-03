@@ -2817,6 +2817,25 @@ static void check_no_sudo(void)
     g_prefs.write_pref = saved;
 }
 
+static void check_ppt_on_honesty(void)
+{
+    /* "ppt on" restores only what ctron applied earlier this boot: with
+     * nothing saved it must refuse — with the same verdict for --dry-run
+     * and the real write (both reach cmd_ppt before any hardware door) */
+    hw_state_t hw;
+    memset(&hw, 0, sizeof(hw));
+    char err[192] = "";
+    CHECK(cmd_validate(&hw, "ppt", "on", err, sizeof(err)) != 0 &&
+              strstr(err, "nothing to restore") != NULL,
+          "ppt on refuses without same-boot values");
+    hw.ppt_saved_spl = 45;
+    hw.ppt_saved_sppt = 55;
+    hw.ppt_saved_fppt = 55;
+    err[0] = '\0';
+    CHECK(cmd_validate(&hw, "ppt", "on", err, sizeof(err)) == 0,
+          "ppt on validates with saved values");
+}
+
 static void check_tinput(void)
 {
     tinput_t t;
@@ -3846,6 +3865,7 @@ int main(void)
     check_snapshot_scope();
     check_progress_and_log();
     check_no_sudo();
+    check_ppt_on_honesty();
     check_tinput();
     check_fcurves_and_fan_fixes();
     check_boot_memory_and_startup_snap();

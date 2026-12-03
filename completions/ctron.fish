@@ -110,8 +110,9 @@ complete -c ctron -n __ctron_top -l daeboard-reload -d 'recompile daeboard.binds
 complete -c ctron -n __ctron_top -l apply-startup -d 'apply the configured Boot snapshot'
 complete -c ctron -l json -d 'machine-readable output for --status and --doctor'
 complete -c ctron -n __ctron_top -l dry-run -d 'validate without writing'
-# --dry-run inside the entry groups is offered only where it does something
-# (delete would act for real under it)
+# --dry-run inside the entry groups is offered only where it does
+# something: the applies, and the destructive delete / mode add, which
+# only preview under it
 complete -c ctron -l config-dir -r -f -a '(__fish_complete_directories)' -d 'configuration directory'
 
 complete -c ctron -n __ctron_top -l mode -r -f -a '(__ctron_names modes)' -d 'apply a shortcut bundle'
@@ -153,6 +154,7 @@ complete -c ctron -n $mode_sub -f -a add -d 'add a mode'
 complete -c ctron -n $mode_sub -f -a delete -d 'delete a mode'
 complete -c ctron -n '__fish_seen_subcommand_from mode; and __fish_seen_subcommand_from show delete' -r -f -a '(__ctron_names modes)' -d mode
 
+complete -c ctron -n '__fish_seen_subcommand_from mode; and __fish_seen_subcommand_from add delete' -l dry-run -d 'validate without writing'
 set -l entry_sub '__ctron_second "snapshot profile fancurve fan-curve" "list apply diff export delete"'
 complete -c ctron -n $entry_sub -f -a list -d 'list the entries'
 complete -c ctron -n $entry_sub -f -a apply -d 'apply an entry'
@@ -160,7 +162,7 @@ complete -c ctron -n $entry_sub -f -a diff -d 'compare with live hardware'
 complete -c ctron -n $entry_sub -f -a export -d 'save the live state'
 complete -c ctron -n $entry_sub -f -a delete -d 'delete an entry'
 complete -c ctron -n '__fish_seen_subcommand_from snapshot profile; and __fish_seen_subcommand_from apply diff export delete' -r -f -a '(__ctron_names snapshots)' -d snapshot
-# only apply accepts --dry-run (delete would act for real)
-complete -c ctron -n '__fish_seen_subcommand_from snapshot profile; and __fish_seen_subcommand_from apply' -l dry-run -d 'validate without writing'
+# --dry-run applies to apply and the destructive delete alike
+complete -c ctron -n '__fish_seen_subcommand_from snapshot profile; and __fish_seen_subcommand_from apply delete' -l dry-run -d 'validate without writing'
 complete -c ctron -n '__fish_seen_subcommand_from fancurve fan-curve; and __fish_seen_subcommand_from apply diff export delete' -r -f -a '(__ctron_names curves)' -d 'fan curve'
-complete -c ctron -n '__fish_seen_subcommand_from fancurve fan-curve; and __fish_seen_subcommand_from apply' -l dry-run -d 'validate without writing'
+complete -c ctron -n '__fish_seen_subcommand_from fancurve fan-curve; and __fish_seen_subcommand_from apply delete' -l dry-run -d 'validate without writing'

@@ -83,11 +83,13 @@ modifiers=(
   '*--json[machine-readable output for --status and --doctor]'
   '*--config-dir=[configuration directory]:directory:_directories'
 )
-# --dry-run is offered only where it does something: under it, delete
-# and add would act for real
+# --dry-run is offered only where it does something: the applies, and
+# the destructive delete / mode add, which only preview under it
 case ${seen[1]} in
 (mode)
-  _arguments -S $modifiers $dry_hidden '1: :->group' '2: :->sub' '3: :->name' '*: ' && return 0
+  local -a mods=("${modifiers[@]}")
+  [[ ${seen[2]} == (add|delete) ]] && mods+=("$dry") || mods+=("$dry_hidden")
+  _arguments -S $mods '1: :->group' '2: :->sub' '3: :->name' '*: ' && return 0
   case $state in
     (sub)
       local -a subs=('list[list the modes]' 'show[print one mode]'
@@ -102,7 +104,7 @@ case ${seen[1]} in
   local -a names
   if [[ ${seen[1]} == (snapshot|profile) ]]; then names=("${snapshots[@]}"); else names=("${curves[@]}"); fi
   local -a mods=("${modifiers[@]}" "$dry_hidden")
-  [[ ${seen[2]} == apply ]] && mods[-1]="$dry"
+  [[ ${seen[2]} == (apply|delete) ]] && mods[-1]="$dry"
   _arguments -S $mods '1: :->group' '2: :->sub' '3: :->name' '*: ' && return 0
   case $state in
     (sub)

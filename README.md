@@ -209,10 +209,10 @@ Information:
 Modes, snapshots & fan curves:
   --mode <name> [--dry-run]   apply (or preview) a shortcut bundle
   --apply-startup [--dry-run] apply configured Boot snapshot (no-op if off)
-  mode list|show <name>|add <name> <steps>|delete <name>
+  mode list|show <name>|add <name> <steps>|delete <name> [--dry-run]
   snapshot list   (alias: profile)
-  snapshot apply [--dry-run]|diff|export|delete <name>
-  fancurve list|apply [--dry-run]|diff|export|delete <name>
+  snapshot apply|delete [--dry-run]|diff|export <name>
+  fancurve list|apply|delete [--dry-run]|diff|export <name>
 
 Hardware (key = value pairs, same as mode steps):
   --profile quiet|balanced|performance

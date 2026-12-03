@@ -1537,8 +1537,9 @@ int ui_run(hw_state_t *hw)
     setlocale(LC_NUMERIC, "C");
 
     struct notcurses_options opts = {0};
-    opts.flags = NCOPTION_SUPPRESS_BANNERS | NCOPTION_NO_CLEAR_BITMAPS |
-                 NCOPTION_NO_WINCH_SIGHANDLER;
+    /* notcurses owns SIGWINCH: a live terminal resize arrives as an
+     * NCKEY_RESIZE input, and the layout below re-runs every loop */
+    opts.flags = NCOPTION_SUPPRESS_BANNERS | NCOPTION_NO_CLEAR_BITMAPS;
     opts.loglevel = NCLOGLEVEL_SILENT;
 
     struct notcurses *nc = notcurses_init(&opts, NULL);
@@ -1585,6 +1586,7 @@ int ui_run(hw_state_t *hw)
     ut_log("TUI ready (%d snapshots, %d modes)", g_ui.prof_n, g_ui.mode_n);
 
     bool apply_prev = false;
+    int err_streak = 0;
     s_term_flag = 0;
     signal(SIGTERM, ui_on_term);
     signal(SIGINT, ui_on_term);
@@ -1661,15 +1663,35 @@ int ui_run(hw_state_t *hw)
 
         struct ncinput ni = {0};
         uint32_t key = notcurses_get(nc, &ts, &ni);
-        if (key == (uint32_t)-1)
+        if (key == (uint32_t)-1) {
+            /* an error return does not wait out the timeout: a persistent
+             * input error would spin this loop redrawing a dead screen —
+             * breathe, then leave after a streak */
+            struct timespec nap = { .tv_sec = 0, .tv_nsec = 10 * 1000000L };
+            nanosleep(&nap, NULL);
+            if (++err_streak >= 100) {
+                ut_log("input error (stdin unreadable) — exiting");
+                g_ui.running = false;
+            }
             continue;
+        }
+        err_streak = 0;
+        if (key == NCKEY_EOF) {
+            /* stdin reported EOF: the terminal is gone (closed pty, ssh
+             * drop). notcurses returns NCKEY_EOF immediately from now on
+             * — draining it would spin — so leave through the clean
+             * shutdown path instead. */
+            ut_log("terminal gone (stdin EOF) — exiting");
+            g_ui.running = false;
+            continue;
+        }
         if (key == 0 || key == NCKEY_RESIZE) {
             maybe_refresh(hw, true);
             continue;
         }
 
         bool force = false, any = false;
-        while (key != (uint32_t)-1 && key != 0) {
+        while (key != (uint32_t)-1 && key != 0 && key != NCKEY_EOF) {
             if (key == NCKEY_RESIZE) {
                 force = true;
             } else if (key != '[' && key != ']') {

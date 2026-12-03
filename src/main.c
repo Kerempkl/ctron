@@ -51,10 +51,10 @@ static void print_usage(const char *prog)
     printf("Modes, snapshots & fan curves:\n");
     printf("  --mode <name> [--dry-run]   apply (or preview) a shortcut bundle\n");
     printf("  --apply-startup [--dry-run] apply configured Boot snapshot (no-op if off)\n");
-    printf("  mode list|show <name>|add <name> <steps>|delete <name>\n");
+    printf("  mode list|show <name>|add <name> <steps>|delete <name> [--dry-run]\n");
     printf("  snapshot list   (alias: profile)\n");
-    printf("  snapshot apply [--dry-run]|diff|export|delete <name>\n");
-    printf("  fancurve list|apply [--dry-run]|diff|export|delete <name>\n\n");
+    printf("  snapshot apply|delete [--dry-run]|diff|export <name>\n");
+    printf("  fancurve list|apply|delete [--dry-run]|diff|export <name>\n\n");
     printf("Hardware (key = value pairs, same as mode steps):\n");
     printf("  --profile quiet|balanced|performance\n");
     printf("  --ac-profile off|quiet|balanced|performance\n");
@@ -818,7 +818,7 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
 
 /* ---- mode / profile subcommands ------------------------------------------ */
 
-static int cmd_mode(int argc, char **argv, hw_state_t *hw)
+static int cmd_mode(int argc, char **argv, hw_state_t *hw, bool dry_run)
 {
     (void)hw; /* modes are applied through --mode, not here */
     if (argc < 3) {
@@ -870,6 +870,10 @@ static int cmd_mode(int argc, char **argv, hw_state_t *hw)
             fprintf(stderr, "ctron: bad mode steps (newline not allowed)\n");
             return 1;
         }
+        if (dry_run) {
+            printf("dry-run: would add mode '%s' (steps: %s)\n", argv[3], steps);
+            return 0;
+        }
         snprintf(modes[n].name, MODE_NAME_MAX, "%s", argv[3]);
         snprintf(modes[n].steps, MODE_STEPS_MAX, "%s", steps);
         n++;
@@ -882,6 +886,10 @@ static int cmd_mode(int argc, char **argv, hw_state_t *hw)
         if (i < 0) {
             fprintf(stderr, "no such mode: %s\n", argv[3]);
             return 1;
+        }
+        if (dry_run) {
+            printf("dry-run: would delete mode '%s'\n", argv[3]);
+            return 0;
         }
         for (; i + 1 < n; i++)
             modes[i] = modes[i + 1];
@@ -956,8 +964,20 @@ static int cmd_profile(int argc, char **argv, hw_state_t *hw, bool dry_run)
         hw_refresh_live(hw);
         return profile_export(name, hw) == 0 ? 0 : 1;
     }
-    if (!strcmp(sub, "delete"))
-        return profile_delete(name) == 0 ? 0 : 1;
+    if (!strcmp(sub, "delete")) {
+        if (dry_run) {
+            if (!profile_exists(name)) {
+                fprintf(stderr, "ctron: no such snapshot: %s\n", name);
+                return 1;
+            }
+            printf("dry-run: would delete snapshot '%s'\n", name);
+            return 0;
+        }
+        int rc = profile_delete(name);
+        if (rc != 0)
+            fprintf(stderr, "ctron: could not delete snapshot '%s'\n", name);
+        return rc == 0 ? 0 : 1;
+    }
 
     fprintf(stderr, "unknown snapshot subcommand: %s\n", sub);
     return 2;
@@ -1018,8 +1038,21 @@ static int cmd_fancurve(int argc, char **argv, hw_state_t *hw, bool dry_run)
         hw_refresh_live(hw);
         return fcurve_export(name, hw) == 0 ? 0 : 1;
     }
-    if (!strcmp(sub, "delete"))
-        return fcurve_delete(name) == 0 ? 0 : 1;
+    if (!strcmp(sub, "delete")) {
+        if (dry_run) {
+            fcurve_meta_t m;
+            if (fcurve_parse(name, &m) != 0) {
+                fprintf(stderr, "ctron: no such fan curve: %s\n", name);
+                return 1;
+            }
+            printf("dry-run: would delete fan curve '%s'\n", name);
+            return 0;
+        }
+        int rc = fcurve_delete(name);
+        if (rc != 0)
+            fprintf(stderr, "ctron: could not delete fan curve '%s'\n", name);
+        return rc == 0 ? 0 : 1;
+    }
 
     fprintf(stderr, "unknown fancurve subcommand: %s\n", sub);
     return 2;
@@ -1185,7 +1218,7 @@ int main(int argc, char *argv[])
     if (!strcmp(argv[1], "--tui") || !strcmp(argv[1], "-t")) {
         if (!isatty(0) || !isatty(1)) {
             fprintf(stderr, "ctron: --tui needs a terminal\n");
-            return 1;
+            return 2;
         }
         return run_tui();
     }
@@ -1243,7 +1276,7 @@ int main(int argc, char *argv[])
         return 0;
     }
     if (!strcmp(argv[1], "mode"))
-        return cmd_mode(argc, argv, &hw);
+        return cmd_mode(argc, argv, &hw, opt_dry_run);
     if (!strcmp(argv[1], "snapshot") || !strcmp(argv[1], "profile"))
         return cmd_profile(argc, argv, &hw, opt_dry_run);
     if (!strcmp(argv[1], "fancurve") || !strcmp(argv[1], "fan-curve"))

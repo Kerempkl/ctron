@@ -68,8 +68,17 @@ static int cmd_ppt(hw_state_t *hw, const char *val, bool dry,
         }
         return dry ? 0 : ctrl_ppt_off(hw);
     }
-    if (!strcasecmp(val, "on"))
+    if (!strcasecmp(val, "on")) {
+        /* same verdict for --dry-run and the real write: "on" can only
+         * restore limits ctron itself applied earlier this boot */
+        if (hw->ppt_saved_spl <= 0 && hw->ppt_saved_sppt <= 0 &&
+            hw->ppt_saved_fppt <= 0) {
+            errf(err, errn, "ppt on: nothing to restore (no limits applied "
+                            "this boot — set Q45/B60/P80 or spl,sppt,fppt)");
+            return -1;
+        }
         return dry ? 0 : ctrl_ppt_restore(hw);
+    }
     int a, b, c;
     if (sscanf(val, "%d,%d,%d", &a, &b, &c) == 3)
         return dry ? 0 : ctrl_set_ppt(hw, a, b, c);

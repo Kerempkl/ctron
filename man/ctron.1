@@ -17,8 +17,10 @@ ctron \- ASUS laptop control center: fullscreen TUI and headless CLI
 .BI "mode show" " name"
 |
 .BI "mode add" " name " steps
+.RB [ \-\-dry\-run ]
 |
 .BI "mode delete" " name"
+.RB [ \-\-dry\-run ]
 .br
 .B ctron snapshot
 .RB ( alias:
@@ -33,6 +35,7 @@ ctron \- ASUS laptop control center: fullscreen TUI and headless CLI
 .BI "export" " name"
 |
 .BI "delete" " name"
+.RB [ \-\-dry\-run ]
 .br
 .B ctron fancurve
 .RB ( alias:
@@ -47,6 +50,7 @@ ctron \- ASUS laptop control center: fullscreen TUI and headless CLI
 .BI "export" " name"
 |
 .BI "delete" " name"
+.RB [ \-\-dry\-run ]
 .SH DESCRIPTION
 .B ctron
 controls fans, power limits, CPU frequency ceilings, the battery charge
@@ -92,7 +96,7 @@ unknown values are emitted as JSON \fBnull\fP.
 .TP
 .B \-\-dry\-run
 Validate the flags, mode, snapshot or fan curve and print what would be
-written, without touching hardware.
+written, added or deleted, without touching hardware or saving anything.
 .SS Information
 .TP
 .BR \-\-status ", " \-s
@@ -156,9 +160,12 @@ the same \fIkey value\fP syntax as a mode file, so quote them:
 ctron mode add silent \(dqprofile quiet, ppt Q45, fan silent, hz 60\(dq
 .fi
 .RE
+With \fB\-\-dry\-run\fP validate the name and steps and print the mode
+that would be added, without saving.
 .TP
 .BI "mode delete" " name"
-Delete a mode.
+Delete a mode. With \fB\-\-dry\-run\fP print the mode that would be
+deleted, without saving.
 .TP
 .B snapshot list
 List the snapshots by name. Also spelled \fBprofile list\fP.
@@ -181,12 +188,13 @@ Save the live hardware state as the snapshot \fIname\fP. An existing
 snapshot keeps its note.
 .TP
 .BI "snapshot delete" " name"
-Delete a snapshot.
+Delete a snapshot. With \fB\-\-dry\-run\fP print the snapshot that would
+be deleted, without saving.
 .PP
 \fBfancurve\fP (alias \fBfan\-curve\fP) takes the same five subcommands
 for saved fan curves: \fBlist\fP, \fBapply\fP \fIname\fP
 [\fB\-\-dry\-run\fP], \fBdiff\fP \fIname\fP, \fBexport\fP \fIname\fP and
-\fBdelete\fP \fIname\fP.
+\fBdelete\fP \fIname\fP [\fB\-\-dry\-run\fP].
 .SS Hardware flags
 Any number of these may be given on one command line; they are applied
 in order. The same \fIkey value\fP pairs are the steps of a mode and the
@@ -335,8 +343,8 @@ that failed or did not read back.
 .TP
 .B 2
 Usage error: unknown flag or missing value. Also when ctron is started
-without a terminal and without arguments (an explicit \fB\-\-tui\fP
-without a terminal exits 1).
+without a terminal, with or without arguments (an explicit \fB\-\-tui\fP
+without a terminal exits 2 as well).
 .TP
 .B 3
 A write needed root and did not get it (no passwordless sudo rule, or
