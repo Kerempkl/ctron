@@ -5,7 +5,84 @@
 
 ---
 
-## Latest session — 2026-11-29 (Snapshot core-identity v2, `# topo:` topology fingerprint, 3-tier `freq` & unified pre-apply validation)
+## Latest session — 2026-12-03 (FA608PP root-cause diagnosis: EPP `-EBUSY` lock & `2401 MHz` CPU ceiling latch — docs only)
+
+**Antigravity / Kerempkl / FA608PP** — investigated why `ctron` on FA608PP
+(Ryzen 9 8940HX, CachyOS, kernel `7.3.6-3-cachyos`, `asusd 6.5.0`,
+`power-profiles-daemon 0.30`) could neither change EPP nor raise CPU max
+frequency above `2.40 GHz` (`2401000` kHz), and why a reboot cleared the
+`2401 MHz` clamp. No C source changes yet; findings and planned fixes are
+recorded in `HARDWARE.md` (EN+TR), `NEXT.md`, `CHANGELOG.md`, and here.
+
+- **Root cause #1 — EPP rejected with `-EBUSY` (still reproducible live right after reboot):**
+  - Disassembly of `/usr/lib/power-profiles-daemon` (`ppd_driver_amd_pstate_activate_profile`)
+    and `vmlinux` `7.3.6-3-cachyos` (`drivers/cpufreq/amd-pstate.c`
+    `store_energy_performance_preference`) + `journalctl -b -1` / `journalctl -b 0`
+    proved that switching to `performance` (`Turbo`) causes
+    `power-profiles-daemon` to write `"performance"` to
+    `policy0..31/scaling_governor`. Under `CPUFREQ_POLICY_PERFORMANCE`,
+    `amd-pstate-epp` shrinks `energy_performance_available_preferences` to
+    `performance` only and returns `-EBUSY` for any other EPP write even as
+    root.
+  - Confirmed live on the fresh `2026-12-03` boot (`journalctl -b 0`):
+    booted in `power-saver` (`scaling_governor = powersave`), EPP writes at
+    `10:24:53`/`10:24:55` succeeded in a single batched `sudo -n tee`;
+    switching to `performance` at `10:24:57` immediately re-locked
+    `scaling_governor = performance` and `available_preferences = performance`.
+  - Code defects verified in `src/control.c`: `ctrl_set_epp()` (`219–234`)
+    never switches `scaling_governor` to `powersave` first, skips read-back
+    verification (Rule 4), and reports `"needs root; no passwordless sudo"`
+    on kernel `-EBUSY`; `cpufreq_write_ids()` (`128–140`) misinterprets
+    batched `sudo -n tee` `-EBUSY` as a multi-arg sudoers rejection,
+    spawning 32 individual `sudo -n tee` PAM sessions (132 logged in
+    `journalctl -b -1` `23:11:00–23:11:43`) and falsely calling
+    `ut_priv_denied_mark()`.
+- **Root cause #2 — CPU max frequency stuck at `2401 MHz` (`nominal_freq`) until reboot:**
+  - `2401 MHz` is Ryzen 9 8940HX's CPPC `nominal_freq` (`acpi_cppc/nominal_freq`).
+    Live write tests on `2026-12-02` proved `--freq 2000` succeeded
+    (`scaling_max_freq = 2000000`) while `--freq 5386` remained clamped at
+    `2401000`, proving a second `FREQ_QOS_MAX` request on `&policy->constraints`
+    held `2401000`.
+  - Two interacting mechanisms proved from `/usr/lib/power-profiles-daemon`
+    and `vmlinux` `7.3.6-3-cachyos`:
+    1. **Per-CPU `policyN/boost` vs global `cpufreq/boost`:** on `power-saver`
+       (`Quiet`), `power-profiles-daemon` writes `0` to per-policy
+       `policy0..31/boost` (`store_local_boost`) without touching global
+       `/sys/devices/system/cpu/cpufreq/boost` (`1`). `src/hw.c:2198,2950`
+       and `ctrl_set_cpu_boost()` (`src/control.c:590–600`) only read/write
+       the global file, so `ctron` shows `CPU Boost: on` while per-CPU boost
+       is off (`policy->cpuinfo.max_freq = 2401000`); if global boost is `0`,
+       `store_local_boost("1")` fails with `-EINVAL`.
+    2. **Kernel `7.3.6` `drivers/acpi/processor_thermal.c` (`cpufreq_set_cur_state`)
+       QoS latch:** returning `cooling_device*/cur_state` to `0` calls
+       `freq_qos_update_request(&pr->thermal_req, (policy->cpuinfo.max_freq * 100) / 100)`
+       instead of `FREQ_QOS_MAX_DEFAULT_VALUE` (`0x7fffffff`). When this
+       fires while `cpuinfo.max_freq == 2401000` (during `Quiet`),
+       `pr->thermal_req` permanently latches `2401000` kHz even after
+       `Performance` restores `boost = 1` and `cpuinfo_max_freq = 5386028`
+       (and even after global boost `0→1` toggles at `23:10:40–23:10:42`),
+       because `cur_state` is already `0`. Reboot clears it via
+       `acpi_thermal_cpufreq_init()` (`0x7fffffff`); rebootless recovery is
+       `echo 0 | sudo tee /sys/class/thermal/cooling_device1/cur_state`
+       (verified in `processor_set_cur_state` — refreshes the whole package).
+- **Next (code implementation, not yet started):**
+  1. `src/control.c`: switch `scaling_governor` to `powersave` before
+     writing non-`performance` EPP on `amd-pstate-epp`, add EPP read-back
+     verification and honest error classification, and short-circuit
+     `cpufreq_write_ids()`'s per-CPU fallback if `cpu0` single-arg fails.
+  2. `src/hw.c` & `src/control.c`: read/sync per-CPU `cpu*/cpufreq/boost`
+     with global `cpufreq/boost`, and detect/refresh (or clearly log) a
+     stale `cooling_device*/cur_state == 0` `pr->thermal_req` latch when
+     `scaling_max_freq < cpuinfo_max_freq`.
+  3. `contrib/ctron.tmpfiles.conf` & `nix/module.nix`: add `0664` `z` lines
+     for `cpu*/cpufreq/scaling_governor` and `cpu*/cpufreq/boost`
+     (`contrib/sudoers.ctron.example` already covers `/sys/devices/system/cpu/*`).
+
+Signed: **Antigravity** — FA608PP `amd-pstate-epp` / `power-profiles-daemon` / kernel `7.3.6` `processor_thermal` root-cause documentation.
+
+---
+
+## Previous session — 2026-11-29 (Snapshot core-identity v2, `# topo:` topology fingerprint, 3-tier `freq` & unified pre-apply validation)
 
 **Antigravity / Kerempkl / FA608PP** — user asked to review `docs/design-snapshot-topology-v2.md` and then implement the full v2 snapshot core-identity & topology-safety design across all edge cases (`8+8` → `6+6` / `6+4` / `5+5` / `8+0`, adjacent vs split SMT, sparse hotplug holes, legacy 32-line v1 `.ctr` files, `ccd` + `core` exceptions, selective `freq = 0` snapshots, and foreign `# topo:` preservation).
 

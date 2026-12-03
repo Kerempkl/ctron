@@ -9,6 +9,18 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [Unreleased]
+
+### Documentation
+- `HARDWARE.md` (EN + TR), `NEXT.md`, and `HANDOFF.md`: documented the
+  FA608PP (kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`) root-cause
+  diagnosis for `amd-pstate-epp` locking EPP writes (`-EBUSY`) under
+  `scaling_governor = performance`, per-CPU `policyN/boost` vs global
+  `cpufreq/boost` divergence on `Quiet`/`power-saver`, and the kernel
+  `processor_thermal` (`cpufreq_set_cur_state(0)`) `2401 MHz` `FREQ_QOS_MAX`
+  latch — including one-line sysfs diagnostic and rebootless recovery
+  commands plus planned `ctron` fixes.
+
 ## [0.15.0] — 2026-11-29
 
 ### Added

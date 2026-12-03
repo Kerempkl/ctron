@@ -42,6 +42,39 @@ Notes:
   shows "everything + armoury limits", FA507NVR shows "everything but
   the generic PPT ceiling + stale reads". The gap is exactly the
   kernel / asus-armoury difference.
+- **`amd-pstate-epp` + `power-profiles-daemon` + kernel `7.3.6` `processor_thermal`
+  interactions (FA608PP, kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`,
+  diagnosed 2026-12-02/03)**: when `power-profiles-daemon` runs alongside
+  `asusd` (`CpuDriver: amd_pstate`, `amd_pstate/status = active`), two
+  distinct mechanisms can block EPP writes and CPU frequency ceilings:
+  1. **EPP locked to `performance` (`-EBUSY`):** switching to the
+     `performance` (`Turbo`) profile makes `power-profiles-daemon` write
+     `"performance"` to `/sys/devices/system/cpu/cpufreq/policyN/scaling_governor`.
+     In `drivers/cpufreq/amd-pstate.c` (`store_energy_performance_preference`),
+     `CPUFREQ_POLICY_PERFORMANCE` shrinks `energy_performance_available_preferences`
+     to `performance` only and rejects any other EPP value with `-EBUSY` even
+     as root (switching `scaling_governor` back to `powersave` first unlocks
+     all four EPP hints while keeping full performance when EPP is `performance`).
+  2. **CPU ceiling latched at `2401 MHz` (`nominal_freq`):** on `power-saver`
+     (`Quiet`), `power-profiles-daemon` writes `0` to per-policy
+     `/sys/devices/system/cpu/cpufreq/policyN/boost` (`store_local_boost`),
+     leaving global `/sys/devices/system/cpu/cpufreq/boost` at `1` while
+     lowering `policy->cpuinfo.max_freq` to CPPC `nominal_freq` (`2401000` kHz
+     on Ryzen 9 8940HX). Additionally, in kernel `7.3.6`
+     `drivers/acpi/processor_thermal.c` (`cpufreq_set_cur_state`), updating
+     passive cooling back to `cur_state = 0` writes
+     `(policy->cpuinfo.max_freq * 100) / 100` to `&pr->thermal_req`
+     (`FREQ_QOS_MAX`) instead of `FREQ_QOS_MAX_DEFAULT_VALUE` (`0x7fffffff`).
+     If that update runs while `cpuinfo.max_freq == 2401000`, `pr->thermal_req`
+     stays permanently latched at `2401000` kHz even after switching back to
+     `Performance` (`cpuinfo_max_freq = 5386028`, `boost = 1`, `cur_state = 0`)
+     because `cur_state` is already `0`.
+  - **Quick diagnosis:**
+    `head -n 1 /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpu0/cpufreq/{boost,cpuinfo_max_freq,scaling_max_freq,scaling_governor,energy_performance_available_preferences} /sys/class/thermal/cooling_device1/cur_state`
+  - **Rebootless recovery for the `thermal_req` `2401 MHz` latch** (once
+    `cpuinfo_max_freq` is back at `5386028`):
+    `echo 0 | sudo tee /sys/class/thermal/cooling_device1/cur_state`
+    (refreshes `&pr->thermal_req` across the physical package).
 - **`asusctl fan-curve --default` is a footgun (probed 2026-10-18)**:
   it installs asusd's GENERIC fallback curves — every profile comes
   back `enabled: false` and quiet gains a 255 °C sentinel point — not
@@ -245,6 +278,38 @@ Notlar:
   "her şey + armoury limitleri", FA507NVR "her şey ama jenerik PPT
   tavanı + bayat okuma" profili çizer. Aradaki fark tam olarak
   kernel / asus-armoury farkıdır.
+- **`amd-pstate-epp` + `power-profiles-daemon` + kernel `7.3.6` `processor_thermal`
+  etkileşimleri (FA608PP, kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`,
+  2026-12-02/03 teşhisi)**: `asusd` ile aynı anda `power-profiles-daemon`
+  çalıştığında (`CpuDriver: amd_pstate`, `amd_pstate/status = active`), iki
+  ayrı mekanizma EPP yazımlarını ve CPU frekans tavanını kilitleyebilir:
+  1. **EPP'nin `performance`'a kilitlenmesi (`-EBUSY`):** `performance`
+     (`Turbo`) profiline geçildiğinde `power-profiles-daemon`,
+     `/sys/devices/system/cpu/cpufreq/policyN/scaling_governor` dosyalarına
+     `"performance"` yazar. `drivers/cpufreq/amd-pstate.c`
+     (`store_energy_performance_preference`) bu politikada
+     `energy_performance_available_preferences` listesini yalnız `performance`
+     ile sınırlar ve diğer tüm EPP değerlerine root ile bile `-EBUSY` döndürür
+     (önce `scaling_governor`'ı `powersave` yapmak dört EPP ipucunu da açar).
+  2. **CPU tavanının `2401 MHz`'te (`nominal_freq`) takılı kalması:**
+     `power-saver` (`Quiet`) profilinde `power-profiles-daemon`, global
+     `/sys/devices/system/cpu/cpufreq/boost`'a dokunmadan çekirdek bazlı
+     `/sys/devices/system/cpu/cpufreq/policyN/boost` (`store_local_boost`)
+     dosyalarına `0` yazar ve `policy->cpuinfo.max_freq` değerini CPPC
+     `nominal_freq`'e (`2401000` kHz) indirir. Ek olarak kernel `7.3.6`
+     `drivers/acpi/processor_thermal.c` (`cpufreq_set_cur_state`), pasif
+     soğutma `cur_state = 0`'a döndüğünde `&pr->thermal_req` (`FREQ_QOS_MAX`)
+     kısıtına `FREQ_QOS_MAX_DEFAULT_VALUE` (`0x7fffffff`) yerine o anki
+     `(policy->cpuinfo.max_freq * 100) / 100` değerini yazar. Bu güncelleme
+     `cpuinfo.max_freq == 2401000` iken çalışırsa, `Performance` profiline
+     dönülüp `cpuinfo_max_freq = 5386028`, `boost = 1` ve `cur_state = 0`
+     olsa bile `pr->thermal_req` kalıcı olarak `2401000` kHz'te kilitli kalır.
+  - **Hızlı teşhis komutu:**
+    `head -n 1 /sys/devices/system/cpu/cpufreq/boost /sys/devices/system/cpu/cpu0/cpufreq/{boost,cpuinfo_max_freq,scaling_max_freq,scaling_governor,energy_performance_available_preferences} /sys/class/thermal/cooling_device1/cur_state`
+  - **Restart olmadan `thermal_req` `2401 MHz` kilidini açma** (`cpuinfo_max_freq`
+    yeniden `5386028` olduktan sonra):
+    `echo 0 | sudo tee /sys/class/thermal/cooling_device1/cur_state`
+    (aynı fiziksel paketteki tüm çekirdeklerin `&pr->thermal_req` kısıtını tazeler).
 - **`asusctl fan-curve --default` bir tuzak (2026-10-18'de denendi)**:
   asusd'nin GENERIC yedek eğrilerini kurar — her profil `enabled:
   false` döner, quiet'e 255 °C sentinel noktası girer — OEM fabrika
