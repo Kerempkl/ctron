@@ -1012,12 +1012,11 @@ def flow_narrow_terminal():
 
 
 def flow_live_resize():
-    """A terminal resized while the TUI runs is redrawn without a restart:
+    """A terminal resized while the TUI runs is redrawn immediately at the new
+    geometry without waiting for a poll tick or flashing the old layout:
     below 96 cols the left rail collapses into inline top tabs, and it comes
-    back above. notcurses answers a resize with one full repaint of the
-    screen as it stands, so a second small resize hands us a complete frame
-    of the settled layout to judge."""
-    with IsolatedConfig():
+    back above. Running at poll_ms=2000 makes any stale-frame wait obvious."""
+    with IsolatedConfig("poll_ms = 2000\n"):
         s = Session("resize")
         try:
             if not s.wait_render(6.0):
@@ -1027,27 +1026,38 @@ def flow_live_resize():
                 fail("resize", "no left rail at 160x50")
                 return
             m = s.mark()
+            t0 = time.monotonic()
             s.resize(28, 80)
-            if not s.wait_for(b"3 System", since=m, timeout=3.0):
-                fail("resize", "no inline top tabs within 3 s of shrinking to 80 cols")
+            if not s.wait_for(b"3 System", since=m, timeout=1.0):
+                fail("resize", "no inline top tabs within 1 s of shrinking to 80 cols (poll_ms=2000)")
                 return
+            dt_shrink = time.monotonic() - t0
             s.wait_render()
+            if b"VIEWS" in s.bytes_since(m):
+                fail("resize", "stale left rail painted after shrinking to 80 cols")
+                return
             m = s.mark()
             s.resize(26, 80)
-            if not s.wait_for(b"3 System", since=m, timeout=3.0):
-                fail("resize", "no repaint on the second resize")
+            if not s.wait_for(b"3 System", since=m, timeout=1.0):
+                fail("resize", "no repaint within 1 s on the second resize")
                 return
             s.wait_render()
             if b"VIEWS" in s.bytes_since(m):
                 fail("resize", "left rail still on screen at 80 cols")
                 return
-            ok("resize", "160x50 -> 80 cols: inline top tabs, left rail gone")
+            ok("resize", f"160x50 -> 80 cols in {dt_shrink * 1000:.0f} ms: inline top tabs, no stale rail")
             m = s.mark()
+            t1 = time.monotonic()
             s.resize(ROWS, COLS)
-            if not s.wait_for(b"VIEWS", since=m, timeout=3.0):
-                fail("resize", "left rail not back within 3 s of growing to 160x50")
+            if not s.wait_for(b"VIEWS", since=m, timeout=1.0):
+                fail("resize", "left rail not back within 1 s of growing to 160x50 (poll_ms=2000)")
                 return
-            ok("resize", "80x26 -> 160x50: left rail is back")
+            dt_grow = time.monotonic() - t1
+            s.wait_render()
+            if b"3 System" in s.bytes_since(m):
+                fail("resize", "stale inline tabs painted after growing to 160x50")
+                return
+            ok("resize", f"80x26 -> 160x50 in {dt_grow * 1000:.0f} ms: left rail back, no stale tabs")
             rc = s.quit_expect0()
             if rc != 0:
                 fail("resize", f"q exit {rc!r}")

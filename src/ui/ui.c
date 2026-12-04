@@ -1652,6 +1652,14 @@ int ui_run(hw_state_t *hw)
 
         notcurses_render(nc);
 
+        /* If the terminal resized while this frame was being built,
+         * notcurses_render just updated stdn to the new geometry — redraw
+         * immediately instead of leaving a clipped frame for poll_ms. */
+        unsigned posty = 0, postx = 0;
+        ncplane_dim_yx(stdn, &posty, &postx);
+        if ((posty != dimy || postx != dimx) && !s_term_flag)
+            continue;
+
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         ut_ts_add_ms(&ts, g_prefs.poll_ms);
@@ -1680,14 +1688,15 @@ int ui_run(hw_state_t *hw)
             g_ui.running = false;
             continue;
         }
-        if (key == 0 || key == NCKEY_RESIZE) {
+        if (key == 0) {
             maybe_refresh(hw, true);
             continue;
         }
 
-        bool force = false, any = false;
+        bool force = false, any = false, resized = false;
         while (key != (uint32_t)-1 && key != 0 && key != NCKEY_EOF) {
             if (key == NCKEY_RESIZE) {
+                resized = true;
                 force = true;
             } else if (key != '[' && key != ']') {
                 any = true;
@@ -1700,8 +1709,20 @@ int ui_run(hw_state_t *hw)
             }
             key = notcurses_get_nblock(nc, &ni);
         }
+        if (key == NCKEY_EOF) {
+            ut_log("terminal gone (stdin EOF) — exiting");
+            g_ui.running = false;
+            continue;
+        }
         if (any || force)
             maybe_refresh(hw, force);
+        if (resized && g_ui.running) {
+            /* Sync stdn to the new terminal geometry before the next draw:
+             * ncpile_render updates dimensions without rasterizing a stale
+             * frame at the old size, and the next notcurses_render still
+             * emits a full repaint at the new size. */
+            (void)ncpile_render(stdn);
+        }
     }
 
     if (g_ui.apply_spawned) {
