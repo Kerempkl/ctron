@@ -25,7 +25,7 @@ piped output never opens the TUI.
 | Area | What you get |
 | --- | --- |
 | **Fans** | Dual 8-point CPU/GPU curves with a live `%`/PWM graph editor, monotonic curve normalization, uncorrupted OEM Quiet / Balanced / Performance presets, reusable **saved fan curves** (`~/.config/ctron/fan_curves/*.fc`), per-fan on/off, EC write with full hwmon read-back verification |
-| **Power** | Platform profiles, EPP, PPT watt limits (asus-armoury or ryzenadj), per-core / per-CCD / all-thread frequency ceilings, GPU core-clock lock, NVIDIA dynamic boost & temp target, asusd AC/battery profile takeover |
+| **Power** | Platform profiles, EPP, PPT watt limits & CPU thermal ceiling (`--cpu-temp` via `asus-armoury`, native `ryzen_smu` MP1 mailbox, or `ryzenadj`), per-core / per-CCD / all-thread frequency ceilings, GPU core-clock lock, NVIDIA dynamic boost & temp target, asusd AC/battery profile takeover |
 | **Battery** | Charge limit (20–100 %), one-shot charge-to-full |
 | **Display** | Refresh-rate control via compositor backends (KDE, Hyprland), panel overdrive |
 | **Lighting** | Keyboard backlight, keyboard colour and the effects the keyboard actually offers (read from asusd — the FA608PP has `static` only), optional daeboard LED daemon control + binds editor |
@@ -287,7 +287,7 @@ The `sudo -n` step is only needed because sysfs nodes belong to root.
 access to exactly the nodes ctron writes instead
 (`contrib/ctron.tmpfiles.conf` + `contrib/99-ctron.rules`), which
 leaves sudo for the CPU watt limits and the GPU clock lock only.
-`man ctron` documents every flag; the full flag list is below.
+`man ctron` documents every flag; the full flag list is above.
 
 PPT limits come from the `asus-armoury` firmware-attribute `min_value`/`max_value`
 files when the firmware exposes them. When it does not (the FA608PP
@@ -386,11 +386,11 @@ src/
   ui/           fullscreen TUI: layout engine + independent panels
   display/      compositor backends (see above)
 VERSION         the version, read by the Makefile (make check-version)
-tests/          unit tests (make test)
+tests/          unit & mock-sysfs tests (make test, six topic suites)
 man/            manual page (man ctron after make install)
 completions/    bash, zsh and fish completions (make comptest)
 contrib/        PKGBUILD, launcher entry, privilege helpers (SECURITY.md 4.6)
-scripts/        TUI smoke + screenshot harnesses, completion test, check-version
+scripts/        TUI smoke (make tuitest / tuitest-offline), screenshots, checks
 ```
 
 </details>

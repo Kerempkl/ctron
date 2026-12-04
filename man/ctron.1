@@ -243,8 +243,9 @@ CPU watt limits (SPL, SPPT, FPPT): \fBQ45\fP is 45/55/55 W, \fBB60\fP is
 60/75/75 W, \fBP80\fP is 80/80/80 W; or give the three values in watts.
 \fBoff\fP lifts the limits to what the BIOS reports as maximum and
 remembers the previous values; it is refused when the BIOS does not
-report them. \fBon\fP writes the remembered values back; it is a no\-op
-(exit 0) when there are none, which the event log says.
+report them. \fBon\fP writes the remembered values back; without limits
+applied this boot it refuses with an error (exit 1, same under
+\fB\-\-dry\-run\fP).
 .TP
 .BI \-\-cpu\-temp " 60..95|off"
 CPU thermal ceiling (SMU \fBTHM_LIMIT_CORE\fP / Tctl) in \(deC; \fBoff\fP
@@ -267,7 +268,7 @@ Lock the NVIDIA core clock (\fImhz\fP is 200..4096) or release the lock
 Panel overdrive.
 .TP
 .BI \-\-cpu\-boost " on|off"
-Global cpufreq boost.
+Global and per\-CPU cpufreq boost.
 .TP
 .BI \-\-kbd " off|low|med|high"
 Keyboard backlight brightness.
@@ -360,7 +361,8 @@ instances can run side by side.
 .B CTRON_SYSFS_ROOT
 Test and offline\-smoke mock root (absolute path). Redirects
 \fB/sys/\fP, \fB/proc/\fP and \fB/etc/asusd/\fP accesses beneath that
-directory and disables \fBsudo \-n\fP and host hardware daemons
+directory and disables \fBsudo \-n\fP, evdev keyboard capture
+(\fB/sys/class/input\fP, \fB/dev/input\fP) and host hardware daemons
 (\fBasusctl\fP, \fBnvidia\-smi\fP, \fBryzenadj\fP, display backends,
 \fBdaeboard\fP) so tests run hermetically without touching real hardware.
 .TP

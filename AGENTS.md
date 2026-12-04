@@ -32,8 +32,9 @@ audit state lives in `AUDIT.md`. Append to `HANDOFF.md` (signed) and
 ```
 src/main.c     CLI parsing; any arg = headless, none = TUI (the version
                itself lives in VERSION and arrives via the Makefile)
-src/util.c     sysfs/exec/log/atomic-write helpers; ut_priv_write /
-               ut_write_via_argv = the write doors (fork+execve argv)
+src/util.c     sysfs/exec/log/atomic-write helpers; ut_sys_path /
+               ut_sys_unroot (CTRON_SYSFS_ROOT mock-root shield);
+               ut_priv_write / ut_write_via_argv = the write doors (argv)
 src/hw*.c      read layer split across four units (zero mutable statics):
                hw.c (init/live/paths/topology/cpufreq/fan), hw_parse.c
                (pure unit-tested parsers & topology math), hw_sensors.c
@@ -55,7 +56,9 @@ src/ui/        Konsept C layout + views; panel_telem_full.c = 5 Telemetry view
                editor_corefreq.c = the CORE LIMITS grid, shared by 1 Power
                (stages writes) and the 4 Snapshots editor (edits the .ctr
                only, through its own prof_cf_staged[] pool)
-tests/         make test; scripts/tui_smoke.py = make tuitest
+tests/         make test (6 suites: test_core runner + fan, util_config,
+               hw_parse, snapshots, sysfs_mock); scripts/tui_smoke.py =
+               make tuitest (live) / make tuitest-offline (mock sysfs)
 VERSION        the one place the version is written (make check-version)
 man/           ctron(1): keep in step with --help and src/cmds.c
 completions/   bash, zsh, fish; scripts/completion_test.py = make comptest
@@ -104,7 +107,8 @@ make            # must stay warning-free (-Wall -Wextra)
 make test
 ./build/ctron --doctor     # capability report
 ./build/ctron --status     # live snapshot
-make tuitest               # pty smoke test of the TUI
+make tuitest               # pty smoke test of the TUI (live machine)
+make tuitest-offline       # hermetic offline TUI smoke test (mock sysfs)
 make comptest              # shell completions (bash, zsh, fish)
 make check-version         # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
 make check-help            # README flag block == ctron --help, byte for byte

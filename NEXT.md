@@ -42,12 +42,18 @@ kimliği v2 tamamlandı):
   `.ctr` `freq` modeli (aggregate → `ccd` → `core`) + `# topo:` parmak izi +
   strict apply-öncesi doğrulama (`docs/design-snapshot-topology-v2.md`;
   ayrıntılar `CHANGELOG.md` `[0.15.0]`).
-- **`v0.16.0` (Offline Test Kalkanı, CI/CD & Modüler Temizlik):**
-  `CTRON_SYSFS_ROOT` sahte `/sys`+`/proc` testleri +
-  `scripts/tui_smoke.py --offline`, `.github/workflows/ci.yml`
-  (`gcc`+`clang`, `HARDEN=1`, UBSan/LSan, `clang --analyze`, `shellcheck`,
-  `make check-version`, `make check-help`, `make comptest`, offline smoke), `src/hw.c` ve UI
-  modül bölünmesi + gizli `static` önbellek temizliği.
+- **`v0.16.0` (Offline Test Kalkanı, CI/CD & Modüler Temizlik) — DEVAM EDİYOR:**
+  - **Tamamlandı (Faz 2A + 2B):** `src/hw.c` 4-birimli bölünme (`hw.c`,
+    `hw_parse.c`, `hw_sensors.c`, `hw_asusd.c`) + sıfır gizli `static`
+    önbellek (`hw_state_t`, `ac21c81`); `CTRON_SYSFS_ROOT` hermetik sahte
+    `/sys`+`/proc`+`/etc/asusd` kalkanı + `scripts/tui_smoke.py --offline`
+    (`make tuitest-offline`) + 6 suite'e bölünmüş `tests/` (`56f8bdb`,
+    `b2234b8`).
+  - **Sırada (Faz 2C + 2D):** `.github/workflows/ci.yml` (`gcc`+`clang`,
+    `HARDEN=1 LTO=1`, UBSan/LSan, `clang --analyze`, `shellcheck`,
+    `make check-version`, `make check-help`, `make comptest`,
+    `make tuitest-offline`), ardından büyük UI/control/profile modül
+    bölünmeleri + küçük hijyen & `.clang-format`/`.editorconfig`.
 
 ## Açık saha ve aday maddeler
 
@@ -217,7 +223,8 @@ kimliği v2 tamamlandı):
 
 ```bash
 make && make test && ./build/ctron --doctor && ./build/ctron --status
-make tuitest                     # scripts/tui_smoke.py (pty responder); 18 akış
+make tuitest                     # scripts/tui_smoke.py (canlı makine); 18 akış
+make tuitest-offline             # hermetik sahte sysfs ile 18 akış (donanımsız)
 python3 scripts/tui_smoke.py build/ctron resize hangup   # yalnız adı eşen akışlar
 make comptest                    # bash/zsh/fish tamamlamaları
 make check-version               # sürüm kopyaları eşleşiyor mu

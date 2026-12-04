@@ -135,7 +135,9 @@ Kodun uzun ömürlü, başkalarının katkı verebileceği ve güvenle denetlene
   3. **`contrib/ctron.tmpfiles.conf` (`systemd-tmpfiles.d`):** Saf udev olayı üretmeyen veya sürücü yükleme yarışına giren düğümler için `z` satırları: `/sys/firmware/acpi/platform_profile`, `/sys/devices/system/cpu/cpufreq/boost`, `/sys/devices/system/cpu/cpu*/cpufreq/{scaling_max_freq,energy_performance_preference}` (ek olarak yeni kernel 6.13+ `/sys/class/platform-profile/` sınıfı opsiyonel değerlendirilebilir).
   - **Kazanım:** Yazmaların %90'ı root olmadan doğrudan `fopen`/`fwrite` ile **<5 ms**'de biter (34× `sudo` maliyeti yok olur!); `sudoers` yalnızca `ctron-ppt` ve `nvidia-smi -lgc/-rgc` için gerekir. `SECURITY.md` Faz 3 Polkit'e gerek kalmadan neredeyse aynı ayrıcalık ayrımını sıfır daemon'la sağlar.
 
-### 2.3. Büyük dosyaları böl, modül içi gizli `static` durumları temizle
+### 2.3. Büyük dosyaları böl, modül içi gizli `static` durumları temizle — **[KISMEN TAMAMLANDI: Faz 2A, `ac21c81`]**
+
+> **Faz 2A tamamlandı (2026-12-04):** `src/hw.c` (3,012 L) dört birime bölündü (`hw.c`, saf `hw_parse.c`, `hw_sensors.c`, `hw_asusd.c` + `hw_internal.h`) ve tüm 8 gizli `static` önbellek `hw_state_t` (`hw->paths` / `hw->cache`, `hw_cache_reset()`) içine taşındı (`nm build/hw*.o`: sıfır değiştirilebilir static). `ut_mono_ms()` zaten `v0.10.0`'da birleştirildi. **Kalan (Faz 2D):** büyük UI/control/profile dosyalarının bölünmesi, `utf_cells` → `ut_cells`, `ut_log_get` re-entrant imza, `telem_spark`/ölü sabitler ve `.clang-format`/`.editorconfig`.
 - **Dosya boyutları:** `src/hw.c` (2086 satır), `src/ui/panel_workspace.c` (1439), `src/ui/panel_telem_full.c` (1419), `src/ui/editor_daeboard.c` (1272), `src/control.c` (1254), `src/ui/ui.c` (1203). Bu boyutlar yeni katkı vereni korkutur ve değişiklik etkisini izlemeyi zorlaştırır.
   - `src/hw.c` → `hw_parse.c` (saf, testli parser'lar), `hw_sensors.c` (fast poll / extras), `hw_asusd.c` (D-Bus/RON), `hw.c` (init/live/topoloji).
   - `src/ui/panel_workspace.c` → `panel_power.c`, `panel_light.c`, `panel_help.c`, `panel_workspace.c` (yalnız sekme yönlendirici).
@@ -147,7 +149,9 @@ Kodun uzun ömürlü, başkalarının katkı verebileceği ve güvenle denetlene
   - Ölü/bayat artıklar: `ui_internal.h:344` `APPLY_MODESET` (kullanılmıyor); `src/telem.c:165` `telem_spark()` (grafikler v0.9.0'da kalktığından beri TUI'de çağrılmıyor, yalnız testte); `panel_settings.c:35-37` `ACT_SET_MODE_NEW/EDIT/DEL`; `panel_telem_full.c:237` (silinmiş wash-chart yorumu), `:521` (mini-chart yorumu), `:881` (kaldırılmış `gpu_metrics gfx mW` yorumu); `panel_workspace.c:291,711` tek satıra yapışmış deyimler.
 - **Tek kod biçimi:** `daeboard.c` ve `editor_daeboard.c` tab girintili, kalan tüm `src/` 4 boşluklu. Kök dizine `.clang-format` ve `.editorconfig` ekleyip tüm ağacı tek stile hizala.
 
-### 2.4. Test mimarisini CI-uyumlu ve kapsamlı hale getir
+### 2.4. Test mimarisini CI-uyumlu ve kapsamlı hale getir — **[TAMAMLANDI: Faz 2B, `56f8bdb` + `b2234b8`]**
+
+> **Faz 2B tamamlandı (2026-12-04):** `CTRON_SYSFS_ROOT` (`ut_sys_root` / `ut_sys_path` / `ut_sys_unroot`) ile hermetik sahte `/sys`+`/proc`+`/etc/asusd` kalkanı (`sudo -n`, evdev ve tüm host daemon'ları sert kilitli; tuzak `PATH` altında sıfır kaçış kanıtlı), 3,989 satırlık `tests/test_core.c`'nin 6 konu suite'ine bölünmesi (`test_core.c` runner + `test_fan.c`, `test_util_config.c`, `test_hw_parse.c`, `test_snapshots.c`, `test_sysfs_mock.c`), uçtan uca sahte sysfs okuma/yazma/hwmon-yeniden-numaralama/round-trip testleri ve `scripts/tui_smoke.py --offline` (`make tuitest-offline`, 18/18 akış, 76 kontrol). Aşağıdaki metin tarihsel gerekçe olarak korunuyor.
 - **Mevcut boşluklar:** `tests/test_core.c` (2014 satır) saf parser ve dosya formatlarını harika test ediyor, ama:
   - `cmds.c` komut yönlendiricisi, `control.c`'nin sysfs yazma/doğrulama zinciri ve UI'ın saf mantığı (`pw_write_mask`, `focus_move`, `ui_layout`, `pw_view_clamp`) birim testlerinde yok.
   - `scripts/tui_smoke.py` bazı akışlarda (`flow_mode_drift`, `flow_fan_buttons`) gerçek donanıma yazıyor — CI konteynerinde veya başka bir geliştiricinin makinesinde koşturulamaz. Ayrıca `flow_telem_full` (`scripts/tui_smoke.py:585-731`) `finally` bloğunda `CTRON_CONFIG`'i geri yüklemiyor ve `tmpcfg`'yi silmiyor (ortam sızıntısı).
@@ -239,7 +243,7 @@ Bir projeyi GitHub'da dışarıdan bakan bir mühendisin gözünde "profesyonel"
 4. `shellcheck scripts/ctron-toggle.sh contrib/ctron-ppt`.
 5. Sürüm & `--help` ↔ `README.md` bayrak listesi senkron kontrolü (`make check-version`, `make check-help` — `v0.14.0`'dan beri hazır, CI'da koşulacak).
 6. `make comptest` (bash + zsh + fish tamamlamaları; bayrak listesi ikiliden alınır).
-7. (2.4 tamamlanınca) `scripts/tui_smoke.py --offline`.
+7. `make tuitest-offline` (`scripts/tui_smoke.py --offline`, 2.4 hazır).
 
 ### 4.4. Depo kök dizini ve doküman hijyeni
 - **[TAMAMLANDI 2026-11-23]:**
@@ -261,7 +265,7 @@ Her aşama kendi içinde derlenir, test edilir ve bağımsız sürümlenir (`v1.
 | **`v0.13.0`** | **Snapshot Editor, Kayıtlı Fan Eğrileri, Dürüst PPT & Boot Snapshot** — **[TAMAMLANDI]** | İki panelli 15 alanlı Snapshot Inspector/Editor, klavye AURA okuma/doğrulama, per-core snapshot ızgarası, manuel 5 W PPT adımlama, Fan Eğrisi altyapısı + Kayıtlı Fan Eğrileri (`.fc`) + bölünmüş `4 Snapshots`, `1 Power` `r` revert + BIOS-kilitli `PPT limits: off` + `--` sahte-değersiz PPT + `boot_id` hafızası + `,` Preferences `Boot snapshot` & `--apply-startup` + `contrib/` systemd oneshot üniteleri. |
 | **`v0.14.0`** | **Paketleme, `udev` & CLI/Masaüstü Artefaktları** — **[TAMAMLANDI]** | Bölüm 2.2, 4.1, 4.2, 4.4: kök `VERSION` + `make check-version`, `Makefile` `PREFIX`/`DESTDIR`/`STRIP`/`LDFLAGS`/`uninstall`, `man/ctron.1`, bash/zsh/fish tamamlamaları (`make comptest`), `contrib/` (`99-ctron.rules` + `ctron.tmpfiles.conf` — udev `GROUP`/`MODE` varsayımı ölçümle düzeltildi —, `ctron-ppt`, `sudoers.ctron.example`, `ctron.desktop`, `PKGBUILD`), `CONTRIBUTING.md` + donanım raporu şablonu. Saha: gerçek açılışta udev yolu (`NEXT.md` 8), tag ile `makepkg` (9), `flake.lock`. |
 | **`v0.15.0`** | **SMU Yazma Arka Ucu, Telemetri & Snapshot Çekirdek-Kimliği v2** — **[TAMAMLANDI]** | Plansız feature akışı: native `ryzen_smu` MP1 PPT/`Tctl` yazmaları + canlı `pm_table` geri okuma + `--cpu-temp` (`60..95`), `Tccd1`/`Tccd2` serileri + per-core T°/W/V telemetri + CCD tablolu CPU detayı, snapshot 3 katmanlı `freq` modeli (aggregate → `ccd` → `core`) + `# topo:` parmak izi + strict apply-öncesi doğrulama (`docs/design-snapshot-topology-v2.md`, `5e677da`, `5ce364d`). |
-| **`v0.16.0`** | **Offline Test Kalkanı, CI/CD & Modüler Temizlik** | Bölüm 2.3, 2.4, 4.3: Yeni TUI ve kısayol şeması üzerine `CTRON_SYSFS_ROOT` mock `/sys`+`/proc` testleri + `tui_smoke.py --offline`, `.github/workflows/ci.yml` (`gcc`+`clang`, `HARDEN=1`, UBSan/LSan, `clang --analyze`, `shellcheck`, offline smoke), `src/hw.c` ve UI modül bölünmesi + gizli `static` önbelleklerin `hw_state_t` içine alınması. |
+| **`v0.16.0`** | **Offline Test Kalkanı, CI/CD & Modüler Temizlik** — **[DEVAM EDİYOR: 2A/2B TAMAMLANDI]** | Bölüm 2.3, 2.4, 4.3: **Tamamlandı:** `hw*.c` 4-birimli bölünme + sıfır gizli `static` (`ac21c81`), `CTRON_SYSFS_ROOT` mock `/sys`+`/proc`+`/etc/asusd` kalkanı + `make tuitest-offline` + 6 suite'lik `tests/` bölünmesi (`56f8bdb`, `b2234b8`). **Sırada:** Faz 2C `.github/workflows/ci.yml`, Faz 2D UI/control/profile bölünmesi + küçük hijyen & `.clang-format`/`.editorconfig`. |
 
 ---
 

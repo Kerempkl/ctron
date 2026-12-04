@@ -19,8 +19,11 @@ User Action (TUI / CLI / mode / snapshot)
 ```
 
 Other privileged operations:
-- **CPU Watt Limits (PPT):** Direct execution of `ctron-ppt` or `ryzenadj` via
-  `sudo -n` (`ctrl_ppt_wrapper_argv` / `ctrl_ppt_ryzen_argv`).
+- **CPU Watt & Temp Limits (PPT / Tctl):** Native binary writes to
+  `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` when `ryzen_smu` is
+  loaded on supported silicon (direct if writable, else via `ctron-ppt` or
+  `sudo -n tee`), falling back to `ctron-ppt` or `ryzenadj` via `sudo -n`
+  (`ctrl_ppt_wrapper_argv` / `ctrl_ppt_ryzen_argv` / `ctrl_tctl_wrapper_argv`).
 - **GPU Core-Clock Lock:** Direct execution of `nvidia-smi -lgc` via `sudo -n`.
 - **Keyboard Backlight / Aura:** Communicated via `asusctl` CLI or `daeboard`
   UNIX domain socket (`AF_UNIX`).
@@ -80,19 +83,22 @@ Other privileged operations:
   past the buffer because `snprintf`'s return value is the WANTED length
   (ASan-proven with a PoC against the real function). Fixed the same day
   (`note_append()` clamps the offset; oversized files are rewritten truncated,
-  never out of bounds) and locked with a regression test in `tests/test_core.c`.
+  never out of bounds) and locked with a regression test in `tests/test_snapshots.c`.
   The 2026-11-17 honesty round tightened the contract further: any rewrite
   that would not round-trip (file >4 KB, line >511 B) is now REFUSED with the
   file left byte-identical instead of silently shortened.
 - **Offline mock root (`CTRON_SYSFS_ROOT`):** Setting `CTRON_SYSFS_ROOT` to an
   absolute path redirects `/sys/`, `/proc/` and `/etc/asusd/` accesses under
-  that directory for hermetic unit and offline TUI smoke tests. Whenever
-  `CTRON_SYSFS_ROOT` is set, `ut_sudo_fallback_allowed()` is hard-locked to
-  `false` and host hardware/daemon helpers (`asusctl`, `busctl`, `nvidia-smi`,
-  `ryzenadj`, display compositors, `daeboard`, `sudo -n true`) are skipped —
-  so setting `CTRON_SYSFS_ROOT` can never redirect a `sudo -n tee` write or
-  touch real host hardware. `/proc/<pid>/comm` in `ut_singleton_stale()` keeps
-  reading the real kernel `/proc`.
+  that directory (`ut_sys_path()`, with `ut_sys_unroot()` keeping cached
+  device paths canonical `"/sys/..."`) for hermetic unit and offline TUI smoke
+  tests. Whenever `CTRON_SYSFS_ROOT` is set, `ut_sudo_fallback_allowed()` is
+  hard-locked to `false`, evdev keyboard sniffing (`open_keyboard()` on
+  `/sys/class/input` + `/dev/input/*`) is disabled, and host hardware/daemon
+  helpers (`asusctl`, `busctl`, `nvidia-smi`, `ryzenadj`, display compositors,
+  `daeboard`, `sudo -n true`) are skipped — so setting `CTRON_SYSFS_ROOT` can
+  never redirect a `sudo -n tee` write or touch real host hardware.
+  `/proc/<pid>/comm` in `ut_singleton_stale()` keeps reading the real kernel
+  `/proc`.
 
 ---
 
@@ -149,7 +155,10 @@ Other privileged operations:
      daeboard's start/install calls plus the `--doctor` sudo probe
      dropped `system()` for `ut_exec_argv`. Remaining `ut_exec` users
      are the unprivileged asusctl/busctl calls with constant/integer
-     arguments.
+     arguments. *(Follow-up 2026-11-24, `v0.11.0`: `ut_have_cmd` /
+     `nvidia_smi_bin` switched to pure-C `ut_find_in_path()` and the
+     remaining `asusctl`/`busctl` calls moved to `ut_exec_argv*` — zero
+     `popen`/`/bin/sh` anywhere, see §2.2.)*
 
 2. **Environment Variable Hygiene:**
    - In `ctron-toggle.sh`, sanitize `$TERMINAL` to ensure it resolves to a valid
@@ -194,7 +203,7 @@ group-write rules of §4.6, the `tee` lines become unnecessary.
 |---|---|---|
 | sysfs writes: fan curve points + `pwmN_enable` (asus-nb-wmi hwmon), PPT/panel-OD via asus-armoury attributes, `platform_profile`, per-core cpufreq `scaling_max_freq`/`scaling_governor`/`energy_performance_preference`/`boost` + global `boost` + processor `firmware_node/thermal_cooling/cur_state` (`0` refresh only), charge threshold, kbd brightness | `sudo -n tee <path>` | `ut_priv_write` (util.c) / `sysfs_write_paths` (control.c) |
 | PPT & CPU temp limit (SMU) | when `ryzen_smu` is loaded on supported silicon, direct binary writes to `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` if writable, else `sudo -n /usr/local/bin/ctron-ppt <mW> <mW> <mW>` / `tctl <60..95>` if installed, else `sudo -n tee /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}`, else `sudo -n <ryzenadj> -a/-c/-b` / `-f` fallback (`ryzenadj` optional) | `ppt_write` / `tctl_write` (control.c) |
-| GPU clock lock / reset | `sudo -n /usr/sbin/nvidia-smi -lgc <m>,<m>` / `-rgc` — the absolute path comes from `command -v` at runtime | `ctrl_gpu_clock_*` (control.c) |
+| GPU clock lock / reset | `sudo -n /usr/sbin/nvidia-smi -lgc <m>,<m>` / `-rgc` — the absolute path is resolved on `PATH` via `ut_find_in_path()` at runtime | `ctrl_gpu_clock_*` (control.c) |
 | daeboard control (optional) | `sudo -n systemd-run --unit=daeboard --collect <bin>` and `sudo -n <install-script>` | daeboard.c |
 | capability probes | `sudo -n true` | `--doctor`, daeboard |
 
@@ -214,8 +223,8 @@ out for exactly this reason).
 `/usr/bin` on Arch/CachyOS, so both spellings are the same file — but
 sudoers matches the **literal** string ctron sends. Bare names
 (`tee`, `systemd-run`) are resolved by sudo's `secure_path` (sbin
-first); `nvidia-smi` arrives as whatever `command -v` printed
-(`/usr/sbin/nvidia-smi` on the verified machine); `ryzenadj` arrives
+first); `nvidia-smi` arrives as whatever `ut_find_in_path()` resolves first
+on `PATH` (`/usr/sbin/nvidia-smi` on the verified machine); `ryzenadj` arrives
 as `/usr/bin/ryzenadj` (first candidate). If a write fails with
 "password required" while `sudo -n true` works, the rule spelling
 does not match the literal — check with `command -v` and §4.5.
@@ -247,7 +256,7 @@ your `/usr/bin/tee` spelling differs, adjust with
 `command -v tee`. Kbd brightness and most LED nodes are usually
 user-writable, so that line is belt-and-braces. The cpu line is the
 widest: a sudoers `*` matches `/` too, so `tee /sys/devices/system/cpu/*`
-covers every file under it. Section 4.6 replaces the five `tee` lines
+covers every file under it. Section 4.6 replaces the sysfs `tee` lines
 with group-write on exactly the nodes ctron writes.
 
 ### 4.3 Stricter variant: the `ctron-ppt` wrapper
@@ -310,7 +319,7 @@ sudo -n -l                          # the rules as sudo sees them
 
 ### 4.6 Group-write instead of the `tee` lines (`udev` + `tmpfiles.d`)
 
-The five `tee` lines of §4.2 exist because sysfs nodes are owned by
+The sysfs `tee` lines of §4.2 exist because sysfs nodes are owned by
 root. Giving one group write access to exactly the nodes ctron writes
 removes that need: the direct write in `ut_priv_write` then succeeds and
 `sudo -n` is never reached for sysfs. What is left for sudo is the PPT

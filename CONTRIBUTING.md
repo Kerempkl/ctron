@@ -9,7 +9,7 @@ discipline; the long versions live in the documents it points to.
 
 | Document | Why |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) | what ctron is, where things live, and the five hard-won rules that must not regress |
+| [AGENTS.md](AGENTS.md) | what ctron is, where things live, and the hard-won rules that must not regress |
 | [HANDOFF.md](HANDOFF.md) | the latest sessions: what changed, what was verified, what is next |
 | [NEXT.md](NEXT.md) / [REVIEW.md](REVIEW.md) | open work, the version policy, the engineering roadmap |
 | [SECURITY.md](SECURITY.md) | the privilege model — read it before touching anything that writes to hardware |
@@ -24,10 +24,11 @@ They are not style preferences.
 
 ```bash
 make                 # must stay warning-free (-Wall -Wextra)
-make test            # unit tests (pure functions, no hardware)
+make test            # unit & mock-sysfs tests (no real hardware)
 ./build/ctron --doctor
 ./build/ctron --status
-make tuitest         # pty smoke test of the TUI (needs a terminal-like pty)
+make tuitest         # pty smoke test of the TUI (live machine)
+make tuitest-offline # hermetic offline TUI smoke test (mock sysfs, CI-ready)
 make comptest        # shell completion regression test (bash, zsh, fish)
 make check-help      # the README flag block is the real `ctron --help`
 make check-version   # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
@@ -40,18 +41,22 @@ make HARDEN=1 LTO=1          # exploit mitigations and link-time optimisation
 make CC=clang                # a second compiler
 CFLAGS="-O1 -g -fsanitize=undefined,leak -fno-sanitize-recover=all" \
 LDFLAGS="-fsanitize=undefined,leak" make test
-clang --analyze src/*.c      # static analysis
+for f in src/*.c src/ui/*.c src/display/*.c; do
+  clang --analyze -std=c11 -Isrc -D_GNU_SOURCE -o /dev/null "$f"
+done                         # static analysis
 ```
 
 Pass build flags through the environment, as above. `make CFLAGS=...`
 on the command line replaces the flags ctron cannot build without
 (`-std=c11 -Isrc -D_GNU_SOURCE`, the notcurses flags).
 
-Hardware cannot be tested in CI. Whatever touches a write path, a
-sensor read or a display backend is verified on a real machine and the
-measurement is written down — machine, kernel, what was observed. If
-you cannot test on the hardware a change is for, say so in the pull
-request; an untested write path does not ship as "verified".
+Real hardware cannot be tested in CI, though `make test` and
+`make tuitest-offline` exercise the full read/write/TUI stack hermetically
+against a mock `/sys`+`/proc` tree (`CTRON_SYSFS_ROOT`). Whatever touches a
+real write path, a sensor read or a display backend is still verified on a real
+machine and the measurement is written down — machine, kernel, what was
+observed. If you cannot test on the hardware a change is for, say so in the
+pull request; an untested write path does not ship as "verified".
 
 Safe ways to exercise the CLI without changing anything:
 
@@ -124,7 +129,8 @@ part does not.
 ## Adding a display backend or a sensor
 
 One file plus one registry line: `src/display/` holds the compositor
-backends behind `display_ops_t`. Sensors are read in `src/hw.c`; a new
+backends behind `display_ops_t`. Sensors are read in `src/hw.c` and
+`src/hw_sensors.c` (with pure unit-tested parsers in `src/hw_parse.c`); a new
 telemetry series is an entry in the `TELEM_SERIES` table and one in the
 `SECTIONS[]` registry of `src/ui/panel_telem_full.c`. In both cases the
 rule from above applies: read what the hardware really reports, and

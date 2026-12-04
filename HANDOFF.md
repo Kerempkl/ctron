@@ -48,6 +48,15 @@ roadmap (hermetic offline testing prerequisite for Phase 2C CI/CD):
   - Also made `flow_power_revert_and_boot_snap()` live-state-independent
     (exact-typing `53 W` on `PW_SPL` instead of stepping `PW_PRESET`, which
     failed when the live laptop was running in `B60` `60/75/75 W`).
+- **Documentation sync (`AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`,
+  `man/ctron.1`, `README.md`, `REVIEW.md`, `NEXT.md`):**
+  - Updated test/verify maps (`make tuitest-offline`, 6 split `tests/`
+    suites, working `clang --analyze` invocation, `hw.c`/`hw_sensors.c`/
+    `hw_parse.c` sensor pointers), fixed stale `man/ctron.1` `--ppt on`
+    behavior (exit 1 when nothing to restore, matching `v0.15.1`), updated
+    `SECURITY.md` (`ryzen_smu`, `ut_find_in_path()`, `ut_sys_unroot()`,
+    evdev gate, `tests/test_snapshots.c`), and marked Phase 2A/2B progress
+    in `REVIEW.md` and `NEXT.md`.
 - **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make` (0
   warnings, `make test` green); UBSan + LSan (`CFLAGS`/`LDFLAGS` via env)
   `make test` green; `clang --analyze` 0 findings on all modified `src/*.c`
