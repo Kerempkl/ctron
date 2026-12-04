@@ -84,6 +84,15 @@ Other privileged operations:
   The 2026-11-17 honesty round tightened the contract further: any rewrite
   that would not round-trip (file >4 KB, line >511 B) is now REFUSED with the
   file left byte-identical instead of silently shortened.
+- **Offline mock root (`CTRON_SYSFS_ROOT`):** Setting `CTRON_SYSFS_ROOT` to an
+  absolute path redirects `/sys/`, `/proc/` and `/etc/asusd/` accesses under
+  that directory for hermetic unit and offline TUI smoke tests. Whenever
+  `CTRON_SYSFS_ROOT` is set, `ut_sudo_fallback_allowed()` is hard-locked to
+  `false` and host hardware/daemon helpers (`asusctl`, `busctl`, `nvidia-smi`,
+  `ryzenadj`, display compositors, `daeboard`, `sudo -n true`) are skipped —
+  so setting `CTRON_SYSFS_ROOT` can never redirect a `sudo -n tee` write or
+  touch real host hardware. `/proc/<pid>/comm` in `ut_singleton_stale()` keeps
+  reading the real kernel `/proc`.
 
 ---
 

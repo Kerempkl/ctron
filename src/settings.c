@@ -14,6 +14,8 @@
 
 int ut_sudo_fallback_allowed(void)
 {
+    if (ut_sys_root())
+        return 0;
     return g_prefs.write_pref != PREF_NO_SUDO;
 }
 

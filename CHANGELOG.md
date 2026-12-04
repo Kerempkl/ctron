@@ -11,10 +11,18 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ## [Unreleased]
 
+### Added
+- **Offline test shield (`CTRON_SYSFS_ROOT` mock `/sys`+`/proc`+`/etc/asusd` & `make tuitest-offline`):**
+  - Added `ut_sys_root()` / `ut_sys_path()` (`src/util.{h,c}` + hooks in `settings.c`, `hw.c`, `hw_sensors.c`, `hw_asusd.c`, `control.c`, `daeboard.c`, `display.c`, `main.c`): when `CTRON_SYSFS_ROOT` is set to an absolute path, `/sys/`, `/proc/` and `/etc/asusd/` reads/writes resolve beneath that directory while `sudo -n` and host daemons (`asusctl`, `busctl`, `nvidia-smi`, `ryzenadj`, display compositors, `daeboard`) are hard-disabled (`SECURITY.md` §2.4, `man/ctron.1`).
+  - Added `tests/test_sysfs_mock.c` exercising real `hw_init()`, 2-tick `hw_refresh_fast()`, `hw_refresh_live()`, live `hwmon` renumbering (`hwmon0 → hwmon9`), direct `ctrl_*()` write/read-back across profile/EPP governor unlock/boost/batched CPU ceilings/battery/panel-OD/kbd/armoury PPT/fan curves, `cmd_run()` + `mode_apply()` + `.ctr` snapshot round-trip, and read-only privilege-denial without `sudo`.
+  - Added `--offline` mode (`MockSysfsRoot`) to `scripts/tui_smoke.py` and `make tuitest-offline` so all 18 TUI smoke flows (76 checks) run hermetically without real ASUS hardware.
+
 ### Changed
+- **Split `tests/test_core.c` into topic-based test suites (`tests/test_harness.h`, `tests/test_core.c`, `tests/test_fan.c`, `tests/test_util_config.c`, `tests/test_hw_parse.c`, `tests/test_snapshots.c`, `tests/test_sysfs_mock.c`, `Makefile`):** broke the 3,989-line monolith into six focused suites driving the single `build/test_core` runner.
 - **Modular hardware read layer & zero hidden `static` caches (`src/hw.{h,c}`, `src/hw_internal.h`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/hw_asusd.c`, `Makefile`, `tests/test_core.c`):** split the 3,012-line `src/hw.c` into four cohesive units (`hw.c`, pure `hw_parse.c`, `hw_sensors.c`, `hw_asusd.c`) and moved all eight function-local/file-scope mutable caches (NVIDIA PCI runtime path & 2 s `nvidia-smi` cache, `amdgpu` DRM device path, `k10temp` `Tccd` channel map, `ryzen_smu` PM table version & 5 s retry timer, `/proc/stat` jiffy baseline, `cpu_limits_sweep` timestamp, and `hw_topology_build()` scratch buffers) into per-instance `hw_state_t` (`hw->paths` / `hw->cache`, reset via `hw_cache_reset()`) or local init-only buffers — zero mutable static state across `hw*.o`, ready for isolated mock-sysfs testing.
 
 ### Fixed
+- **`flow_power_revert_and_boot_snap` in `scripts/tui_smoke.py` depended on live PPT state:** stepping `PW_PRESET` assumed the host was not already in `B60` (`60/75/75 W`) or `Q45`; it now types an exact `53 W` SPL value (`e`) so `make tuitest` passes regardless of the machine's active PPT preset.
 - **Missing NULL guards in `hw_parse_gpu_csv()` (`src/hw_parse.c`):** writing parsed `temp`/`mw`/`mhz`/`util`/`vram_used`/`vram_total` values now checks each output pointer for `NULL` consistently with the top-of-function reset block (surfaced by `clang --analyze` on the isolated unit).
 
 ## [0.15.2] — 2026-12-04

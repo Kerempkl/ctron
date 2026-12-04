@@ -21,11 +21,45 @@
 
 /* ---- file / sysfs access -------------------------------------------- */
 
+const char *ut_sys_root(void)
+{
+    const char *r = getenv("CTRON_SYSFS_ROOT");
+    if (!r || r[0] != '/')
+        return NULL;
+    return r;
+}
+
+const char *ut_sys_path(const char *path, char *out, size_t n)
+{
+    if (!path)
+        return NULL;
+    const char *root = ut_sys_root();
+    if (!root)
+        return path;
+    if (strncmp(path, "/sys/", 5) != 0 &&
+        strncmp(path, "/proc/", 6) != 0 &&
+        strncmp(path, "/etc/asusd/", 11) != 0)
+        return path;
+    if (!out || n == 0)
+        return NULL;
+    size_t rlen = strlen(root);
+    while (rlen > 1 && root[rlen - 1] == '/')
+        rlen--;
+    int w = snprintf(out, n, "%.*s%s", (int)rlen, root, path);
+    if (w < 0 || (size_t)w >= n)
+        return NULL;
+    return out;
+}
+
 int ut_read_file(const char *path, char *out, size_t n)
 {
     if (!path || !out || n == 0)
         return -1;
-    FILE *f = fopen(path, "r");
+    char rp[640];
+    const char *p = ut_sys_path(path, rp, sizeof rp);
+    if (!p)
+        return -1;
+    FILE *f = fopen(p, "r");
     if (!f)
         return -1;
     out[0] = '\0';
@@ -42,7 +76,11 @@ int ut_read_file_all(const char *path, char *out, size_t n)
 {
     if (!path || !out || n == 0)
         return -1;
-    FILE *f = fopen(path, "r");
+    char rp[640];
+    const char *p = ut_sys_path(path, rp, sizeof rp);
+    if (!p)
+        return -1;
+    FILE *f = fopen(p, "r");
     if (!f)
         return -1;
     size_t off = 0;
@@ -139,7 +177,17 @@ int ut_read_int(const char *path)
 
 int ut_write_file(const char *path, const char *val)
 {
-    FILE *f = fopen(path, "w");
+    if (!path || !val) {
+        errno = EINVAL;
+        return -1;
+    }
+    char rp[640];
+    const char *p = ut_sys_path(path, rp, sizeof rp);
+    if (!p) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    FILE *f = fopen(p, "w");
     if (!f)
         return -1;
     size_t len = strlen(val);
@@ -164,7 +212,13 @@ int ut_write_bin(const char *path, const void *data, size_t len)
         errno = EINVAL;
         return -1;
     }
-    int fd = open(path, O_WRONLY | O_TRUNC);
+    char rp[640];
+    const char *p = ut_sys_path(path, rp, sizeof rp);
+    if (!p) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    int fd = open(p, O_WRONLY | O_TRUNC);
     if (fd < 0)
         return -1;
     ssize_t w;
@@ -196,7 +250,7 @@ int ut_write_int(const char *path, long v)
  * keeps the sudo fallback (the daeboard unit test). */
 __attribute__((weak)) int ut_sudo_fallback_allowed(void)
 {
-    return 1;
+    return ut_sys_root() == NULL;
 }
 
 static int write_bytes_via_argv_impl(const char *const argv[], const void *data,
@@ -574,10 +628,17 @@ bool ut_singleton_stale(const char *pidstr, long self, const char *comm)
         return true;
     if (pid <= 1 || pid == self)
         return true;
-    char p[96], got[64];
+    char p[96], got[64] = {0};
     snprintf(p, sizeof p, "/proc/%ld/comm", pid);
-    if (ut_read_file(p, got, sizeof got) != 0)
+    /* Always inspect the real kernel /proc for PID liveness. */
+    FILE *f = fopen(p, "r");
+    if (!f)
         return true; /* dead */
+    bool ok = fgets(got, (int)sizeof got, f) != NULL;
+    fclose(f);
+    if (!ok)
+        return true;
+    got[strcspn(got, "\r\n")] = '\0';
     return strcmp(got, comm) != 0;
 }
 
@@ -675,7 +736,9 @@ int ut_mkdir_p(const char *path)
 
 bool ut_path_exists(const char *path)
 {
-    return access(path, F_OK) == 0;
+    char rp[640];
+    const char *p = ut_sys_path(path, rp, sizeof rp);
+    return p != NULL && access(p, F_OK) == 0;
 }
 
 int ut_path_join(char *out, size_t n, const char *base, const char *leaf)

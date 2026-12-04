@@ -1,0 +1,1022 @@
+#include "test_harness.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "cmds.h"
+#include "control.h"
+#include "daeboard.h"
+#include "fan.h"
+#include "hw.h"
+#include "modes.h"
+#include "profile.h"
+#include "settings.h"
+#include "telem.h"
+#include "tinput.h"
+#include "util.h"
+#include "display/display.h"
+
+static void check_power_fmt(void)
+{
+    char b[32];
+    hw_fmt_power(b, sizeof(b), false, 0);
+    CHECK(!strcmp(b, "--"), "power unknown");
+    hw_fmt_power(b, sizeof(b), true, 31558);
+    CHECK(!strcmp(b, "dis 31.6W"), "discharge watts");
+    hw_fmt_power(b, sizeof(b), true, -12040);
+    CHECK(!strcmp(b, "chg 12.0W"), "charge watts");
+    hw_fmt_power(b, sizeof(b), true, 40);
+    CHECK(!strcmp(b, "0.0W"), "idle watts");
+}
+
+static void check_cpu_list_parse(void)
+{
+    int ids[64];
+
+    int n = hw_cpu_list_parse("0-31", ids, 64);
+    CHECK(n == 32, "single range count");
+    CHECK(ids[0] == 0 && ids[31] == 31, "single range bounds");
+
+    n = hw_cpu_list_parse("0-15,32-47", ids, 64);
+    CHECK(n == 32, "comma list count");
+    CHECK(ids[15] == 15 && ids[16] == 32 && ids[31] == 47, "comma list ids");
+
+    n = hw_cpu_list_parse("4", ids, 64);
+    CHECK(n == 1 && ids[0] == 4, "single id");
+
+    n = hw_cpu_list_parse("", ids, 64);
+    CHECK(n == 0, "empty list");
+
+    n = hw_cpu_list_parse("garbage", ids, 64);
+    CHECK(n == 0, "garbage list");
+}
+
+static void check_topology_group(void){
+    int cc[8], cs[8], cg[8], ccd_n;
+    bool odd;
+    int n;
+
+    /* SMT pairs across two L3 domains (the FA608PP shape, shrunk) */
+    {
+        int ids[] = {0, 1, 2, 3};
+        const char *sib[] = {"0,2", "1,3", "0,2", "1,3"};
+        const char *l3[] = {"0,2", "1,3", "0,2", "1,3"};
+        n = hw_topology_group(ids, sib, l3, 4, cc, cs, cg, &ccd_n, &odd);
+        CHECK(!odd, "topo smt ok");
+        CHECK(n == 2, "topo smt core count");
+        CHECK(cc[0] == 0 && cs[0] == 2, "topo core0 pair");
+        CHECK(cc[1] == 1 && cs[1] == 3, "topo core1 pair");
+        CHECK(cg[0] != cg[1], "topo two ccds");
+        CHECK(ccd_n == 2, "topo ccd count");
+    }
+
+    /* SMT off: every cpu its own core, single cluster */
+    {
+        int ids[] = {0, 1, 2};
+        const char *sib[] = {"0", "1", "2"};
+        const char *l3[] = {"0-2", "0-2", "0-2"};
+        n = hw_topology_group(ids, sib, l3, 3, cc, cs, cg, &ccd_n, &odd);
+        CHECK(!odd && n == 3, "topo smt-off count");
+        CHECK(cs[0] == -1 && cs[2] == -1, "topo smt-off no sib");
+        CHECK(ccd_n == 1, "topo smt-off one ccd");
+    }
+
+    /* no L3 info at all -> single group */
+    {
+        int ids[] = {0, 1};
+        const char *sib[] = {"0,1", "0,1"};
+        const char *l3[] = {NULL, NULL};
+        n = hw_topology_group(ids, sib, l3, 2, cc, cs, cg, &ccd_n, &odd);
+        CHECK(!odd && n == 1 && ccd_n == 1, "topo no-l3");
+    }
+
+    /* offline sibling: the pair lists 16, but 16 is not present */
+    {
+        int ids[] = {0};
+        const char *sib[] = {"0,16"};
+        const char *l3[] = {"0"};
+        n = hw_topology_group(ids, sib, l3, 1, cc, cs, cg, &ccd_n, &odd);
+        CHECK(!odd && n == 1 && cs[0] == -1, "topo offline sib");
+    }
+
+    /* more than two present threads per core -> odd fallback */
+    {
+        int ids[] = {0, 1, 2};
+        const char *sib[] = {"0-2", "0-2", "0-2"};
+        const char *l3[] = {"0-2", "0-2", "0-2"};
+        n = hw_topology_group(ids, sib, l3, 3, cc, cs, cg, &ccd_n, &odd);
+        CHECK(odd && n == 0, "topo odd >2 threads");
+    }
+}
+
+static void check_model_sanitize(void)
+{
+    char m[64];
+
+    hw_sanitize_model("ASUS TUF Gaming A16 FA608PP_FA608PP", m, sizeof(m));
+    CHECK(!strcmp(m, "ASUS TUF Gaming A16 FA608PP"), "model dedupe space-bound");
+
+    hw_sanitize_model("GA402X_GA402X", m, sizeof(m));
+    CHECK(!strcmp(m, "GA402X"), "model dedupe whole-string");
+
+    hw_sanitize_model("TUF_A16_A16", m, sizeof(m));
+    CHECK(!strcmp(m, "TUF_A16"), "model dedupe underscore-bound");
+
+    hw_sanitize_model("FA507NVR", m, sizeof(m));
+    CHECK(!strcmp(m, "FA507NVR"), "model no underscore unchanged");
+
+    hw_sanitize_model("Zenbook_Duo", m, sizeof(m));
+    CHECK(!strcmp(m, "Zenbook_Duo"), "model distinct tokens unchanged");
+
+    hw_sanitize_model("14X_14XV", m, sizeof(m));
+    CHECK(!strcmp(m, "14X_14XV"), "model longer suffix unchanged");
+
+    hw_sanitize_model("AB14X_14X", m, sizeof(m));
+    CHECK(!strcmp(m, "AB14X_14X"), "model mid-word repeat unchanged");
+
+    hw_sanitize_model("", m, sizeof(m));
+    CHECK(!m[0], "model empty stays empty");
+}
+
+static void check_asusd_enforced(void)
+{
+    hw_state_t hw = {0};
+
+    /* AC source: what asusd enforces there is what comes back */
+    hw.ac_online = true;
+    hw.asusd_ac = HW_PERFORMANCE;
+    hw.asusd_bat = -1;
+    CHECK(hw_asusd_enforced(&hw) == HW_PERFORMANCE, "asusd enforced on AC");
+
+    /* battery source picks the battery branch */
+    hw.ac_online = false;
+    hw.asusd_bat = HW_QUIET;
+    CHECK(hw_asusd_enforced(&hw) == HW_QUIET, "asusd enforced on battery");
+
+    /* takeover off (-1) or unknown (-2) on the current source -> none */
+    hw.asusd_bat = -1;
+    CHECK(hw_asusd_enforced(&hw) == -1, "asusd off -> none");
+    hw.asusd_bat = -2;
+    CHECK(hw_asusd_enforced(&hw) == -1, "asusd unknown -> none");
+
+    /* off on the current source but armed on the other -> still none:
+     * only the live power source's takeover can revert you */
+    hw.asusd_ac = HW_PERFORMANCE;
+    CHECK(hw_asusd_enforced(&hw) == -1, "other source armed -> none");
+
+    /* conflict rule: enforced profile differing from the live one */
+    hw.ac_online = true;
+    hw.profile = HW_QUIET;
+    CHECK(hw_asusd_enforced(&hw) == HW_PERFORMANCE, "conflict visible");
+}
+
+static void check_asusd_ron_parse(void)
+{
+    int ac = 9, bat = 9;
+
+    /* both takeovers armed with their profiles */
+    hw_asusd_ron_parse(
+        "(\n"
+        "    change_platform_profile_on_ac: true,\n"
+        "    change_platform_profile_on_battery: true,\n"
+        "    platform_profile_on_ac: Performance,\n"
+        "    platform_profile_on_battery: Quiet,\n"
+        ")\n", &ac, &bat);
+    CHECK(ac == HW_PERFORMANCE, "ron ac armed");
+    CHECK(bat == HW_QUIET, "ron bat armed");
+
+    /* AC off, battery armed — off means -1, not unknown */
+    hw_asusd_ron_parse(
+        "(\n"
+        "    change_platform_profile_on_ac: false,\n"
+        "    change_platform_profile_on_battery: true,\n"
+        "    platform_profile_on_battery: Balanced,\n"
+        ")\n", &ac, &bat);
+    CHECK(ac == -1, "ron ac off");
+    CHECK(bat == HW_BALANCED, "ron bat armed 2");
+
+    /* no takeover keys at all: both off */
+    hw_asusd_ron_parse("(\n    charge_control_end_threshold: 70,\n)\n", &ac, &bat);
+    CHECK(ac == -1 && bat == -1, "ron no keys -> off");
+
+    /* armed but the profile name is unreadable: unknown, not off */
+    hw_asusd_ron_parse(
+        "(\n"
+        "    change_platform_profile_on_ac: true,\n"
+        "    platform_profile_on_ac: Whatever,\n"
+        ")\n", &ac, &bat);
+    CHECK(ac == -2, "ron unknown profile");
+
+    /* NULL body: off, no crash */
+    hw_asusd_ron_parse(NULL, &ac, &bat);
+    CHECK(ac == -1 && bat == -1, "ron null body");
+
+    /* D7 hostile shapes: armed but the profile key is MISSING entirely
+     * -> unknown (-2), never silently "off" */
+    hw_asusd_ron_parse(
+        "(\n    change_platform_profile_on_ac: true,\n)\n", &ac, &bat);
+    CHECK(ac == -2, "ron armed without profile key -> unknown");
+
+    /* empty and non-ron garbage: both off, no crash */
+    hw_asusd_ron_parse("", &ac, &bat);
+    CHECK(ac == -1 && bat == -1, "ron empty body");
+    hw_asusd_ron_parse("ENOENT: no such file\ncore dumped\n", &ac, &bat);
+    CHECK(ac == -1 && bat == -1, "ron garbage body");
+
+    /* type drift: bool written as a number reads as off (the safe
+     * side — the profile key below is then ignored) */
+    hw_asusd_ron_parse(
+        "(\n    change_platform_profile_on_ac: 1,\n"
+        "    platform_profile_on_ac: Perfor,\n)\n", &ac, &bat);
+    CHECK(ac == -1, "ron bool-as-number reads off");
+}
+
+static void check_telem(void)
+{
+    telem_reset();
+    CHECK(telem_tick(0) == 1, "telem first tick");
+    CHECK(telem_tick(100) == 0, "telem gate holds");
+    CHECK(telem_tick(250) == 1, "telem gate opens at 250ms");
+
+    telem_reset();
+    CHECK(telem_last(TS_CPU_TEMP) < 0, "telem empty last");
+    char sp[64];
+    telem_spark(TS_CPU_TEMP, sp, sizeof sp, 8);
+    CHECK(!strcmp(sp, "--"), "telem empty spark");
+
+    /* fixed range 0..100: 0 -> lowest block, 50 -> mid, 100 -> full */
+    telem_push(TS_CPU_TEMP, 0);
+    telem_push(TS_CPU_TEMP, 50);
+    telem_push(TS_CPU_TEMP, 100);
+    CHECK(telem_last(TS_CPU_TEMP) == 100, "telem last");
+    CHECK(telem_count(TS_CPU_TEMP) == 3, "telem count");
+    telem_spark(TS_CPU_TEMP, sp, sizeof sp, 3);
+    CHECK(!strcmp(sp, "\xE2\x96\x81\xE2\x96\x84\xE2\x96\x88"),
+          "telem spark 0/50/100 fixed scale");
+
+    telem_push(TS_CPU_TEMP, 150); /* above the fixed range: clipped */
+    telem_spark(TS_CPU_TEMP, sp, sizeof sp, 4);
+    CHECK(!strncmp(sp + strlen(sp) - 3, "\xE2\x96\x88", 3),
+          "telem spark clips above range");
+
+    telem_push(TS_CPU_TEMP, -1); /* unknown: skipped, ring unchanged */
+    CHECK(telem_count(TS_CPU_TEMP) == 4, "telem -1 skipped");
+
+    /* flat AUTO window draws the mid block everywhere */
+    telem_reset();
+    for (int i = 0; i < 5; i++)
+        telem_push(TS_CPU_MHZ, 4200);
+    telem_spark(TS_CPU_MHZ, sp, sizeof sp, 5);
+    CHECK(!strcmp(sp,
+                  "\xE2\x96\x84\xE2\x96\x84\xE2\x96\x84\xE2\x96\x84\xE2\x96\x84"),
+          "telem flat auto mid");
+
+    /* wrap: oldest samples drop, window min/max follow */
+    telem_reset();
+    for (int i = 0; i < TELEM_N + 10; i++)
+        telem_push(TS_FAN_CPU, i);
+    CHECK(telem_count(TS_FAN_CPU) == TELEM_N, "telem ring caps");
+    CHECK(telem_last(TS_FAN_CPU) == TELEM_N + 9, "telem newest after wrap");
+    double mn, mx;
+    telem_minmax(TS_FAN_CPU, &mn, &mx);
+    CHECK(mn == 10 && mx == TELEM_N + 9, "telem window minmax");
+    char big[TELEM_N * 3 + 2];
+    telem_spark(TS_FAN_CPU, big, sizeof big, TELEM_N);
+    CHECK(!strncmp(big, "\xE2\x96\x81", 3) &&
+              !strncmp(big + strlen(big) - 3, "\xE2\x96\x88", 3),
+          "telem auto endpoints oldest-low newest-high");
+
+    /* telem_at: back-indexed access used by the detail charts */
+    telem_reset();
+    double av;
+    CHECK(!telem_at(TS_CPU_TEMP, 0, &av) && av < 0, "telem_at empty false");
+    telem_push(TS_CPU_TEMP, 10);
+    telem_push(TS_CPU_TEMP, 20);
+    telem_push(TS_CPU_TEMP, -1); /* unknown tick: never stored */
+    telem_push(TS_CPU_TEMP, 30);
+    CHECK(telem_at(TS_CPU_TEMP, 0, &av) && av == 30, "telem_at newest");
+    CHECK(telem_at(TS_CPU_TEMP, 1, &av) && av == 20, "telem_at back 1");
+    CHECK(telem_at(TS_CPU_TEMP, 2, &av) && av == 10, "telem_at back 2");
+    CHECK(!telem_at(TS_CPU_TEMP, 3, &av), "telem_at beyond window false");
+    CHECK(!telem_at(-1, 0, &av) && !telem_at(TS_COUNT, 0, &av),
+          "telem_at bad index false");
+
+    /* telem_avg: window mean, -1 when empty */
+    telem_reset();
+    CHECK(telem_avg(TS_CPU_TEMP) < 0, "telem_avg empty -1");
+    telem_push(TS_CPU_TEMP, 10);
+    telem_push(TS_CPU_TEMP, 20);
+    telem_push(TS_CPU_TEMP, 30);
+    CHECK(telem_avg(TS_CPU_TEMP) == 20, "telem_avg mean");
+    telem_push(TS_CPU_TEMP, 40);
+    CHECK(telem_avg(TS_CPU_TEMP) == 25, "telem_avg follows pushes");
+    telem_reset();
+
+    /* telem_since: lifetime stats, cleared by reset, outlive window */
+    double smn = -9, smx = -9, sav = -9;
+    telem_reset();
+    CHECK(telem_since_n(TS_CPU_TEMP) == 0, "since empty count 0");
+    telem_since(TS_CPU_TEMP, &smn, &smx, &sav);
+    CHECK(smn == -1 && smx == -1 && sav == -1, "since empty -1s");
+    telem_push(TS_CPU_TEMP, 40.0);
+    telem_push(TS_CPU_TEMP, -1); /* unknown ticks are not counted */
+    telem_push(TS_CPU_TEMP, 60.0);
+    telem_push(TS_CPU_TEMP, 50.0);
+    telem_since(TS_CPU_TEMP, &smn, &smx, &sav);
+    CHECK(telem_since_n(TS_CPU_TEMP) == 3 && smn == 40 && smx == 60 &&
+              sav == 50,
+          "since min/max/avg over all samples");
+    telem_reset();
+    telem_since(TS_CPU_TEMP, &smn, &smx, &sav);
+    CHECK(telem_since_n(TS_CPU_TEMP) == 0 && smn == -1 && sav == -1,
+          "since cleared by reset");
+    telem_reset();
+    for (int i = 0; i < 300; i++) /* window is 240 samples */
+        telem_push(TS_GPU_TEMP, 50);
+    telem_since(TS_GPU_TEMP, &smn, &smx, &sav);
+    CHECK(telem_count(TS_GPU_TEMP) == 240 &&
+              telem_since_n(TS_GPU_TEMP) == 300,
+          "since outlives the 60 s window");
+
+    /* CCD1 / CCD2 series keys, fractional 0.1 C precision & unknown skips */
+    telem_reset();
+    CHECK(telem_key(TS_CPU_CCD1) && !strcmp(telem_key(TS_CPU_CCD1), "cpu_ccd1_temp"),
+          "telem ccd1 key");
+    CHECK(telem_key(TS_CPU_CCD2) && !strcmp(telem_key(TS_CPU_CCD2), "cpu_ccd2_temp"),
+          "telem ccd2 key");
+    CHECK(telem_key(TS_CPU_CORES_MW) && !strcmp(telem_key(TS_CPU_CORES_MW), "cpu_cores_mw"),
+          "telem cpu_cores_mw key");
+    CHECK(telem_key(TS_CPU_SOC_MW) && !strcmp(telem_key(TS_CPU_SOC_MW), "cpu_soc_mw"),
+          "telem cpu_soc_mw key");
+    telem_push(TS_CPU_CCD1, 82.5);
+    telem_push(TS_CPU_CCD1, 84.5);
+    telem_push(TS_CPU_CCD1, -1);
+    telem_push(TS_CPU_CCD2, 79.25);
+    CHECK(telem_count(TS_CPU_CCD1) == 2 && telem_last(TS_CPU_CCD1) == 84.5,
+          "telem ccd1 fractional last");
+    CHECK(telem_avg(TS_CPU_CCD1) == 83.5, "telem ccd1 fractional avg");
+    telem_since(TS_CPU_CCD2, &smn, &smx, &sav);
+    CHECK(smn == 79.25 && smx == 79.25 && sav == 79.25,
+          "telem ccd2 since stats");
+    telem_reset();
+}
+
+static void check_telem_hw(void)
+{
+    const char *mi =
+        "MemTotal:       32043180 kB\n"
+        "MemFree:        17549508 kB\n"
+        "MemAvailable:   24906408 kB\n"
+        "Buffers:            2992 kB\n"
+        "SwapTotal:       8388604 kB\n"
+        "SwapFree:        8388600 kB\n";
+    long kb;
+    CHECK(hw_parse_meminfo_kb(mi, "MemTotal", &kb) == 0 && kb == 32043180,
+          "meminfo total");
+    CHECK(hw_parse_meminfo_kb(mi, "MemAvailable", &kb) == 0 && kb == 24906408,
+          "meminfo available");
+    CHECK(hw_parse_meminfo_kb(mi, "SwapFree", &kb) == 0 && kb == 8388600,
+          "meminfo swapfree");
+    CHECK(hw_parse_meminfo_kb(mi, "SwapCached", &kb) == -1,
+          "meminfo missing key honest");
+    CHECK(hw_parse_meminfo_kb(mi, "Mem", &kb) == -1,
+          "meminfo needs full key+colon");
+
+    int t, mw, mhz, util, vu, vt;
+    char ps[8];
+    unsigned rs;
+    hw_parse_gpu_csv("44, 12.55, 210, 0, 1228, 8192", &t, &mw, &mhz, &util,
+                     &vu, &vt, NULL, 0, NULL);
+    CHECK(t == 44 && mw == 12550 && mhz == 210 && util == 0 && vu == 1228 &&
+              vt == 8192,
+          "gpu csv full row");
+    hw_parse_gpu_csv("44, [N/A], 210, [N/A], 1228, 8192", &t, &mw, &mhz,
+                     &util, &vu, &vt, NULL, 0, NULL);
+    CHECK(t == 44 && mw == -1 && util == -1 && vu == 1228 && vt == 8192,
+          "gpu csv N/A fields stay -1");
+    hw_parse_gpu_csv("Failed to initialize NVML", &t, &mw, &mhz, &util, &vu,
+                     &vt, NULL, 0, NULL);
+    CHECK(t == -1 && mw == -1, "gpu csv garbage honest");
+    /* absurd magnitudes are dropped, not cast into UB land */
+    hw_parse_gpu_csv("44, 1e300, 1e300, 1e300, 1e300, 1e300", &t, &mw, &mhz,
+                     &util, &vu, &vt, NULL, 0, NULL);
+    CHECK(t == 44 && mw == -1 && mhz == -1 && util == -1 && vu == -1 &&
+              vt == -1,
+          "gpu csv absurd values stay -1");
+    /* extended form: 6 numerics + "P2, Not Active, ..." reason flags —
+     * fields 8.. in query order: idle, app clocks, sw power cap, ... */
+    hw_parse_gpu_csv("45, 6.08, 210, 0, 8192, 16384, P2, Not Active, "
+                     "Not Active, Active, Not Active, Not Active, "
+                     "Not Active, Not Active, Not Active, Not Active",
+                     &t, &mw, &mhz, &util, &vu, &vt, ps, sizeof ps, &rs);
+    CHECK(t == 45 && mw == 6080 && util == 0 && vt == 16384,
+          "gpu csv extended numeric row");
+    CHECK(strcmp(ps, "P2") == 0, "gpu csv pstate token");
+    CHECK(rs == (1u << 2), "gpu csv active reason bit");
+    hw_parse_gpu_csv("44, 12.55, 210, 0, 1228, 8192", &t, &mw, &mhz, &util,
+                     &vu, &vt, ps, sizeof ps, &rs);
+    CHECK(ps[0] == '\0' && rs == 0,
+          "gpu csv plain query leaves ext unknown");
+    hw_parse_gpu_csv("46, 10.0, 2400, 99, 16000, 16384, P0, Active, "
+                     "Not Active, Not Active, Active, Not Active, "
+                     "Not Active, Active, Not Active, Not Active",
+                     &t, &mw, &mhz, &util, &vu, &vt, ps, sizeof ps, &rs);
+    CHECK(strcmp(ps, "P0") == 0 && rs == 0x49u,
+          "gpu csv multiple reason bits");
+
+    char th[128];
+    hw_gpu_throttle_str(0, th, sizeof th);
+    CHECK(strcmp(th, "none") == 0, "gpu throttle none wording");
+    hw_gpu_throttle_str((1u << 3) | (1u << 6), th, sizeof th);
+    CHECK(strcmp(th, "hw slowdown, hw thermal") == 0,
+          "gpu throttle label join");
+
+    CHECK(!hw_net_if_whole("lo") && !hw_net_if_whole("veth0") &&
+              !hw_net_if_whole("docker0") && !hw_net_if_whole("br-a1b2c3") &&
+              !hw_net_if_whole("virbr0") && !hw_net_if_whole("tap0") &&
+              !hw_net_if_whole("tun0") && !hw_net_if_whole("wg0"),
+          "net classifier skips plumbing");
+    CHECK(hw_net_if_whole("enp3s0") && hw_net_if_whole("wlan0") &&
+              hw_net_if_whole("eth0"),
+          "net classifier keeps physical");
+
+    /* /proc/net/wireless: real table shape (mac80211) */
+    {
+        static const char wt[] =
+            "Inter-| sta-|   Quality        |  Discarded  | Missed | WE\n"
+            " face | tus | link level noise | nwid crypt  | beacon |\n"
+            " wlan0: 0000   53.  -57.  -256        0      0        0\n"
+            " wlp1s0: 0000   70.  -42.  -256        0      0        0\n";
+        int link = -9, dbm = -9;
+        CHECK(hw_parse_wireless(wt, "wlan0", &link, &dbm) == 0 &&
+                  link == 53 && dbm == -57,
+              "wireless row link+dBm");
+        CHECK(hw_parse_wireless(wt, "wlp1s0", &link, &dbm) == 0 &&
+                  link == 70 && dbm == -42,
+              "wireless second iface");
+        link = -9;
+        dbm = -9;
+        CHECK(hw_parse_wireless(wt, "enp3s0", &link, &dbm) == -1 &&
+                  link == -1 && dbm == 0,
+              "wireless missing iface honest (dbm sentinel 0)");
+        CHECK(hw_parse_wireless("wlan0: 0000   53.   42.  -256\n",
+                                "wlan0", &link, &dbm) == 0 &&
+                  link == 53 && dbm == 0,
+              "wireless positive level scale = unknown (0)");
+        CHECK(hw_parse_wireless("wlan0: 0000   53.    0.  -256\n",
+                                "wlan0", &link, &dbm) == 0 &&
+                  link == 53 && dbm == 0,
+              "wireless zero level = unknown (0)");
+        CHECK(hw_parse_wireless(NULL, "wlan0", &link, &dbm) == -1 && dbm == 0,
+              "wireless NULL text");
+    }
+
+    /* /proc/loadavg first three fields */
+    {
+        double l1 = -9, l5 = -9, l15 = -9;
+        CHECK(hw_parse_loadavg("0.52 0.58 0.59 1/123 4567",
+                               &l1, &l5, &l15) == 0 &&
+                  l1 == 0.52 && l5 == 0.58 && l15 == 0.59,
+              "loadavg three values");
+        CHECK(hw_parse_loadavg("1.5", &l1, &l5, &l15) == 0 &&
+                  l1 == 1.5 && l5 == -1 && l15 == -1,
+              "loadavg partial honest");
+        l1 = -9;
+        CHECK(hw_parse_loadavg("", &l1, &l5, &l15) == -1 && l1 == -1,
+              "loadavg empty");
+    }
+
+    /* /proc/pressure: "full" line first, "some" second; we want some avg10 */
+    {
+        double v = -9;
+        static const char psi[] =
+            "full avg10=2.97 avg60=2.67 avg300=2.61 total=91033997\n"
+            "some avg10=3.48 avg60=3.06 avg300=2.91 total=97500165\n";
+        CHECK(hw_parse_psi(psi, &v) == 0 && v == 3.48,
+              "psi some avg10, full line skipped");
+        v = -9;
+        CHECK(hw_parse_psi("some avg10=0.00 avg60=0.00 avg300=0.00 total=0",
+                           &v) == 0 && v == 0.0,
+              "psi zero is a valid reading");
+        CHECK(hw_parse_psi("some avg60=1.00\n", &v) == -1 && v == -1,
+              "psi some line without avg10 honest");
+        CHECK(hw_parse_psi("full avg10=1.00\n", &v) == -1 && v == -1,
+              "psi full-only text rejected");
+        CHECK(hw_parse_psi("", &v) == -1 && hw_parse_psi(NULL, &v) == -1,
+              "psi empty/null");
+    }
+
+    /* mean core utilisation over valid entries only, nearest-% rounding */
+    {
+        int u[6] = { 10, -1, 50, 30, -1, 25 };
+        CHECK(hw_core_avg_util(u, 6) == 29, "avg skips unknown, rounds");
+        int allbad[3] = { -1, -1, -1 };
+        CHECK(hw_core_avg_util(allbad, 3) == -1, "avg all unknown honest");
+        int half[4] = { 0, 100, 50, -1 };
+        CHECK(hw_core_avg_util(half, 4) == 50, "avg plain mean");
+        CHECK(hw_core_avg_util(u, 0) == -1 && hw_core_avg_util(NULL, 3) == -1,
+              "avg degenerate inputs");
+    }
+
+    /* per-CCD live summary + k10temp Tccd label parser */
+    {
+        CHECK(hw_parse_tccd_label("Tccd1") == 1, "tccd1 label");
+        CHECK(hw_parse_tccd_label("Tccd2\n") == 2, "tccd2 trailing nl");
+        CHECK(hw_parse_tccd_label("Tccd8 ") == 8, "tccd8 trailing space");
+        CHECK(hw_parse_tccd_label("Tctl") == -1, "tctl rejected");
+        CHECK(hw_parse_tccd_label("Tccd0") == -1, "tccd0 rejected");
+        CHECK(hw_parse_tccd_label("Tccd9") == -1, "tccd9 rejected");
+        CHECK(hw_parse_tccd_label("Tccd10") == -1, "tccd10 rejected");
+        CHECK(hw_parse_tccd_label("Tccd1x") == -1, "tccd trailing junk rejected");
+        CHECK(hw_parse_tccd_label(NULL) == -1, "tccd null rejected");
+
+        int ccd[6]  = { 0, 0, 0, 1, 1, 1 };
+        int util[6] = { 10, -1, 35, 80, 100, 60 };
+        int mhz[6]  = { 3200, 4950, -1, 4100, 5120, 4800 };
+        int au = -9, pm = -9;
+        CHECK(hw_ccd_stats(ccd, util, mhz, 6, 0, &au, &pm) == 3 &&
+                  au == 23 && pm == 4950,
+              "ccd0 stats skip unknown and round");
+        CHECK(hw_ccd_stats(ccd, util, mhz, 6, 1, &au, &pm) == 3 &&
+                  au == 80 && pm == 5120,
+              "ccd1 stats mean util + peak mhz");
+        CHECK(hw_ccd_stats(ccd, util, mhz, 6, 2, &au, &pm) == 0 &&
+                  au == -1 && pm == -1,
+              "missing ccd returns 0 and -1s");
+        int u_bad[2] = { -1, -1 }, m_bad[2] = { -1, -1 }, c_one[2] = { 0, 0 };
+        CHECK(hw_ccd_stats(c_one, u_bad, m_bad, 2, 0, &au, &pm) == 2 &&
+                  au == -1 && pm == -1,
+              "all-unknown ccd stays honest -1");
+        CHECK(hw_ccd_stats(NULL, util, mhz, 6, 0, &au, &pm) == 0 &&
+                  au == -1 && pm == -1,
+              "ccd stats null guard");
+    }
+
+    /* ryzen_smu PM table per-core temp parser (0x00540208 version-gated) */
+    {
+        CHECK(hw_ryzen_smu_ver_supported(0x00540208u), "smu 0x540208 supported");
+        CHECK(!hw_ryzen_smu_ver_supported(0x00540104u), "smu 0x540104 gated off");
+        CHECK(!hw_ryzen_smu_ver_supported(0u), "smu 0 gated off");
+
+        unsigned char blob[0x8d0];
+        memset(blob, 0, sizeof blob);
+        float sample[16] = {
+            76.1f, 74.4f, 94.85f, 75.1f, 75.4f, 75.1f, 75.3f, 74.5f,
+            66.9f, 67.3f, 0.0f,   -5.0f, 99.9f, 200.0f, 67.7f, 69.2f
+        };
+        memcpy(blob + 0x528, sample, sizeof sample);
+        int out[16];
+        int valid = hw_parse_ryzen_smu_core_temps(0x00540208u, blob, sizeof blob,
+                                                  out, 16);
+        CHECK(valid == 13, "smu skips zero/neg/over-150");
+        CHECK(out[0] == 76100 && out[2] == 94850 && out[12] == 99900 &&
+                  out[15] == 69200,
+              "smu millidegree values");
+        CHECK(out[10] == -1 && out[11] == -1 && out[13] == -1,
+              "smu invalid entries stay -1");
+        /* NaN rejected cleanly */
+        unsigned nan_bits = 0x7fc00000u;
+        memcpy(blob + 0x528, &nan_bits, 4);
+        CHECK(hw_parse_ryzen_smu_core_temps(0x00540208u, blob, sizeof blob,
+                                            out, 16) == 12 && out[0] == -1,
+              "smu NaN rejected");
+        /* wrong version or truncated buffer rejected cleanly */
+        CHECK(hw_parse_ryzen_smu_core_temps(0x00540004u, blob, sizeof blob,
+                                            out, 16) == 0 && out[1] == -1,
+              "smu unknown version rejected");
+        CHECK(hw_parse_ryzen_smu_core_temps(0x00540208u, blob, 0x560,
+                                            out, 16) == 0,
+              "smu short blob rejected");
+        CHECK(hw_parse_ryzen_smu_core_temps(0x00540208u, NULL, sizeof blob,
+                                            out, 16) == 0,
+              "smu null blob rejected");
+
+        /* full PM table struct: rails (0x050/0x054/0x068) + CORE_POWER[16] @ 0x4a8 */
+        memset(blob, 0, sizeof blob);
+        float v_cores = 28.13f, v_soc = 11.08f, v_pkg = 49.81f;
+        memcpy(blob + 0x050, &v_cores, 4);
+        memcpy(blob + 0x054, &v_soc, 4);
+        memcpy(blob + 0x068, &v_pkg, 4);
+        float pwr[16] = {
+            2.92f, 2.13f, 9.81f, 0.0f, -1.0f, 150.0f, 0.84f, 2.13f,
+            0.05f, 0.05f, 0.05f, 0.05f, 9.96f, 1.25f, 0.06f, 0.05f
+        };
+        memcpy(blob + 0x4a8, pwr, sizeof pwr);
+        memcpy(blob + 0x528, sample, sizeof sample);
+        hw_smu_pm_t pm_out;
+        CHECK(hw_parse_ryzen_smu_pm(0x00540208u, blob, sizeof blob, &pm_out) == 0,
+              "smu pm parse ok");
+        CHECK(pm_out.cores_mw == 28130 && pm_out.soc_mw == 11080 &&
+                  pm_out.pkg_mw == 49810,
+              "smu pm power rails");
+        CHECK(pm_out.valid_pwrs == 14 && pm_out.core_pwr_mw[2] == 9810 &&
+                  pm_out.core_pwr_mw[3] == 0 && pm_out.core_pwr_mw[12] == 9960,
+              "smu pm per-core watts");
+        CHECK(pm_out.core_pwr_mw[4] == -1 && pm_out.core_pwr_mw[5] == -1,
+              "smu pm invalid core power rejected");
+        CHECK(pm_out.valid_temps == 13 && pm_out.core_temp_mc[0] == 76100,
+              "smu pm temps parsed alongside power");
+    }
+
+    /* /proc/stat per-cpu jiffies: busy = user+nice+system+irq+softirq+
+     * steal, total = busy+idle+iowait; the aggregate cpu line skipped */
+    {
+        long long b[16] = {0}, t[16] = {0};
+        static const char st[] =
+            "cpu  4700 150 1100 38000 800 90 130 0 0 0\n"
+            "cpu0 100 0 50 1000 10 5 5 10 0 0\n"
+            "cpu1 200 10 40 900 20 0 0 0\n"
+            "intr ...\n"
+            "cpu7 5 5 5 5\n";
+        int top = hw_parse_cpu_stat(st, b, t, 8);
+        CHECK(top == 8, "cpu_stat top id+1");
+        CHECK(b[0] == 100 + 0 + 50 + 5 + 5 + 10 && t[0] == b[0] + 1000 + 10,
+              "cpu_stat busy/total full row");
+        CHECK(b[1] == 250 && t[1] == 250 + 900 + 20,
+              "cpu_stat busy/total missing tail fields");
+        CHECK(b[7] == 15 && t[7] == 20, "cpu_stat four-field row");
+        top = hw_parse_cpu_stat("cpu0 1 1 1 1\ncpu9 1 1 1 1",
+                                b, t, 8);
+        CHECK(top == 1 && b[9] == 0, "cpu_stat clamps at max_cpu");
+        CHECK(hw_parse_cpu_stat(NULL, b, t, 8) == 0 &&
+                  hw_parse_cpu_stat("", b, t, 8) == 0,
+              "cpu_stat null/empty honest");
+    }
+
+    /* /proc/<pid>/mounts: whole-disk filter + per-device dedupe */
+    {
+        static const char mt[] =
+            "/dev/nvme0n1p2 / btrfs rw,relatime 0 0\n"
+            "proc /proc proc rw 0 0\n"
+            "tmpfs /run tmpfs rw 0 0\n"
+            "/dev/nvme0n1p2 /home btrfs rw,relatime 0 0\n"
+            "/dev/nvme0n1p1 /boot/efi vfat rw 0 0\n"
+            "/dev/loop0 /var/lib/squash squashfs ro 0 0\n"
+            "/dev/sda1 /mnt/my\\040dir ext4 rw 0 0\n";
+        hw_mount_t m[HW_MOUNT_MAX];
+        int dup = -1;
+        int n = hw_parse_mounts(mt, m, HW_MOUNT_MAX, &dup);
+        CHECK(n == 3 && dup == 1, "mounts filter + dedupe counts");
+        CHECK(strcmp(m[0].dev, "/dev/nvme0n1p2") == 0 &&
+                  strcmp(m[0].point, "/") == 0 &&
+                  strcmp(m[0].fs, "btrfs") == 0,
+              "mounts first row");
+        CHECK(strcmp(m[1].point, "/boot/efi") == 0 &&
+                  strcmp(m[1].fs, "vfat") == 0,
+              "mounts order follows the table");
+        CHECK(strcmp(m[2].point, "/mnt/my dir") == 0,
+              "mounts octal escape decoded");
+        n = hw_parse_mounts(mt, m, 2, &dup);
+        CHECK(n == 2, "mounts max respected");
+        CHECK(hw_parse_mounts(NULL, m, HW_MOUNT_MAX, &dup) == 0,
+              "mounts NULL text");
+        CHECK(!hw_mount_whole("tmpfs", "tmpfs") &&
+                  !hw_mount_whole("/dev/loop2", "ext4") &&
+                  !hw_mount_whole("/dev/zram0", "ext4") &&
+                  !hw_mount_whole("/dev/nvme0n1p2", "squashfs") &&
+                  hw_mount_whole("/dev/mapper/cryptroot", "ext4"),
+              "mount classifier");
+    }
+
+    /* pp_dpm_sclk: real driver output shape, '*' marks the active level */
+    int dn, da, dm;
+    hw_parse_pp_dpm("0: 400Mhz \n1: 2000Mhz *\n2: 2200Mhz \n",
+                    &dn, &da, &dm);
+    CHECK(dn == 3 && da == 1 && dm == 2000, "pp_dpm three levels, active 1");
+    hw_parse_pp_dpm("0: 400MHz\n1: 600 MHz *\n2: 2200mhz\n",
+                    &dn, &da, &dm);
+    CHECK(dn == 3 && da == 1 && dm == 600,
+          "pp_dpm case-insensitive MHz/mhz with optional space");
+    hw_parse_pp_dpm("0: 400kHz *\n1: 400foo *\n", &dn, &da, &dm);
+    CHECK(dn == 0 && da == -1 && dm == -1, "pp_dpm rejects non-MHz units");
+    hw_parse_pp_dpm("0: 400Mhz \n1: 2000Mhz \n", &dn, &da, &dm);
+    CHECK(dn == 2 && da == -1, "pp_dpm no active marker honest");
+    hw_parse_pp_dpm("", &dn, &da, &dm);
+    CHECK(dn == 0 && da == -1 && dm == -1, "pp_dpm empty");
+    hw_parse_pp_dpm("garbage line\nstill not a level\n", &dn, &da, &dm);
+    CHECK(dn == 0, "pp_dpm garbage ignored");
+
+    /* gpu_metrics parser retired 2026-10-29: u32@28 proved to be gfx
+     * ACTIVITY (centi-percent), not watts — see hw.c note */
+
+    char fb[24];
+    hw_fmt_bytes(fb, sizeof fb, -1);
+    CHECK(strcmp(fb, "--") == 0, "fmt bytes unknown");
+    hw_fmt_bytes(fb, sizeof fb, 512 * 1024 * 1024);
+    CHECK(strcmp(fb, "512 MB") == 0, "fmt bytes MB");
+    hw_fmt_bytes(fb, sizeof fb, 32LL * 1024 * 1024 * 1024 + 300 * 1000 * 1000);
+    CHECK(strcmp(fb, "32.3 GB") == 0, "fmt bytes GB");
+
+    const char *ds =
+        "   1       0 loop0 0 0 0 0 0 0 0 0 0 0\n"
+        " 259       0 nvme0c0n1 12345 5 100000 500 678 7 90000 400 0 0 0\n"
+        " 259       1 nvme0c0n1p1 12340 5 99500 498 670 7 89800 398 0 0 0\n"
+        "   8       0 sda 10 1 2000 30 5 2 3000 20 0 0 0\n"
+        "   8       1 sda1 10 1 2000 30 5 2 3000 20 0 0 0\n";
+    long long rd, wr;
+    CHECK(hw_parse_diskstats(ds, &rd, &wr) == 0 && rd == 102000 && wr == 93000,
+          "diskstats whole disks only (no parts/loops)");
+}
+
+static void check_gpu_temp_gate(void)
+{
+    CHECK(hw_gpu_temp_allowed(0, "active") == 0, "gpu pref off");
+    CHECK(hw_gpu_temp_allowed(1, "suspended") == 0, "gpu suspended");
+    CHECK(hw_gpu_temp_allowed(1, "suspending") == 0, "gpu suspending");
+    CHECK(hw_gpu_temp_allowed(1, "active") == 1, "gpu active");
+    CHECK(hw_gpu_temp_allowed(1, NULL) == 1, "gpu without a runtime node");
+}
+
+static void check_gpu_clock(void)
+{
+    /* probe 2026-10-04: -lgc 1400 -> current reads 1395 (driver grid) */
+    CHECK(ctrl_gpu_clock_ok(1400, "180,1395,1395") == 1, "samples under lock");
+    CHECK(ctrl_gpu_clock_ok(1400, "1395") == 1, "single sample");
+    CHECK(ctrl_gpu_clock_ok(1400, "1500") == 0, "sample above lock");
+    CHECK(ctrl_gpu_clock_ok(1400, "1402") == 1, "grid-rounding slack");
+    CHECK(ctrl_gpu_clock_ok(1400, "1403") == 0, "slack boundary");
+    CHECK(ctrl_gpu_clock_ok(1400, "") == 0, "no samples");
+    CHECK(ctrl_gpu_clock_ok(1400, "garbage") == 0, "garbage samples");
+}
+
+static void check_smu_native_cputemp_and_volt(void)
+{
+    /* 1. Binary sysfs write helpers (embedded NUL bytes preserved) */
+    char tmp[] = "/tmp/ctron-test-smu-XXXXXX";
+    CHECK(mkdtemp(tmp) != NULL, "smu mkdtemp");
+    char bpath[320];
+    snprintf(bpath, sizeof(bpath), "%s/smu_args", tmp);
+    /* Missing file without O_CREAT must fail with ENOENT, never create */
+    unsigned char args24[24], cmd4[4], rbuf[32];
+    ctrl_smu_mp1_pack(0x4fu, 75000u, args24, cmd4);
+    CHECK(ut_write_bin(bpath, args24, sizeof args24) != 0 && errno == ENOENT,
+          "ut_write_bin does not create nonexistent sysfs files");
+    FILE *bf = fopen(bpath, "wb");
+    CHECK(bf != NULL, "pre-create smu_args file");
+    if (bf) {
+        fwrite("012345678901234567890123456789", 1, 30, bf);
+        fclose(bf);
+    }
+    CHECK(ut_write_bin(bpath, args24, sizeof args24) == 0, "ut_write_bin 24B ok");
+    bf = fopen(bpath, "rb");
+    size_t nr = bf ? fread(rbuf, 1, sizeof rbuf, bf) : 0;
+    if (bf)
+        fclose(bf);
+    uint32_t dec_arg0 = 0;
+    memcpy(&dec_arg0, rbuf, 4);
+    bool rest_zero = true;
+    for (int i = 4; i < 24; i++)
+        if (rbuf[i] != 0)
+            rest_zero = false;
+    CHECK(nr == 24 && dec_arg0 == 75000u && rest_zero,
+          "ut_write_bin writes exact 24B LE smu_args and truncates trailing bytes");
+
+    /* Binary pipe via tee preserves embedded 0x00 bytes */
+    char tpath[320];
+    snprintf(tpath, sizeof(tpath), "%s/mp1_cmd", tmp);
+    const char *av_tee[] = { "tee", tpath, NULL };
+    CHECK(ut_write_bytes_via_argv(av_tee, cmd4, sizeof cmd4) == 0,
+          "ut_write_bytes_via_argv tee 4B ok");
+    bf = fopen(tpath, "rb");
+    nr = bf ? fread(rbuf, 1, sizeof rbuf, bf) : 0;
+    if (bf)
+        fclose(bf);
+    uint32_t dec_cmd = 0;
+    memcpy(&dec_cmd, rbuf, 4);
+    CHECK(nr == 4 && dec_cmd == 0x4fu,
+          "ut_write_bytes_via_argv preserves NUL-padded LE u32");
+    unlink(bpath);
+    unlink(tpath);
+
+    /* 2. Codename + MP1 interface opcode gating */
+    unsigned os = 0, op = 0, of = 0, ot = 0;
+    CHECK(hw_ryzen_smu_mp1_ops(20, 2, &os, &op, &of, &ot) == 0 &&
+              os == 0x4fu && op == 0x5fu && of == 0x3eu && ot == 0x3fu,
+          "Raphael/Dragon Range (20/2) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(11, 4, &os, &op, &of, &ot) == 0 &&
+              os == 0x14u && op == 0x16u && of == 0x15u && ot == 0x19u,
+          "Rembrandt (11/4) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(14, 3, &os, &op, &of, &ot) == 0 &&
+              os == 0x14u && op == 0x16u && of == 0x15u && ot == 0x19u,
+          "Cezanne (14/3) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(21, 4, &os, NULL, NULL, &ot) == 0 &&
+              os == 0x14u && ot == 0x19u,
+          "Phoenix (21/4) MP1 opcodes + NULL out guards");
+    CHECK(hw_ryzen_smu_mp1_ops(24, 4, &os, &op, &of, &ot) == 0,
+          "HawkPoint (24/4) MP1 opcodes");
+    CHECK(hw_ryzen_smu_mp1_ops(20, 4, &os, &op, &of, &ot) == -1 &&
+              hw_ryzen_smu_mp1_ops(11, 2, &os, &op, &of, &ot) == -1 &&
+              hw_ryzen_smu_mp1_ops(22, 4, &os, &op, &of, &ot) == -1 &&
+              hw_ryzen_smu_mp1_ops(-1, -1, &os, &op, &of, &ot) == -1,
+          "mismatched/unsupported codename refused without guessing");
+
+    /* 3. PM table 0x00540208 SMU limits + rail/core voltages */
+    unsigned char pm[0x8d0];
+    memset(pm, 0, sizeof pm);
+    float f_spl = 100.0f, f_fppt = 135.0f, f_sppt = 115.0f, f_tctl = 85.0f;
+    float f_vdd = 0.815f, f_soc = 1.115f;
+    memcpy(pm + 0x000, &f_spl, 4);
+    memcpy(pm + 0x008, &f_fppt, 4);
+    memcpy(pm + 0x010, &f_sppt, 4);
+    memcpy(pm + 0x028, &f_tctl, 4);
+    memcpy(pm + 0x0bc, &f_vdd, 4);
+    memcpy(pm + 0x0d0, &f_soc, 4);
+    float cvolts[16] = {
+        0.815f, 1.077f, 1.295f, 0.910f, 0.880f, 0.865f, 0.902f, 0.844f,
+        0.0f,   0.0f,   0.0f,   0.0f,   0.0f,   0.0f,   3.1f,   -0.5f
+    };
+    memcpy(pm + 0x4e8, cvolts, sizeof cvolts);
+    hw_smu_pm_t parsed;
+    CHECK(hw_parse_ryzen_smu_pm(0x00540208u, pm, sizeof pm, &parsed) == 0,
+          "pm_table parse limits + volts ok");
+    CHECK(parsed.spl_w == 100 && parsed.sppt_w == 115 &&
+              parsed.fppt_w == 135 && parsed.tctl_lim_c == 85,
+          "pm_table live SPL/SPPT/FPPT/Tctl limits decoded");
+    CHECK(parsed.vdd_mv == 815 && parsed.soc_mv == 1115,
+          "pm_table VDDCR_VDD (815 mV) and VDDCR_SOC (1115 mV) rails decoded");
+    CHECK(parsed.valid_volts == 8 && parsed.core_volt_mv[0] == 815 &&
+              parsed.core_volt_mv[1] == 1077 && parsed.core_volt_mv[8] == -1 &&
+              parsed.core_volt_mv[14] == -1 && parsed.core_volt_mv[15] == -1,
+          "pm_table per-core voltages keep sleeping 0.000V / out-of-range cores as -1");
+
+    /* 4. Tctl argv builders & cmd_validate / mode tracking / .ctr roundtrip */
+    const char *tav[6];
+    char tbuf[16];
+    ctrl_tctl_ryzen_argv("/usr/bin/ryzenadj", 85, tav, tbuf);
+    CHECK(!strcmp(tav[0], "sudo") && !strcmp(tav[1], "-n") &&
+              !strcmp(tav[2], "/usr/bin/ryzenadj") && !strcmp(tav[3], "-f") &&
+              !strcmp(tav[4], "85") && tav[5] == NULL,
+          "ctrl_tctl_ryzen_argv");
+    ctrl_tctl_wrapper_argv(CTRON_PPT_WRAPPER, 80, tav, tbuf);
+    CHECK(!strcmp(tav[2], CTRON_PPT_WRAPPER) && !strcmp(tav[3], "tctl") &&
+              !strcmp(tav[4], "80") && tav[5] == NULL,
+          "ctrl_tctl_wrapper_argv");
+
+    hw_state_t hw;
+    memset(&hw, 0, sizeof hw);
+    char err[128] = "";
+    CHECK(cmd_validate(&hw, "cpu-temp", "85", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "60", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "95", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "off", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "cpu-temp", "reset", err, sizeof err) == 0,
+          "cmd_validate accepts valid cpu-temp 60..95 and off/reset");
+    CHECK(cmd_validate(&hw, "cpu-temp", "59", err, sizeof err) != 0 &&
+              cmd_validate(&hw, "cpu-temp", "96", err, sizeof err) != 0 &&
+              cmd_validate(&hw, "cpu-temp", "85x", err, sizeof err) != 0 &&
+              cmd_validate(&hw, "cpu-temp", "", err, sizeof err) != 0,
+          "cmd_validate rejects out-of-range or malformed cpu-temp");
+
+    unsigned mm = mode_touch_mask("profile performance, ppt 80,95,105, cpu-temp 85");
+    CHECK((mm & (MS_PROFILE | MS_PPT | MS_CPUTEMP)) ==
+              (MS_PROFILE | MS_PPT | MS_CPUTEMP),
+          "mode_touch_mask tracks cpu-temp alongside multi-comma ppt");
+    hw.cpu_temp_lim = 85;
+    mode_snap_t msnap;
+    unsigned kept = mode_snapshot(&hw, MS_CPUTEMP, &msnap);
+    CHECK(kept == MS_CPUTEMP && msnap.cputemp == 85 &&
+              mode_drift_count(&hw, kept, &msnap) == 0,
+          "mode_snapshot captures cpu-temp");
+    hw.cpu_temp_lim = 95;
+    CHECK(mode_drift_count(&hw, kept, &msnap) == 1,
+          "mode_drift_count detects EC reset of cpu-temp to 95");
+
+    setenv("CTRON_CONFIG", tmp, 1);
+    profile_meta_t pm_in, pm_out;
+    profile_meta_init(&pm_in);
+    pm_in.ppt_spl = 80; pm_in.ppt_sppt = 95; pm_in.ppt_fppt = 105;
+    pm_in.cpu_temp = 85;
+    CHECK(profile_save_meta("cool85", &pm_in) == 0 &&
+              profile_meta_parse("cool85", &pm_out) == 0 &&
+              pm_out.cpu_temp == 85 && pm_out.ppt_fppt == 105,
+          ".ctr round-trips cpu-temp = 85 + 105W FPPT");
+    hw.ppt_spl = 80; hw.ppt_sppt = 95; hw.ppt_fppt = 105;
+    hw.cpu_temp_lim = 85;
+    CHECK(profile_meta_diff_count(&hw, &pm_out) == 0,
+          ".ctr diff is live when cpu_temp_lim == 85");
+    hw.cpu_temp_lim = 95;
+    char dstr[128] = "";
+    profile_meta_diff(&hw, &pm_out, dstr, sizeof dstr);
+    CHECK(profile_meta_diff_count(&hw, &pm_out) == 1 &&
+              strstr(dstr, "cpu-temp") != NULL,
+          ".ctr diff reports cpu-temp mismatch");
+
+    /* Same-boot last_cpu_temp persistence */
+    hw.cpu_temp_set_valid = true;
+    hw.cpu_temp_set_c = 82;
+    CHECK(settings_save(&hw) == 0, "settings_save last_cpu_temp");
+    hw_state_t hw2;
+    memset(&hw2, 0, sizeof hw2);
+    hw2.cpu_temp_lim = -1;
+    CHECK(settings_load(&hw2) == 0 && hw2.cpu_temp_set_valid &&
+              hw2.cpu_temp_set_c == 82 && hw2.cpu_temp_lim == -1,
+          "settings_load restores same-boot cpu_temp_set_c without faking live");
+
+    /* 5. contrib/ctron-ppt POSIX syntax + input rejection */
+    char out[64];
+    CHECK(ut_exec_argv((const char *[]){ "sh", "-n", "contrib/ctron-ppt", NULL },
+                       out, sizeof out) == 0,
+          "contrib/ctron-ppt passes POSIX sh -n syntax check");
+    CHECK(ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", NULL },
+                       out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "tctl", "59", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "tctl", "96", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "0", "50000", "50000", NULL },
+                           out, sizeof out) == 2,
+          "contrib/ctron-ppt rejects invalid arguments with exit 2");
+
+    profile_delete("cool85");
+    char sp[360];
+    settings_file(sp, sizeof sp); unlink(sp);
+    snprintf(sp, sizeof sp, "%s/modes.ini", tmp); unlink(sp);
+    snprintf(sp, sizeof sp, "%s/profiles", tmp); rmdir(sp);
+    snprintf(sp, sizeof sp, "%s/fan_curves", tmp); rmdir(sp);
+    rmdir(tmp);
+}
+
+static void check_hw_cache_isolation(void)
+{
+    hw_cache_reset(NULL);
+
+    hw_state_t hw1, hw2;
+    memset(&hw1, 0x5a, sizeof hw1);
+    memset(&hw2, 0, sizeof hw2);
+    hw_cache_reset(&hw2);
+
+    snprintf(hw1.paths.k10temp, sizeof hw1.paths.k10temp, "/sys/class/hwmon/hwmon3");
+    snprintf(hw1.paths.amdgpu_dev, sizeof hw1.paths.amdgpu_dev, "/sys/class/drm/card1/device");
+    snprintf(hw1.paths.gpu_rt, sizeof hw1.paths.gpu_rt, "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status");
+    hw1.paths.gpu_rt_looked = true;
+    hw1.cache.gpu_temp = 62;
+    hw1.cache.gpu_mw = 25000;
+    hw1.cache.gpu_mhz = 1800;
+    hw1.cache.gpu_util = 45;
+    hw1.cache.gpu_vu = 1024;
+    hw1.cache.gpu_vt = 8192;
+    snprintf(hw1.cache.gpu_pstate, sizeof hw1.cache.gpu_pstate, "P2");
+    hw1.cache.gpu_reasons = 0x3u;
+    hw1.cache.gpu_ext_bad = true;
+    hw1.cache.gpu_last_ms = 123456;
+    hw1.cache.k10_ccd_ch[0] = 3;
+    hw1.cache.k10_ccd_ch[1] = 4;
+    snprintf(hw1.cache.k10_ccd_base, sizeof hw1.cache.k10_ccd_base, "/sys/class/hwmon/hwmon3");
+    hw1.cache.smu_ver = 0x00540208u;
+    hw1.cache.smu_retry_ms = 9999;
+    hw1.cache.stat_busy[0] = 500;
+    hw1.cache.stat_total[0] = 1000;
+    hw1.cache.stat_primed = true;
+    hw1.cache.sweep_last_full_ms = 8888;
+
+    /* Mutating hw1 leaves hw2 untouched */
+    CHECK(hw2.paths.k10temp[0] == '\0' && hw2.paths.amdgpu_dev[0] == '\0' &&
+          !hw2.paths.gpu_rt_looked,
+          "hw_cache_reset: second instance paths stay clean");
+    CHECK(hw2.cache.gpu_temp == -1 && hw2.cache.k10_ccd_ch[0] == -1 &&
+          hw2.cache.stat_busy[0] == -1 && !hw2.cache.stat_primed &&
+          hw2.cache.smu_ver == 0 && hw2.cache.sweep_last_full_ms == 0,
+          "hw_cache_reset: second instance cache stays isolated");
+
+    hw_cache_reset(&hw1);
+    CHECK(hw1.paths.k10temp[0] == '\0' && hw1.paths.amdgpu_dev[0] == '\0' &&
+          hw1.paths.gpu_rt[0] == '\0' && !hw1.paths.gpu_rt_looked,
+          "hw_cache_reset: clears all cached device paths");
+    CHECK(hw1.cache.gpu_temp == -1 && hw1.cache.gpu_mw == -1 &&
+          hw1.cache.gpu_mhz == -1 && hw1.cache.gpu_util == -1 &&
+          hw1.cache.gpu_vu == -1 && hw1.cache.gpu_vt == -1 &&
+          hw1.cache.gpu_pstate[0] == '\0' && hw1.cache.gpu_reasons == 0 &&
+          !hw1.cache.gpu_ext_bad && hw1.cache.gpu_last_ms == 0,
+          "hw_cache_reset: resets GPU query cache to sentinels");
+    CHECK(hw1.cache.k10_ccd_ch[0] == -1 && hw1.cache.k10_ccd_ch[1] == -1 &&
+          hw1.cache.k10_ccd_base[0] == '\0' &&
+          hw1.cache.smu_ver == 0 && hw1.cache.smu_retry_ms == 0 &&
+          hw1.cache.stat_busy[0] == -1 && hw1.cache.stat_total[0] == -1 &&
+          hw1.cache.stat_busy[HW_CPU_MAX - 1] == -1 &&
+          !hw1.cache.stat_primed && hw1.cache.sweep_last_full_ms == 0,
+          "hw_cache_reset: resets k10temp/SMU/stat/sweep caches");
+}
+
+void test_hw_parse_run(void)
+{
+    check_power_fmt();
+    check_cpu_list_parse();
+    check_topology_group();
+    check_model_sanitize();
+    check_asusd_enforced();
+    check_asusd_ron_parse();
+    check_telem();
+    check_telem_hw();
+    check_gpu_temp_gate();
+    check_gpu_clock();
+    check_smu_native_cputemp_and_volt();
+    check_hw_cache_isolation();
+}

@@ -211,6 +211,8 @@ int hw_aura_read_live(int *mode, int *rgb)
 {
     if (mode) *mode = -1;
     if (rgb)  *rgb = -1;
+    if (ut_sys_root())
+        return -1;
     char out[192] = {0};
     const char *av[] = {
         "busctl", "get-property", AURA_BUS, AURA_OBJ, AURA_IFACE,
@@ -276,6 +278,8 @@ void hw_aura_read(hw_state_t *hw)
 
 int hw_asusd_auto_flag(const char *prop)
 {
+    if (ut_sys_root())
+        return -2;
     char out[64] = {0};
     const char *av[] = {
         "busctl", "get-property", "xyz.ljones.Asusd", "/xyz/ljones",
@@ -313,6 +317,8 @@ static int asusd_profile_from_get_out(const char *out, int ac)
 
 int hw_asusd_auto_profile(int ac)
 {
+    if (ut_sys_root())
+        return -2;
     char out[512] = {0};
     const char *av[] = { "asusctl", "profile", "get", NULL };
     /* raw: the default exec capture truncates at the first newline,

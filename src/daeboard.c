@@ -57,6 +57,8 @@ static int exchange_ms(const char *cmd, char *reply, int replyn, int budget_ms)
 	int fd, n;
 	char buf[64];
 
+	if (ut_sys_root())
+		return -1;
 	if (!cmd || !reply || replyn < 2)
 		return -1;
 	fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -126,6 +128,8 @@ int db_up(void)
 
 int db_up_cached(int force)
 {
+	if (ut_sys_root())
+		return 0;
 	long now = ut_mono_ms();
 	if (force || s_up_ms == 0 || now - s_up_ms >= 2000) {
 		char reply[32];

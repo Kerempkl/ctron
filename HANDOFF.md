@@ -5,7 +5,62 @@
 
 ---
 
-## Latest session — 2026-12-04 (`v0.16.0` Phase 2A: `src/hw.c` modular split + zero hidden `static` caches)
+## Latest session — 2026-12-04 (`v0.16.0` Phase 2B: `CTRON_SYSFS_ROOT` offline test shield, `tui_smoke.py --offline` & `tests/` split)
+
+**Antigravity / Kerempkl / FA608PP** — executed Phase 2B of the `v0.16.0`
+roadmap (hermetic offline testing prerequisite for Phase 2C CI/CD):
+
+- **`CTRON_SYSFS_ROOT` mock-root isolation (`src/util.{h,c}`, `src/settings.c`,
+  `src/hw.c`, `src/hw_sensors.c`, `src/hw_asusd.c`, `src/control.c`,
+  `src/daeboard.c`, `src/display/display.c`, `src/main.c`, `SECURITY.md`,
+  `man/ctron.1`):**
+  - Added `ut_sys_root()` / `ut_sys_path()` redirecting `/sys/`, `/proc/` and
+    `/etc/asusd/` reads/writes/globs/opens beneath `$CTRON_SYSFS_ROOT` while
+    leaving `/proc/<pid>/comm` in `ut_singleton_stale()` on real `/proc`.
+  - Security invariant: whenever `CTRON_SYSFS_ROOT` is set,
+    `ut_sudo_fallback_allowed()` returns `0` unconditionally and host
+    daemons/tools (`asusctl`, `busctl`, `nvidia-smi`, `ryzenadj`, display
+    backends, `daeboard`, `sudo -n true`) are skipped — zero risk of
+    env-var-redirected `sudo -n tee` or touching real host hardware.
+- **Topic-based unit test split + end-to-end mock-sysfs suite (`tests/`, `Makefile`):**
+  - Split 3,989-line `tests/test_core.c` into `tests/test_harness.h`,
+    `tests/test_core.c` (runner), `tests/test_fan.c`,
+    `tests/test_util_config.c`, `tests/test_hw_parse.c`,
+    `tests/test_snapshots.c`, and `tests/test_sysfs_mock.c`.
+  - Added `check_mock_sysfs_read_and_renumber()` and
+    `check_mock_sysfs_control_and_cmds()` in `tests/test_sysfs_mock.c`:
+    proves `hw_init()` + 2-tick `hw_refresh_fast()` + `hw_refresh_live()`,
+    live `hwmon0 → hwmon9` renumbering recovery, `ctrl_*()` write + read-back
+    across profile / EPP governor unlock / boost / batched CPU ceilings /
+    battery / panel-OD / kbd / armoury PPT / fan curves, `cmd_run()` +
+    `mode_apply()` + `.ctr` snapshot export/mutate/diff/import round-trip,
+    and read-only mock sysfs privilege-denial without `sudo`.
+- **Offline TUI smoke test (`scripts/tui_smoke.py --offline`, `Makefile`
+  `tuitest-offline`):**
+  - Added `MockSysfsRoot` (2-CCD 8c/16t FA608PP-like mock `/sys`+`/proc`+
+    `/etc/asusd` with valid `0x00540208` `ryzen_smu` PM table) and `sys_path()`
+    so all 18 flows (76 checks) run hermetically without real ASUS hardware.
+  - Also made `flow_power_revert_and_boot_snap()` live-state-independent
+    (exact-typing `53 W` on `PW_SPL` instead of stepping `PW_PRESET`, which
+    failed when the live laptop was running in `B60` `60/75/75 W`).
+- **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make` (0
+  warnings, `make test` green); UBSan + LSan (`CFLAGS`/`LDFLAGS` via env)
+  `make test` green; `clang --analyze` 0 findings on all modified `src/*.c`
+  units; `groff -man -Tutf8 -z -ww man/ctron.1` 0 warnings; `nm -u build/ctron`
+  zero `popen`/`pclose`/`system`; `make comptest` 3 × 63/63; `make check-help`;
+  `make check-version` (`0.15.2`); **`make tuitest-offline` 18/18 flows (76
+  checks) PASS** and live **`make tuitest` 18/18 flows (76 checks) PASS**.
+- **Next:** `v0.16.0` Phase 2C — `.github/workflows/ci.yml` (`gcc`+`clang`,
+  `HARDEN=1 LTO=1`, UBSan+LSan, `clang --analyze`, `shellcheck`,
+  `make check-version`, `make check-help`, `make comptest`,
+  `make tuitest-offline`), then Phase 2D (remaining UI/control/profile
+  module splits + formatting hygiene).
+
+Signed: **Antigravity** — `CTRON_SYSFS_ROOT` offline test shield, `tui_smoke.py --offline` & `tests/` split (`v0.16.0` Phase 2B).
+
+---
+
+## Previous session — 2026-12-04 (`v0.16.0` Phase 2A: `src/hw.c` modular split + zero hidden `static` caches)
 
 **Antigravity / Kerempkl / FA608PP** — executed Phase 2A of the `v0.16.0`
 roadmap (prerequisite for Phase 2B `CTRON_SYSFS_ROOT` offline mock-sysfs

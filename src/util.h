@@ -8,6 +8,13 @@
 
 /* ---- file / sysfs access -------------------------------------------- */
 
+/* Test/offline mock root ($CTRON_SYSFS_ROOT): when set to an absolute path,
+ * ut_sys_path() redirects /sys/, /proc/ and /etc/asusd/ paths under that
+ * directory and sudo / host-daemon helpers are disabled so offline tests
+ * never touch real hardware. NULL in normal operation. */
+const char *ut_sys_root(void);
+const char *ut_sys_path(const char *path, char *out, size_t n);
+
 /* Read the FIRST LINE of a file, trimmed of the trailing newline.
  * Returns 0 on success, -1 if the file cannot be read. */
 int ut_read_file(const char *path, char *out, size_t n);

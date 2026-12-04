@@ -75,7 +75,9 @@ static int gpu_runtime_status(hw_state_t *hw, char *out, size_t n)
 
     if (!hw->paths.gpu_rt_looked) {
         hw->paths.gpu_rt_looked = true;
-        d = opendir("/sys/bus/pci/devices");
+        char dirp[640];
+        const char *dp = ut_sys_path("/sys/bus/pci/devices", dirp, sizeof dirp);
+        d = dp ? opendir(dp) : NULL;
         if (d) {
             while ((de = readdir(d)) != NULL) {
                 char vp[360], cp[360], vb[16], cb[16];
@@ -215,10 +217,12 @@ static void read_pd_ports(hw_state_t *hw)
 {
     hw->pd_n = 0;
     hw->pd_in_mw = 0;
+    char pat[640];
+    const char *gp = ut_sys_path("/sys/class/power_supply/*", pat, sizeof pat);
     glob_t g;
-    if (glob("/sys/class/power_supply/*", GLOB_NOSORT, NULL, &g) != 0)
+    if (!gp || glob(gp, GLOB_NOSORT, NULL, &g) != 0)
         return;
-    char p[340], tbuf[32];
+    char p[512], tbuf[32];
     for (size_t i = 0; i < g.gl_pathc && hw->pd_n < 4; i++) {
         if (ut_path_join(p, sizeof p, g.gl_pathv[i], "type") != 0)
             continue;
@@ -243,9 +247,11 @@ static const char *amdgpu_dev_dir(hw_state_t *hw)
 {
     if (hw->paths.amdgpu_dev[0])
         return hw->paths.amdgpu_dev;
+    char pat[640];
+    const char *gp = ut_sys_path("/sys/class/drm/card*/device/gpu_busy_percent",
+                                 pat, sizeof pat);
     glob_t g;
-    if (glob("/sys/class/drm/card*/device/gpu_busy_percent",
-             GLOB_NOSORT, NULL, &g) != 0)
+    if (!gp || glob(gp, GLOB_NOSORT, NULL, &g) != 0)
         return NULL;
     if (g.gl_pathc > 0) {
         /* "<dir>/gpu_busy_percent" -> keep the device dir */
@@ -266,10 +272,12 @@ static void read_net_ifs(hw_state_t *hw)
 {
     hw->net_n = 0;
     hw->net_rx_tot = hw->net_tx_tot = -1;
+    char pat[640];
+    const char *gp = ut_sys_path("/sys/class/net/*", pat, sizeof pat);
     glob_t g;
-    if (glob("/sys/class/net/*", GLOB_NOSORT, NULL, &g) != 0)
+    if (!gp || glob(gp, GLOB_NOSORT, NULL, &g) != 0)
         return;
-    char p[340], buf[32];
+    char p[512], buf[32];
     long long rx = 0, tx = 0;
     for (size_t i = 0; i < g.gl_pathc && hw->net_n < HW_NET_IF_MAX; i++) {
         const char *name = strrchr(g.gl_pathv[i], '/');
@@ -333,7 +341,11 @@ static void read_net_ifs(hw_state_t *hw)
  * re-probes at most once every 5 s so fast polls stay zero-overhead. */
 static ssize_t read_bin_file(const char *path, unsigned char *buf, size_t cap)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    char rp[640];
+    const char *p = ut_sys_path(path, rp, sizeof rp);
+    if (!p)
+        return -1;
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
     size_t got = 0;

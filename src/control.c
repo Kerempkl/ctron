@@ -1556,9 +1556,12 @@ int ctrl_set_battery_limit(hw_state_t *hw, int pct)
         rc = ut_exec_argv(av, NULL, 0);
     }
     if (rc != 0) {
+        char pat[640];
+        const char *gp = ut_sys_path(
+            "/sys/class/power_supply/BAT*/charge_control_end_threshold",
+            pat, sizeof pat);
         glob_t g;
-        if (glob("/sys/class/power_supply/BAT*/charge_control_end_threshold",
-                 0, NULL, &g) == 0) {
+        if (gp && glob(gp, 0, NULL, &g) == 0) {
             for (size_t i = 0; i < g.gl_pathc && rc != 0; i++) {
                 char val[8];
                 snprintf(val, sizeof(val), "%d", pct);
@@ -1578,6 +1581,10 @@ int ctrl_set_battery_limit(hw_state_t *hw, int pct)
 
 int ctrl_battery_oneshot(void)
 {
+    if (ut_sys_root()) {
+        ut_log("battery oneshot: disabled under mock sysfs root");
+        return -1;
+    }
     const char *av[] = { "asusctl", "battery", "oneshot", NULL };
     int rc = ut_exec_argv(av, NULL, 0);
     ut_log("battery oneshot: %s", rc == 0 ? "ok" : "failed (asusctl only)");

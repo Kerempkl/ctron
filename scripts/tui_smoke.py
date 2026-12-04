@@ -5,9 +5,12 @@ Runs the real ./build/ctron TUI under a pty and drives it with keys and
 mouse clicks. A responder answers notcurses's terminal queries during
 the FIRST ~1 s only, then stays silent while draining output.
 
-Usage:  scripts/tui_smoke.py [path-to-ctron] [flow-substring ...]   exit 0 = all pass
+Usage:  scripts/tui_smoke.py [--offline] [path-to-ctron] [flow-substring ...]
 
-Flow substrings select a subset, e.g. `scripts/tui_smoke.py ./build/ctron resize`.
+`--offline` synthesizes a temporary mock /sys + /proc + /etc/asusd tree and
+sets CTRON_SYSFS_ROOT so the entire 18-flow suite runs hermetically without
+real ASUS hardware, sudo, or host daemons (suitable for CI containers).
+Flow substrings select a subset, e.g. `scripts/tui_smoke.py --offline ./build/ctron resize`.
 """
 
 import fcntl
@@ -25,12 +28,214 @@ import termios
 import threading
 import time
 
-BIN = sys.argv[1] if len(sys.argv) > 1 else "./build/ctron"
+BIN = "./build/ctron"
 ROWS, COLS = 50, 160
 RESPONDER_WINDOW_S = 1.0
 TICK = 0.05
 
 failures = []
+
+
+def sys_path(p):
+    """Resolve a /sys, /proc or /etc/asusd path under CTRON_SYSFS_ROOT when set."""
+    root = os.environ.get("CTRON_SYSFS_ROOT", "")
+    if root.startswith("/") and (
+        p.startswith("/sys/") or p.startswith("/proc/") or p.startswith("/etc/asusd/")
+    ):
+        return root.rstrip("/") + p
+    return p
+
+
+class MockSysfsRoot:
+    """Context manager creating a self-contained FA608PP-like /sys + /proc +
+    /etc/asusd tree for --offline smoke runs (zero real hardware touched)."""
+
+    def __init__(self):
+        self.root = None
+        self.old_root = None
+
+    def _w(self, rel, text):
+        full = self.root + rel
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    def _wb(self, rel, data):
+        full = self.root + rel
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "wb") as f:
+            f.write(data)
+
+    def __enter__(self):
+        self.root = tempfile.mkdtemp(prefix="ctron-sysfs-")
+        self.old_root = os.environ.get("CTRON_SYSFS_ROOT")
+
+        self._w("/sys/devices/virtual/dmi/id/sys_vendor", "ASUSTeK COMPUTER INC.\n")
+        self._w("/sys/devices/virtual/dmi/id/product_name", "ASUS TUF Gaming A16 FA608PP_FA608PP\n")
+        self._w("/proc/cpuinfo",
+                "processor\t: 0\n"
+                "model name\t: AMD Ryzen 9 8940HX with Radeon Graphics\n")
+        self._w("/proc/sys/kernel/random/boot_id", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
+        self._w("/proc/loadavg", "0.85 0.72 0.64 1/350 1000\n")
+        self._w("/proc/meminfo",
+                "MemTotal:       32768000 kB\n"
+                "MemAvailable:   22000000 kB\n"
+                "SwapTotal:       8192000 kB\n"
+                "SwapFree:        8000000 kB\n")
+        self._w("/proc/pressure/cpu", "some avg10=1.20 avg60=0.80 avg300=0.40 total=100\n")
+        self._w("/proc/pressure/memory", "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")
+        self._w("/proc/pressure/io", "some avg10=0.10 avg60=0.05 avg300=0.02 total=10\n")
+        self._w("/proc/diskstats", " 259 0 nvme0n1 100 0 4000 50 200 0 8000 60 0 0 0\n")
+        self._w("/proc/self/mounts", "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n")
+        stat_lines = ["cpu  1000 0 500 8500 0 0 0 0 0 0\n"]
+        for i in range(16):
+            stat_lines.append(f"cpu{i} 100 0 50 850 0 0 0 0\n")
+        self._w("/proc/stat", "".join(stat_lines))
+        self._w("/proc/net/wireless",
+                "Inter-| sta-|   Quality        |   Discarded packets\n"
+                " face | tus | link level noise |\n"
+                " wlan0: 0000   56.  -58.  -256        0      0\n")
+
+        # 2-CCD 8c/16t split-SMT topology: CCD0=(0..3,8..11), CCD1=(4..7,12..15)
+        self._w("/sys/devices/system/cpu/present", "0-15\n")
+        self._w("/sys/devices/system/cpu/cpufreq/boost", "1\n")
+        for cid in range(16):
+            phys = cid % 8
+            l3 = "0-3,8-11\n" if phys < 4 else "4-7,12-15\n"
+            base = f"/sys/devices/system/cpu/cpu{cid}"
+            self._w(f"{base}/cpufreq/cpuinfo_min_freq", "400000\n")
+            self._w(f"{base}/cpufreq/cpuinfo_max_freq", "5386000\n")
+            self._w(f"{base}/cpufreq/amd_pstate_max_freq", "5386000\n")
+            self._w(f"{base}/cpufreq/scaling_max_freq", "5386000\n")
+            self._w(f"{base}/cpufreq/scaling_cur_freq", "3600000\n")
+            self._w(f"{base}/cpufreq/cpuinfo_avg_freq", "3800000\n")
+            self._w(f"{base}/cpufreq/scaling_driver", "amd-pstate-epp\n")
+            self._w(f"{base}/cpufreq/scaling_governor", "powersave\n")
+            self._w(f"{base}/cpufreq/energy_performance_preference", "balance_performance\n")
+            self._w(f"{base}/cpufreq/boost", "1\n")
+            self._w(f"{base}/topology/thread_siblings_list", f"{phys},{phys + 8}\n")
+            self._w(f"{base}/topology/core_id", f"{phys}\n")
+            self._w(f"{base}/cache/index3/level", "3\n")
+            self._w(f"{base}/cache/index3/shared_cpu_list", l3)
+            self._w(f"{base}/firmware_node/thermal_cooling/cur_state", "0\n")
+
+        self._w("/sys/firmware/acpi/platform_profile", "performance\n")
+        self._w("/sys/class/leds/asus::kbd_backlight/brightness", "3\n")
+        self._w("/sys/devices/platform/asus-nb-wmi/panel_od", "1\n")
+        self._w("/sys/devices/platform/asus-nb-wmi/nv_dynamic_boost", "15\n")
+        self._w("/sys/devices/platform/asus-nb-wmi/nv_temp_target", "82\n")
+        self._w("/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl", "5\n")
+        self._w("/sys/devices/platform/asus-nb-wmi/ppt_pl2_sppt", "5\n")
+        self._w("/sys/devices/platform/asus-nb-wmi/ppt_fppt", "5\n")
+
+        # hwmon0: k10temp
+        self._w("/sys/class/hwmon/hwmon0/name", "k10temp\n")
+        self._w("/sys/class/hwmon/hwmon0/temp1_input", "62000\n")
+        self._w("/sys/class/hwmon/hwmon0/temp3_label", "Tccd1\n")
+        self._w("/sys/class/hwmon/hwmon0/temp3_input", "58000\n")
+        self._w("/sys/class/hwmon/hwmon0/temp4_label", "Tccd2\n")
+        self._w("/sys/class/hwmon/hwmon0/temp4_input", "54000\n")
+
+        # hwmon1: asus fan RPM
+        self._w("/sys/class/hwmon/hwmon1/name", "asus\n")
+        self._w("/sys/class/hwmon/hwmon1/fan1_input", "2600\n")
+        self._w("/sys/class/hwmon/hwmon1/fan2_input", "2200\n")
+
+        # hwmon2: asus_custom_fan_curve
+        self._w("/sys/class/hwmon/hwmon2/name", "asus_custom_fan_curve\n")
+        self._w("/sys/class/hwmon/hwmon2/pwm1_enable", "1\n")
+        self._w("/sys/class/hwmon/hwmon2/pwm2_enable", "1\n")
+        ct = (37, 50, 60, 68, 75, 82, 90, 98)
+        cp = (47, 80, 115, 145, 175, 205, 235, 255)
+        gt = (45, 55, 62, 68, 74, 80, 86, 95)
+        gp = (50, 85, 120, 150, 180, 210, 235, 255)
+        for idx in range(8):
+            self._w(f"/sys/class/hwmon/hwmon2/pwm1_auto_point{idx + 1}_temp", f"{ct[idx]}\n")
+            self._w(f"/sys/class/hwmon/hwmon2/pwm1_auto_point{idx + 1}_pwm", f"{cp[idx]}\n")
+            self._w(f"/sys/class/hwmon/hwmon2/pwm2_auto_point{idx + 1}_temp", f"{gt[idx]}\n")
+            self._w(f"/sys/class/hwmon/hwmon2/pwm2_auto_point{idx + 1}_pwm", f"{gp[idx]}\n")
+
+        # hwmon3: amdgpu + DRM device
+        self._w("/sys/class/hwmon/hwmon3/name", "amdgpu\n")
+        self._w("/sys/class/hwmon/hwmon3/temp1_input", "50000\n")
+        self._w("/sys/class/hwmon/hwmon3/freq1_input", "600000000\n")
+        self._w("/sys/class/hwmon/hwmon3/power1_input", "22000000\n")
+        self._w("/sys/class/hwmon/hwmon3/in0_input", "780\n")
+        self._w("/sys/class/hwmon/hwmon3/in1_input", "940\n")
+        self._w("/sys/class/drm/card1/device/gpu_busy_percent", "12\n")
+        self._w("/sys/class/drm/card1/device/pp_dpm_sclk", "0: 400Mhz\n1: 600Mhz *\n2: 2200Mhz\n")
+
+        # hwmon4: spd5118, hwmon5: nvme
+        self._w("/sys/class/hwmon/hwmon4/name", "spd5118\n")
+        self._w("/sys/class/hwmon/hwmon4/temp1_input", "40000\n")
+        self._w("/sys/class/hwmon/hwmon4/temp1_max", "85000\n")
+        self._w("/sys/class/hwmon/hwmon4/temp1_crit", "95000\n")
+        self._w("/sys/class/hwmon/hwmon5/name", "nvme\n")
+        self._w("/sys/class/hwmon/hwmon5/temp1_input", "44000\n")
+
+        # power_supply & net
+        self._w("/sys/class/power_supply/BAT0/type", "Battery\n")
+        self._w("/sys/class/power_supply/BAT0/capacity", "80\n")
+        self._w("/sys/class/power_supply/BAT0/status", "Not charging\n")
+        self._w("/sys/class/power_supply/BAT0/power_now", "0\n")
+        self._w("/sys/class/power_supply/BAT0/voltage_now", "15600000\n")
+        self._w("/sys/class/power_supply/BAT0/current_now", "0\n")
+        self._w("/sys/class/power_supply/BAT0/charge_full", "4800000\n")
+        self._w("/sys/class/power_supply/BAT0/charge_full_design", "5000000\n")
+        self._w("/sys/class/power_supply/BAT0/charge_control_end_threshold", "80\n")
+        self._w("/sys/class/power_supply/ADP0/type", "Mains\n")
+        self._w("/sys/class/power_supply/ADP0/online", "1\n")
+        self._w("/sys/class/net/wlan0/statistics/rx_bytes", "10485760\n")
+        self._w("/sys/class/net/wlan0/statistics/tx_bytes", "2097152\n")
+        self._w("/sys/class/net/wlan0/operstate", "up\n")
+
+        # /etc/asusd fallback files (single-zone static cyan)
+        self._w("/etc/asusd/asusd.ron",
+                "(\n"
+                "    change_platform_profile_on_ac: false,\n"
+                "    change_platform_profile_on_battery: false,\n"
+                ")\n")
+        self._w("/etc/asusd/aura_tuf.ron",
+                "(\n"
+                "    current_mode: Static,\n"
+                "    builtins: {\n"
+                "        Static: (\n"
+                "            colour1: ( r: 0, g: 229, b: 255, ),\n"
+                "        ),\n"
+                "    },\n"
+                ")\n")
+
+        # ryzen_smu_drv PM table 0x00540208 (live SMU limits 100/115/135 W, 95 C)
+        self._w("/sys/kernel/ryzen_smu_drv/codename", "20\n")
+        self._w("/sys/kernel/ryzen_smu_drv/mp1_if_version", "2\n")
+        self._wb("/sys/kernel/ryzen_smu_drv/pm_table_version", struct.pack("<I", 0x00540208))
+        self._wb("/sys/kernel/ryzen_smu_drv/smu_args", bytes(24))
+        self._wb("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd", struct.pack("<I", 1))
+        pm = bytearray(0x8d0)
+        struct.pack_into("<f", pm, 0x000, 100.0)
+        struct.pack_into("<f", pm, 0x008, 135.0)
+        struct.pack_into("<f", pm, 0x010, 115.0)
+        struct.pack_into("<f", pm, 0x028, 95.0)
+        struct.pack_into("<f", pm, 0x050, 26.0)
+        struct.pack_into("<f", pm, 0x054, 10.0)
+        struct.pack_into("<f", pm, 0x068, 40.0)
+        struct.pack_into("<f", pm, 0x0bc, 1.210)
+        struct.pack_into("<f", pm, 0x0d0, 1.090)
+        for c in range(8):
+            struct.pack_into("<f", pm, 0x4a8 + c * 4, 3.2)
+            struct.pack_into("<f", pm, 0x4e8 + c * 4, 1.180)
+            struct.pack_into("<f", pm, 0x528 + c * 4, 54.0 + c)
+        self._wb("/sys/kernel/ryzen_smu_drv/pm_table", bytes(pm))
+
+        os.environ["CTRON_SYSFS_ROOT"] = self.root
+        return self.root
+
+    def __exit__(self, *_):
+        if self.old_root is None:
+            os.environ.pop("CTRON_SYSFS_ROOT", None)
+        else:
+            os.environ["CTRON_SYSFS_ROOT"] = self.old_root
+        shutil.rmtree(self.root, ignore_errors=True)
 
 
 def fail(flow, msg):
@@ -377,10 +582,11 @@ def host_cpu_info():
     """Return (ccd_n, ccd0_threads, cpu_mhz_limit) for live topology-agnostic assertions."""
     l3_sets = []
     lim_khz = 0
-    for entry in sorted(os.listdir("/sys/devices/system/cpu")):
+    cpu_root = sys_path("/sys/devices/system/cpu")
+    for entry in sorted(os.listdir(cpu_root)):
         if not entry.startswith("cpu") or not entry[3:].isdigit():
             continue
-        cpath = os.path.join("/sys/devices/system/cpu", entry)
+        cpath = os.path.join(cpu_root, entry)
         try:
             with open(os.path.join(cpath, "cpufreq/scaling_max_freq")) as f:
                 v = int(f.read().strip())
@@ -626,7 +832,7 @@ def flow_telemetry():
             if b"TCCD1" not in cpu_frame or b"CCD1" not in cpu_frame or b"thermals" not in cpu_frame:
                 fail("telemetry", "expanded CPU detail missing thermals/TCCD1/CCD1")
                 return
-            if os.path.exists("/sys/kernel/ryzen_smu_drv/pm_table") and (
+            if os.path.exists(sys_path("/sys/kernel/ryzen_smu_drv/pm_table")) and (
                 b"TEMP" not in cpu_frame or b"PWR" not in cpu_frame or
                 b"VOLT" not in cpu_frame or b"CPU CORES" not in cpu_frame or
                 b"VCORE" not in cpu_frame
@@ -1259,8 +1465,9 @@ def flow_power_revert_and_boot_snap():
     """Unapplied PPT stays honest '--' on open and 'r' (zero fake 45 W),
     BIOS-unavailable PPT limits refuses cleanly, same-boot PPT/GPU memory
     shows (set), 'r' reverts Power + CORE LIMITS, and Preferences Boot snapshot."""
-    # Part A: clean boot (no PPT set yet) -> no fake 45 W, PPT limits unavailable,
-    # stage Q45 -> '-- → 45 W ●', 'r' reverts cleanly back to '--' (synced).
+    has_live_smu = os.path.exists(sys_path("/sys/kernel/ryzen_smu_drv/pm_table"))
+    # Part A: fresh Power screen -> no fabricated 45/55 W when unset, PPT limits
+    # locked when BIOS maxima are unavailable, exact-typed SPL stages & reverts.
     with IsolatedConfig():
         s0 = Session("power_unset")
         try:
@@ -1268,7 +1475,7 @@ def flow_power_revert_and_boot_snap():
                 fail("power_unset", "no frame rendered")
                 return
             f0 = s0.bytes_since(0)
-            if b"45 W" in f0 or b"55 W" in f0:
+            if not has_live_smu and (b"45 W" in f0 or b"55 W" in f0):
                 fail("power_unset", "fresh Power screen must not show fake 45/55 W")
                 return
             if b"BIOS limits unavailable" not in f0:
@@ -1276,16 +1483,20 @@ def flow_power_revert_and_boot_snap():
                 return
             ok("power_unset", "fresh Power screen has no fake PPT values and locks PPT limits off")
 
-            # Move to Presets (row 5), stage Q45 -> '-- → 45 W ●'
-            for _ in range(5):
+            # Move to Sustained SPL (row 6), type exact 53 W (live-state independent)
+            for _ in range(6):
                 s0.key(b"j")
             m_q = s0.mark()
-            s0.key(b"l")
-            if not s0.wait_for(b"45 W", since=m_q, timeout=6.0):
-                fail("power_unset", "stepping Presets from unset did not stage 45 W")
+            s0.key(b"e")
+            time.sleep(0.15)
+            s0.key(b"\x15")
+            s0.key(b"53")
+            s0.key(b"\r")
+            if not s0.wait_for(b"53 W", since=m_q, timeout=6.0):
+                fail("power_unset", "typing 53 W on SPL row did not stage 53 W")
                 return
-            # Move to PPT limits (row 9: 4x j) and try toggling off -> must refuse cleanly
-            for _ in range(4):
+            # Move to PPT limits (row 9: 3x j) and try toggling off -> must refuse cleanly
+            for _ in range(3):
                 s0.key(b"j")
             m_lim = s0.mark()
             s0.key(b"l")
@@ -1294,17 +1505,18 @@ def flow_power_revert_and_boot_snap():
                 return
             ok("power_unset", "PPT limits off refuses without fabricating 90/120/120 W")
 
-            # Press 'r' -> reverts back to honest '--' (zero fake 45 W) + synced
+            # Press 'r' -> reverts back to honest baseline (zero stale 53 W / fake 45 W) + synced
             m_r = s0.mark()
             s0.key(b"r")
             if not s0.wait_for(b"reverted", since=m_r, timeout=6.0) or \
                not s0.wait_for(b"synced", since=m_r, timeout=6.0):
-                fail("power_unset", "'r' did not revert unset PPT cleanly to synced")
+                fail("power_unset", "'r' did not revert staged PPT cleanly to synced")
                 return
-            if b"45 W" in s0.bytes_since(m_r):
-                fail("power_unset", "'r' repainted fake 45 W on unset PPT")
+            after_r = s0.bytes_since(m_r)
+            if b"53 W" in after_r or (not has_live_smu and b"45 W" in after_r):
+                fail("power_unset", "'r' left staged/fake watts after revert")
                 return
-            ok("power_unset", "'r' reverts unset PPT back to honest '--' (no fake values)")
+            ok("power_unset", "'r' reverts staged PPT back to honest baseline (no fake values)")
             rc0 = s0.quit_expect0()
             if rc0 != 0:
                 fail("power_unset", f"q exit {rc0!r}")
@@ -1314,7 +1526,7 @@ def flow_power_revert_and_boot_snap():
 
     # Part B: same-boot PPT/GPU memory display, Power + CORE LIMITS 'r' revert,
     # and Preferences -> Boot snapshot selection + --apply-startup --dry-run.
-    with open("/proc/sys/kernel/random/boot_id", "r") as bf:
+    with open(sys_path("/proc/sys/kernel/random/boot_id"), "r") as bf:
         boot_id = bf.read().strip()
     seed_ini = (
         "poll_ms = 250\n"
@@ -1334,7 +1546,6 @@ def flow_power_revert_and_boot_snap():
                 "[perf]\nprofile = balanced\nepp = balance_performance\n"
                 "[power]\nppt = 60,75,75\n"
             )
-        has_live_smu = os.path.exists("/sys/kernel/ryzen_smu_drv/pm_table")
         ccd_n, _, _ = host_cpu_info()
         s = Session("power_boot")
         try:
@@ -1350,15 +1561,18 @@ def flow_power_revert_and_boot_snap():
                 return
             ok("power_boot", "same-boot GPU/PPT memory displayed honestly and synced")
 
-            # Stage preset on left Power list, then stage a core in CORE LIMITS,
+            # Stage exact SPL on left Power list, then stage a core in CORE LIMITS,
             # then press 'r' inside CORE LIMITS -> BOTH must revert to baseline.
-            for _ in range(5):     # PW_PRESET
+            for _ in range(6):     # PW_SPL
                 s.key(b"j")
             m_st = s.mark()
-            s.key(b"l")            # custom->Q45 (when live SMU) or B60->P80 (when boot mem)
-            want_w = b"45 W" if has_live_smu else b"80 W"
-            if not s.wait_for(want_w, since=m_st, timeout=6.0):
-                fail("power_boot", f"staging preset did not update SPL to {want_w!r}")
+            s.key(b"e")
+            time.sleep(0.15)
+            s.key(b"\x15")
+            s.key(b"53")
+            s.key(b"\r")
+            if not s.wait_for(b"53 W", since=m_st, timeout=6.0):
+                fail("power_boot", "typing 53 W on SPL row did not stage 53 W")
                 return
             s.key(b"c")            # focus inline CORE LIMITS
             if ccd_n > 1:
@@ -1419,10 +1633,26 @@ def flow_power_revert_and_boot_snap():
 
 
 def main():
+    global BIN
+    args = sys.argv[1:]
+    offline = False
+    pos = []
+    for a in args:
+        if a == "--offline":
+            offline = True
+        else:
+            pos.append(a)
+    if pos and (os.path.sep in pos[0] or os.path.exists(pos[0])):
+        BIN = pos[0]
+        wanted = pos[1:]
+    else:
+        wanted = pos
+
     if not os.access(BIN, os.X_OK):
         print(f"no executable at {BIN} (run make first)")
         return 2
-    print(f"tui_smoke: {BIN} on {ROWS}x{COLS} pty (Konsept C)")
+    mode_tag = " [offline mock sysfs]" if offline else ""
+    print(f"tui_smoke: {BIN} on {ROWS}x{COLS} pty (Konsept C){mode_tag}")
     flows = [
         flow_open_quit,
         flow_settings_overlay,
@@ -1444,15 +1674,19 @@ def main():
         flow_poll_ceiling,
     ]
     total = len(flows)
-    wanted = sys.argv[2:]
     if wanted:
         flows = [f for f in flows if any(w in f.__name__ for w in wanted)]
         if not flows:
             print(f"no flow matching {wanted}")
             return 2
         print(f"tui_smoke: {len(flows)} of {total} flows selected")
-    for f in flows:
-        f()
+    if offline:
+        with MockSysfsRoot():
+            for f in flows:
+                f()
+    else:
+        for f in flows:
+            f()
     if failures:
         print(f"\n{len(failures)} failure(s)")
         return 1

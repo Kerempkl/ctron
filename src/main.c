@@ -716,7 +716,8 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
                           : hw->ppt_mode == HW_PPT_RYZEN_SMU ? "ryzen_smu"
                           : hw->ppt_mode == HW_PPT_RYZENADJ ? "ryzenadj"
                           : "legacy";
-    bool sudo_ok = ut_exec_argv((const char *[]){ "sudo", "-n", "true", NULL },
+    bool sudo_ok = !ut_sys_root() &&
+                   ut_exec_argv((const char *[]){ "sudo", "-n", "true", NULL },
                                 NULL, 0) == 0;
 
     if (as_json) {

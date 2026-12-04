@@ -357,6 +357,13 @@ Configuration directory (see \fB\-\-config\-dir\fP). Setting it, or
 also lifts the single\-instance guard of the TUI, so isolated test
 instances can run side by side.
 .TP
+.B CTRON_SYSFS_ROOT
+Test and offline\-smoke mock root (absolute path). Redirects
+\fB/sys/\fP, \fB/proc/\fP and \fB/etc/asusd/\fP accesses beneath that
+directory and disables \fBsudo \-n\fP and host hardware daemons
+(\fBasusctl\fP, \fBnvidia\-smi\fP, \fBryzenadj\fP, display backends,
+\fBdaeboard\fP) so tests run hermetically without touching real hardware.
+.TP
 .B XDG_CONFIG_HOME
 Base of the default configuration directory
 (\fB$XDG_CONFIG_HOME/ctron\fP).

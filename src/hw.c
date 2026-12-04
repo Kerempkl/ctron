@@ -22,12 +22,14 @@ int hw_hwmon_path(const char *want, char *out, size_t n)
 
 int hw_hwmon_path_nth(const char *want, int nth, char *out, size_t n)
 {
+    char pat[640];
+    const char *p = ut_sys_path("/sys/class/hwmon/hwmon*", pat, sizeof pat);
     glob_t g;
-    if (glob("/sys/class/hwmon/hwmon*", 0, NULL, &g) != 0)
+    if (!p || glob(p, 0, NULL, &g) != 0)
         return -1;
     int rc = -1, seen = 0;
     for (size_t i = 0; i < g.gl_pathc; i++) {
-        char np[300], name[64] = {0};
+        char np[512], name[64] = {0};
         snprintf(np, sizeof(np), "%s/name", g.gl_pathv[i]);
         if (ut_read_file(np, name, sizeof(name)) != 0)
             continue;
@@ -55,12 +57,14 @@ int hw_armoury_read(const char *attr, char *out, size_t n)
 /* Find the first battery/adapter of a type. */
 static int power_supply_find(const char *type, char *out, size_t n)
 {
+    char pat[640];
+    const char *p = ut_sys_path("/sys/class/power_supply/*", pat, sizeof pat);
     glob_t g;
-    if (glob("/sys/class/power_supply/*", 0, NULL, &g) != 0)
+    if (!p || glob(p, 0, NULL, &g) != 0)
         return -1;
     int rc = -1;
     for (size_t i = 0; i < g.gl_pathc; i++) {
-        char tp[300], t[32] = {0};
+        char tp[512], t[32] = {0};
         snprintf(tp, sizeof(tp), "%s/type", g.gl_pathv[i]);
         if (ut_read_file(tp, t, sizeof(t)) != 0)
             continue;
@@ -508,7 +512,9 @@ void hw_init(hw_state_t *hw)
     else
         snprintf(hw->model, sizeof(hw->model), "Unknown laptop");
 
-    FILE *f = fopen("/proc/cpuinfo", "r");
+    char cpup[640];
+    const char *cp = ut_sys_path("/proc/cpuinfo", cpup, sizeof cpup);
+    FILE *f = cp ? fopen(cp, "r") : NULL;
     if (f) {
         char line[256];
         while (fgets(line, sizeof(line), f)) {
@@ -529,9 +535,10 @@ void hw_init(hw_state_t *hw)
     if (!hw->cpu[0])
         snprintf(hw->cpu, sizeof(hw->cpu), "Unknown CPU");
 
-    hw->has_asusctl    = ut_have_cmd("asusctl");
+    bool mock_sys = (ut_sys_root() != NULL);
+    hw->has_asusctl    = !mock_sys && ut_have_cmd("asusctl");
     hw->has_armoury    = ut_path_exists("/sys/class/firmware-attributes/asus-armoury");
-    hw->has_nvidia_smi = ut_have_cmd("nvidia-smi");
+    hw->has_nvidia_smi = !mock_sys && ut_have_cmd("nvidia-smi");
     hw->has_kbd_led    = ut_path_exists("/sys/class/leds/asus::kbd_backlight/brightness");
 
     /* PPT write interface (probe, no sudo): official armoury attribute
@@ -553,7 +560,7 @@ void hw_init(hw_state_t *hw)
                                       &op_spl, &op_sppt, &op_fppt,
                                       &op_tctl) == 0)
             hw->ppt_mode = HW_PPT_RYZEN_SMU;
-        else if (ut_have_cmd("ryzenadj"))
+        else if (!mock_sys && ut_have_cmd("ryzenadj"))
             hw->ppt_mode = HW_PPT_RYZENADJ;
     }
 

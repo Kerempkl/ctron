@@ -1,0 +1,1012 @@
+#include "test_harness.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <limits.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "cmds.h"
+#include "control.h"
+#include "daeboard.h"
+#include "fan.h"
+#include "hw.h"
+#include "modes.h"
+#include "profile.h"
+#include "settings.h"
+#include "telem.h"
+#include "tinput.h"
+#include "util.h"
+#include "display/display.h"
+
+static void check_ppt_order(void)
+{
+    /* staging SPL above the others pulls the chain up, like the write */
+    int spl = 80, sppt = 60, fppt = 60;
+    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
+    CHECK(spl == 80 && sppt == 80 && fppt == 80, "order pulls up");
+
+    /* out-of-window values clamp to the firmware limits */
+    spl = 5; sppt = 60; fppt = 200;
+    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
+    CHECK(spl == 15 && sppt == 60 && fppt == 120, "clamp to limits");
+
+    /* clamping happens before ordering: the chain stays sorted */
+    spl = 45; sppt = 30; fppt = 20;
+    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
+    CHECK(spl == 45 && sppt == 45 && fppt == 45, "clamp then order");
+
+    /* an ordered triple inside the windows passes untouched */
+    spl = 45; sppt = 55; fppt = 55;
+    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
+    CHECK(spl == 45 && sppt == 55 && fppt == 55, "ordered stays");
+}
+
+static void check_ppt_ryzen_argv(void)
+{
+    const char *av[10];
+    const char *wv[7];
+    char bufs[3][16];
+
+    /* name-based mapping: SPL->STAPM(-a), SPPT->SLOW(-c), FPPT->FAST(-b),
+     * W in -> mW out, fixed flag order — argv words, no shell string */
+    ctrl_ppt_ryzen_argv("/usr/bin/ryzenadj", 30, 50, 40, av, bufs);
+    CHECK(!strcmp(av[0], "sudo") && !strcmp(av[1], "-n") &&
+          !strcmp(av[2], "/usr/bin/ryzenadj") && !strcmp(av[3], "-a") &&
+          !strcmp(av[4], "30000") && !strcmp(av[5], "-c") &&
+          !strcmp(av[6], "50000") && !strcmp(av[7], "-b") &&
+          !strcmp(av[8], "40000") && av[9] == NULL,
+          "ryzen argv mapping + mW");
+
+    ctrl_ppt_ryzen_argv(NULL, 45, 55, 55, av, bufs);
+    CHECK(!strcmp(av[2], "ryzenadj") && !strcmp(av[4], "45000") &&
+          !strcmp(av[6], "55000") && !strcmp(av[8], "55000") && !av[9],
+          "ryzen argv bare fallback");
+
+    /* only integers ever enter the words — no injection surface */
+    ctrl_ppt_ryzen_argv("/x/r", 0, 0, 0, av, bufs);
+    CHECK(!strcmp(av[2], "/x/r") && !strcmp(av[4], "0") &&
+          !strcmp(av[6], "0") && !strcmp(av[8], "0"), "ryzen argv zero");
+
+    /* wrapper variant (SECURITY.md §4.3): bare mW integers, no flags */
+    ctrl_ppt_wrapper_argv(CTRON_PPT_WRAPPER, 30, 50, 40, wv, bufs);
+    CHECK(!strcmp(wv[0], "sudo") && !strcmp(wv[1], "-n") &&
+          !strcmp(wv[2], CTRON_PPT_WRAPPER) && !strcmp(wv[3], "30000") &&
+          !strcmp(wv[4], "50000") && !strcmp(wv[5], "40000") &&
+          wv[6] == NULL,
+          "wrapper argv bare ints");
+    ctrl_ppt_wrapper_argv(NULL, 1, 2, 3, wv, bufs);
+    CHECK(!strcmp(wv[2], CTRON_PPT_WRAPPER) && !strcmp(wv[3], "1000") &&
+          !strcmp(wv[4], "2000") && !strcmp(wv[5], "3000"),
+          "wrapper argv default path");
+}
+
+static void check_no_sudo(void)
+{
+    int saved = g_prefs.write_pref;
+    g_prefs.write_pref = PREF_NO_SUDO;
+    CHECK(ut_sudo_fallback_allowed() == 0, "PREF_NO_SUDO disables sudo");
+
+    hw_state_t hw;
+    memset(&hw, 0, sizeof(hw));
+    hw.ppt_mode = HW_PPT_RYZENADJ;
+    hw.has_nvidia_smi = true;
+    hw.gpu_mhz_max = 2400;
+
+    CHECK(ctrl_set_ppt(&hw, 45, 55, 55) != 0, "no-sudo blocks ryzenadj ppt");
+    CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+          "no-sudo ppt logs honest reason");
+
+    {
+        int smin, smax, pmin, pmax, fmin, fmax;
+        bool bios_lim = ctrl_ppt_limits(&hw, &smin, &smax, &pmin, &pmax,
+                                        &fmin, &fmax);
+        char perr[128] = "";
+        CHECK(ctrl_ppt_off(&hw) != 0, "ctrl_ppt_off blocked");
+        if (bios_lim) {
+            CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+                  "no-sudo ppt_off logs honest reason");
+        } else {
+            CHECK(strstr(ut_log_get(0), "BIOS exposes no safe maxima") != NULL,
+                  "ppt_off refuses without BIOS max_value");
+            CHECK(cmd_validate(&hw, "ppt", "off", perr, sizeof(perr)) != 0 &&
+                      strstr(perr, "BIOS exposes no safe maxima") != NULL,
+                  "dry-run ppt off refuses without BIOS max_value");
+        }
+    }
+
+    if (ut_have_cmd("nvidia-smi")) {
+        CHECK(ctrl_gpu_clock_lock(&hw, 1500) != 0, "no-sudo blocks gpu lock");
+        CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+              "no-sudo gpu lock logs honest reason");
+        CHECK(ctrl_gpu_clock_reset(&hw) != 0, "no-sudo blocks gpu reset");
+        CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+              "no-sudo gpu reset logs honest reason");
+    }
+
+    CHECK(db_start() != 0, "no-sudo blocks db_start");
+    CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+          "no-sudo db_start logs honest reason");
+
+    g_prefs.write_pref = saved;
+    CHECK(ut_sudo_fallback_allowed() != 0, "sudo fallback restored");
+
+    long t1 = ut_mono_ms();
+    long t2 = ut_mono_ms();
+    CHECK(t1 > 0 && t2 >= t1, "ut_mono_ms monotonic non-decreasing");
+
+    /* pure-C PATH lookup (no popen/shell) */
+    char binp[256] = {0};
+    CHECK(ut_find_in_path("sh", binp, sizeof(binp)) == 0 && binp[0] == '/',
+          "ut_find_in_path resolves sh");
+    CHECK(ut_have_cmd("sh"), "ut_have_cmd true for sh");
+    CHECK(!ut_have_cmd("ctron-nonexistent-binary-xyz"),
+          "ut_have_cmd false for missing binary");
+    CHECK(ut_find_in_path("/tmp", binp, sizeof(binp)) != 0,
+          "ut_find_in_path rejects directory even if +x");
+    CHECK(ut_find_in_path("", binp, sizeof(binp)) != 0 &&
+              ut_find_in_path(NULL, binp, sizeof(binp)) != 0,
+          "ut_find_in_path rejects empty/null");
+
+    /* dry-run validation & .ctr extended scope */
+    {
+        hw_state_t dhw;
+        memset(&dhw, 0, sizeof(dhw));
+        dhw.cpu_n = 2;
+        dhw.cpu_ids[0] = 0;
+        dhw.cpu_ids[1] = 2;
+        dhw.panel_od = true;
+        dhw.cpu_boost = false;
+        dhw.gpu_clock_lock = 1800;
+        dhw.ppt_spl = 60;
+        dhw.ppt_sppt = 75;
+        dhw.ppt_fppt = 75;
+        dhw.cpu_mhz_limit = 4200;
+        dhw.bat_limit = 80;
+        fan_default(&dhw.fan_cpu);
+        fan_default(&dhw.fan_gpu);
+
+        char derr[128];
+        CHECK(cmd_validate(&dhw, "profile", "quiet", derr, sizeof(derr)) == 0,
+              "cmd_validate accepts valid profile");
+        CHECK(cmd_validate(&dhw, "freq", "core 2 2400", derr, sizeof(derr)) == 0,
+              "cmd_validate accepts present core freq");
+        CHECK(cmd_validate(&dhw, "freq", "core 99 2400", derr, sizeof(derr)) != 0,
+              "cmd_validate rejects absent core freq");
+        CHECK(cmd_validate(&dhw, "gpu-clock", "1800", derr, sizeof(derr)) == 0 &&
+                  cmd_validate(&dhw, "gpu-clock", "reset", derr, sizeof(derr)) == 0 &&
+                  cmd_validate(&dhw, "gpu-clock", "50", derr, sizeof(derr)) != 0,
+              "cmd_validate gpu-clock bounds");
+        CHECK(mode_dry_run(&dhw, "profile quiet, epp power, ppt B60, gpu-clock 1800",
+                           NULL, derr, sizeof(derr)) == 0,
+              "mode_dry_run accepts valid multi-step mode");
+        CHECK(mode_dry_run(&dhw, "profile quiet, hz 99999",
+                           NULL, derr, sizeof(derr)) != 0,
+              "mode_dry_run rejects invalid step");
+
+        char tmpx[] = "/tmp/ctron2-test-XXXXXX";
+        CHECK(mkdtemp(tmpx) != NULL, "scope mkdtemp");
+        setenv("CTRON_CONFIG", tmpx, 1);
+        CHECK(profile_export("ext", &dhw) == 0, "extended snapshot export");
+        char epth[460], ebody[2048] = {0};
+        snprintf(epth, sizeof(epth), "%s/profiles/ext.ctr", tmpx);
+        CHECK(ut_read_file_all(epth, ebody, sizeof(ebody)) == 0, "ext read");
+        CHECK(strstr(ebody, "panel-od = on\n") != NULL &&
+                  strstr(ebody, "cpu-boost = off\n") != NULL &&
+                  strstr(ebody, "gpu-clock = 1800\n") != NULL &&
+                  strstr(ebody, "ppt = 60,75,75\n") != NULL,
+              "ext export includes panel-od/cpu-boost/gpu-clock/ppt");
+        CHECK(profile_dry_run("ext", &dhw, NULL, derr, sizeof(derr)) == 0,
+              "profile_dry_run passes on extended snapshot");
+
+        profile_meta_t em;
+        CHECK(profile_meta_parse("ext", &em) == 0 &&
+                  em.panel_od == 1 && em.cpu_boost == 0 &&
+                  em.gpu_clock == 1800 && em.ppt_spl == 60,
+              "ext meta parse captures new fields");
+        char ediff[192];
+        profile_meta_diff(&dhw, &em, ediff, sizeof(ediff));
+        CHECK(strcmp(ediff, "≡ live") == 0, "ext diff matches identical live");
+        dhw.panel_od = false;
+        dhw.cpu_boost = true;
+        dhw.gpu_clock_lock = 0;
+        dhw.ppt_spl = 45;
+        profile_meta_diff(&dhw, &em, ediff, sizeof(ediff));
+        CHECK(strstr(ediff, "panel-od") != NULL &&
+                  strstr(ediff, "cpu-boost") != NULL &&
+                  strstr(ediff, "gpu-clock") != NULL &&
+                  strstr(ediff, "ppt") != NULL,
+              "ext diff detects all 4 new fields");
+        /* stale live PPT (-1) must NOT produce a false PPT diff */
+        dhw.ppt_spl = -1;
+        profile_meta_diff(&dhw, &em, ediff, sizeof(ediff));
+        CHECK(strstr(ediff, "ppt") == NULL, "stale live PPT omitted from diff");
+
+        /* export with stale PPT (-1) & unlocked GPU (0) must NOT write them */
+        CHECK(profile_export("stale", &dhw) == 0, "stale export");
+        char spth[460], sbody[2048] = {0};
+        snprintf(spth, sizeof(spth), "%s/profiles/stale.ctr", tmpx);
+        CHECK(ut_read_file_all(spth, sbody, sizeof(sbody)) == 0, "stale read");
+        CHECK(strstr(sbody, "ppt =") == NULL &&
+                  strstr(sbody, "gpu-clock =") == NULL,
+              "stale PPT and unlocked GPU omitted on export");
+
+        unlink(epth);
+        unlink(spth);
+        char pdir[400];
+        snprintf(pdir, sizeof(pdir), "%s/profiles", tmpx);
+        rmdir(pdir);
+        rmdir(tmpx);
+    }
+
+    /* privilege denial indicator for exit code 3 */
+    ut_priv_denied_clear();
+    CHECK(!ut_priv_denied(), "priv_denied starts clear");
+    g_prefs.write_pref = PREF_NO_SUDO;
+    CHECK(db_start() != 0 && ut_priv_denied(),
+          "no-sudo db_start marks priv_denied");
+    ut_priv_denied_clear();
+    g_prefs.write_pref = saved;
+}
+
+static void check_ppt_on_honesty(void)
+{
+    /* "ppt on" restores only what ctron applied earlier this boot: with
+     * nothing saved it must refuse — with the same verdict for --dry-run
+     * and the real write (both reach cmd_ppt before any hardware door) */
+    hw_state_t hw;
+    memset(&hw, 0, sizeof(hw));
+    char err[192] = "";
+    CHECK(cmd_validate(&hw, "ppt", "on", err, sizeof(err)) != 0 &&
+              strstr(err, "nothing to restore") != NULL,
+          "ppt on refuses without same-boot values");
+    hw.ppt_saved_spl = 45;
+    hw.ppt_saved_sppt = 55;
+    hw.ppt_saved_fppt = 55;
+    err[0] = '\0';
+    CHECK(cmd_validate(&hw, "ppt", "on", err, sizeof(err)) == 0,
+          "ppt on validates with saved values");
+}
+
+static void check_epp_boost_and_thermal_qos(void)
+{
+    /* 1. hw_eval_cpu_boost: global + per-policy boost reconciliation */
+    CHECK(hw_eval_cpu_boost(1, 32, 32), "global=1 + 32/32 per-cpu -> boost on");
+    CHECK(!hw_eval_cpu_boost(1, 32, 0),
+          "global=1 + 0/32 per-cpu (PPD Quiet) -> boost off");
+    CHECK(!hw_eval_cpu_boost(1, 32, 16), "partial per-cpu boost -> false");
+    CHECK(!hw_eval_cpu_boost(0, 32, 32), "global=0 overrides per-cpu -> off");
+    CHECK(hw_eval_cpu_boost(1, 0, 0), "global=1 with no per-cpu node -> on");
+    CHECK(!hw_eval_cpu_boost(0, 0, 0), "global=0 with no per-cpu node -> off");
+    CHECK(!hw_eval_cpu_boost(-1, 0, 0), "both boost nodes absent -> off");
+
+    /* 2. ctrl_epp_needs_powersave_gov: amd-pstate-epp / intel_pstate unlock */
+    CHECK(ctrl_epp_needs_powersave_gov("amd-pstate-epp\n", "performance\n",
+                                       HW_EPP_BAL_PERF),
+          "amd-pstate-epp + performance gov + bal_perf needs powersave unlock");
+    CHECK(ctrl_epp_needs_powersave_gov("amd-pstate-epp", "performance",
+                                       HW_EPP_POWER),
+          "amd-pstate-epp + performance gov + power needs powersave unlock");
+    CHECK(ctrl_epp_needs_powersave_gov("intel_pstate", "performance",
+                                       HW_EPP_BAL_POWER),
+          "intel_pstate + performance gov + bal_power needs powersave unlock");
+    CHECK(!ctrl_epp_needs_powersave_gov("amd-pstate-epp", "performance",
+                                        HW_EPP_PERF),
+          "target epp=performance needs no governor switch");
+    CHECK(!ctrl_epp_needs_powersave_gov("amd-pstate-epp", "powersave",
+                                        HW_EPP_BAL_PERF),
+          "already powersave needs no governor switch");
+    CHECK(!ctrl_epp_needs_powersave_gov("acpi-cpufreq", "performance",
+                                        HW_EPP_BAL_PERF),
+          "passive acpi-cpufreq never switched to powersave governor");
+    CHECK(!ctrl_epp_needs_powersave_gov("amd-pstate", "performance",
+                                        HW_EPP_BAL_PERF),
+          "passive amd-pstate never switched to powersave governor");
+
+    /* 3. ctrl_thermal_qos_latched: kernel 7.3 processor_thermal cur_state=0 latch */
+    CHECK(ctrl_thermal_qos_latched(5386000, 5386028, 2401000, 0),
+          "FA608PP 2401 MHz latch detected when cpuinfo=5386 and cur_state=0");
+    CHECK(ctrl_thermal_qos_latched(4000000, 5386028, 2401000, 0),
+          "4000 MHz request clamped at 2401 MHz detected");
+    CHECK(ctrl_thermal_qos_latched(0, 5386028, 2401000, 0),
+          "boost-enable probe (req=0) detects 2401 MHz latch");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 5386028, 2401000, 1),
+          "active passive thermal throttle (cur_state=1) is NEVER overridden");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 5386028, 2401000, -1),
+          "missing thermal_cooling node (cur_state=-1) ignored");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 2401000, 2401000, 0),
+          "Quiet boost-off nominal cpuinfo=2401 is not a thermal QoS latch");
+    CHECK(!ctrl_thermal_qos_latched(5386000, 5386028, 5386000, 0),
+          "normal unlatched 5386 MHz is not flagged");
+    CHECK(!ctrl_thermal_qos_latched(4000000, 5386028, 4000000, 0),
+          "intentional 4000 MHz user ceiling is not flagged");
+
+    /* 4. ctrl_classify_tee_err: separate sudo refusal from kernel rejection */
+    CHECK(ctrl_classify_tee_err(EACCES, 1, 0, "") == CPU_W_OK, "rc=0 -> OK");
+    CHECK(ctrl_classify_tee_err(EBUSY, 1, -1, NULL) == CPU_W_KERNEL_BUSY,
+          "direct EBUSY -> KERNEL_BUSY without sudo");
+    CHECK(ctrl_classify_tee_err(EINVAL, 1, -1, NULL) == CPU_W_KERNEL_ERR,
+          "direct EINVAL -> KERNEL_ERR without sudo");
+    CHECK(ctrl_classify_tee_err(EACCES, 0, -1, NULL) == CPU_W_NO_SUDO,
+          "EACCES + no_sudo -> NO_SUDO");
+    CHECK(ctrl_classify_tee_err(
+              EACCES, 1, 1,
+              "tee: /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference: Device or resource busy")
+              == CPU_W_KERNEL_BUSY,
+          "tee EBUSY stderr -> KERNEL_BUSY (not priv denied)");
+    CHECK(ctrl_classify_tee_err(
+              EACCES, 1, 1,
+              "tee: /sys/devices/system/cpu/cpu0/cpufreq/boost: Invalid argument")
+              == CPU_W_KERNEL_ERR,
+          "tee EINVAL stderr -> KERNEL_ERR (not priv denied)");
+    CHECK(ctrl_classify_tee_err(EACCES, 1, 1, "sudo: a password is required")
+              == CPU_W_PRIV_DENIED,
+          "sudo password prompt error -> PRIV_DENIED");
+
+    /* 5. ut_write_via_argv_err captures stderr without shell */
+    {
+        char ebuf[128] = {0};
+        const char *av[] = { "sh", "-c", "cat >/dev/null; echo 'tee: busy' >&2; exit 1", NULL };
+        int rc = ut_write_via_argv_err(av, "power", ebuf, sizeof ebuf);
+        CHECK(rc == 1 && strcmp(ebuf, "tee: busy") == 0,
+              "ut_write_via_argv_err captures trimmed child stderr");
+    }
+}
+
+/* ---- CTRON_SYSFS_ROOT mock /sys + /proc + /etc/asusd integration tests -- */
+
+static void mock_write_str(const char *root, const char *rel, const char *val)
+{
+    char full[640], dir[640];
+    snprintf(full, sizeof full, "%s%s", root, rel);
+    snprintf(dir, sizeof dir, "%s", full);
+    char *sl = strrchr(dir, '/');
+    if (sl) {
+        *sl = '\0';
+        ut_mkdir_p(dir);
+    }
+    FILE *f = fopen(full, "w");
+    if (f) {
+        fputs(val, f);
+        fclose(f);
+    }
+}
+
+static void mock_write_bin(const char *root, const char *rel,
+                           const void *data, size_t len)
+{
+    char full[640], dir[640];
+    snprintf(full, sizeof full, "%s%s", root, rel);
+    snprintf(dir, sizeof dir, "%s", full);
+    char *sl = strrchr(dir, '/');
+    if (sl) {
+        *sl = '\0';
+        ut_mkdir_p(dir);
+    }
+    FILE *f = fopen(full, "wb");
+    if (f) {
+        fwrite(data, 1, len, f);
+        fclose(f);
+    }
+}
+
+static void mock_rm_rf(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0)
+        return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+                    continue;
+                char child[640];
+                snprintf(child, sizeof child, "%s/%s", path, de->d_name);
+                mock_rm_rf(child);
+            }
+            closedir(d);
+        }
+        rmdir(path);
+    } else {
+        chmod(path, 0644);
+        unlink(path);
+    }
+}
+
+static void pm_put_f(unsigned char *pm, size_t off, float v)
+{
+    memcpy(pm + off, &v, sizeof v);
+}
+
+/* Populate a realistic 2-CCD (8t/4c/2+2 split-SMT) mock FA608PP sysfs/procfs tree. */
+static void build_mock_fa608(const char *root, bool with_armoury, bool with_smu)
+{
+    mock_write_str(root, "/sys/devices/virtual/dmi/id/sys_vendor",
+                   "ASUSTeK COMPUTER INC.\n");
+    mock_write_str(root, "/sys/devices/virtual/dmi/id/product_name",
+                   "ASUS TUF Gaming A16 FA608PP_FA608PP\n");
+    mock_write_str(root, "/proc/cpuinfo",
+                   "processor\t: 0\n"
+                   "model name\t: AMD Ryzen 9 8940HX with Radeon Graphics\n");
+    mock_write_str(root, "/proc/sys/kernel/random/boot_id",
+                   "11111111-2222-3333-4444-555555555555\n");
+    mock_write_str(root, "/proc/loadavg", "1.25 0.90 0.75 2/400 1234\n");
+    mock_write_str(root, "/proc/meminfo",
+                   "MemTotal:       32768000 kB\n"
+                   "MemAvailable:   20480000 kB\n"
+                   "SwapTotal:       8192000 kB\n"
+                   "SwapFree:        7168000 kB\n");
+    mock_write_str(root, "/proc/pressure/cpu",
+                   "some avg10=2.50 avg60=1.00 avg300=0.50 total=100\n"
+                   "full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n");
+    mock_write_str(root, "/proc/pressure/memory",
+                   "some avg10=0.20 avg60=0.10 avg300=0.05 total=10\n");
+    mock_write_str(root, "/proc/pressure/io",
+                   "some avg10=0.40 avg60=0.20 avg300=0.10 total=20\n");
+    mock_write_str(root, "/proc/diskstats",
+                   " 259 0 nvme0n1 100 0 4000 50 200 0 8000 60 0 0 0\n"
+                   " 259 1 nvme0n1p1 100 0 4000 50 200 0 8000 60 0 0 0\n");
+    mock_write_str(root, "/proc/self/mounts",
+                   "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n"
+                   "tmpfs /tmp tmpfs rw 0 0\n");
+    mock_write_str(root, "/proc/stat",
+                   "cpu  1000 0 500 8500 0 0 0 0 0 0\n"
+                   "cpu0 100 0 50 850 0 0 0 0\n"
+                   "cpu1 100 0 50 850 0 0 0 0\n"
+                   "cpu2 100 0 50 850 0 0 0 0\n"
+                   "cpu3 100 0 50 850 0 0 0 0\n"
+                   "cpu4 100 0 50 850 0 0 0 0\n"
+                   "cpu5 100 0 50 850 0 0 0 0\n"
+                   "cpu6 100 0 50 850 0 0 0 0\n"
+                   "cpu7 100 0 50 850 0 0 0 0\n");
+    mock_write_str(root, "/proc/net/wireless",
+                   "Inter-| sta-|   Quality        |   Discarded packets\n"
+                   " face | tus | link level noise |\n"
+                   " wlan0: 0000   56.  -58.  -256        0      0\n");
+
+    mock_write_str(root, "/sys/devices/system/cpu/present", "0-7\n");
+    mock_write_str(root, "/sys/devices/system/cpu/cpufreq/boost", "1\n");
+    /* 4 physical cores across 2 CCDs with split SMT:
+     * CCD0: (0,4) core_id=0, (1,5) core_id=1
+     * CCD1: (2,6) core_id=2, (3,7) core_id=3 */
+    for (int id = 0; id < 8; id++) {
+        char rel[160], sib[16], cid[16];
+        int phys = id % 4;
+        const char *l3 = (phys < 2) ? "0-1,4-5\n" : "2-3,6-7\n";
+        snprintf(sib, sizeof sib, "%d,%d\n", phys, phys + 4);
+        snprintf(cid, sizeof cid, "%d\n", phys);
+
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", id);
+        mock_write_str(root, rel, "400000\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", id);
+        mock_write_str(root, rel, "5386000\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/amd_pstate_max_freq", id);
+        mock_write_str(root, rel, "5386000\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+        mock_write_str(root, rel, "5386000\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", id);
+        mock_write_str(root, rel, "3600000\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_avg_freq", id);
+        mock_write_str(root, rel, "4100000\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver", id);
+        mock_write_str(root, rel, "amd-pstate-epp\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", id);
+        mock_write_str(root, rel, "performance\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference", id);
+        mock_write_str(root, rel, "performance\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/boost", id);
+        mock_write_str(root, rel, "1\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", id);
+        mock_write_str(root, rel, sib);
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/core_id", id);
+        mock_write_str(root, rel, cid);
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/level", id);
+        mock_write_str(root, rel, "3\n");
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", id);
+        mock_write_str(root, rel, l3);
+        snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/firmware_node/thermal_cooling/cur_state", id);
+        mock_write_str(root, rel, "0\n");
+    }
+
+    mock_write_str(root, "/sys/firmware/acpi/platform_profile", "performance\n");
+    mock_write_str(root, "/sys/class/leds/asus::kbd_backlight/brightness", "3\n");
+    mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/panel_od", "1\n");
+    mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/nv_dynamic_boost", "15\n");
+    mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/nv_temp_target", "82\n");
+    mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl", "5\n");
+    mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/ppt_pl2_sppt", "5\n");
+    mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/ppt_fppt", "5\n");
+
+    if (with_armoury) {
+        const char *attrs[3] = { "ppt_pl1_spl", "ppt_pl2_sppt", "ppt_pl3_fppt" };
+        const char *curv[3]  = { "65\n", "80\n", "95\n" };
+        const char *minv[3]  = { "15\n", "35\n", "35\n" };
+        const char *maxv[3]  = { "100\n", "115\n", "135\n" };
+        for (int i = 0; i < 3; i++) {
+            char rel[160];
+            snprintf(rel, sizeof rel,
+                     "/sys/class/firmware-attributes/asus-armoury/attributes/%s/current_value",
+                     attrs[i]);
+            mock_write_str(root, rel, curv[i]);
+            snprintf(rel, sizeof rel,
+                     "/sys/class/firmware-attributes/asus-armoury/attributes/%s/min_value",
+                     attrs[i]);
+            mock_write_str(root, rel, minv[i]);
+            snprintf(rel, sizeof rel,
+                     "/sys/class/firmware-attributes/asus-armoury/attributes/%s/max_value",
+                     attrs[i]);
+            mock_write_str(root, rel, maxv[i]);
+        }
+    }
+
+    /* hwmon0: k10temp */
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "k10temp\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_input", "62500\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/temp3_label", "Tccd1\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/temp3_input", "58200\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/temp4_label", "Tccd2\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/temp4_input", "54100\n");
+
+    /* hwmon1: asus fan RPM (fan2 = 0 RPM -> honest stopped fan) */
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/name", "asus\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/fan1_input", "3200\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/fan2_input", "0\n");
+
+    /* hwmon2: asus_custom_fan_curve */
+    mock_write_str(root, "/sys/class/hwmon/hwmon2/name", "asus_custom_fan_curve\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon2/pwm1_enable", "1\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon2/pwm2_enable", "2\n");
+    const int ct[8] = { 37, 50, 60, 68, 75, 82, 90, 98 };
+    const int cp[8] = { 40, 70, 100, 130, 165, 200, 235, 255 };
+    const int gt[8] = { 45, 55, 62, 68, 74, 80, 86, 95 };
+    const int gp[8] = { 0,  60, 95, 130, 165, 205, 235, 255 };
+    for (int i = 0; i < 8; i++) {
+        char rel[128], val[16];
+        snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon2/pwm1_auto_point%d_temp", i + 1);
+        snprintf(val, sizeof val, "%d\n", ct[i]);
+        mock_write_str(root, rel, val);
+        snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon2/pwm1_auto_point%d_pwm", i + 1);
+        snprintf(val, sizeof val, "%d\n", cp[i]);
+        mock_write_str(root, rel, val);
+        snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon2/pwm2_auto_point%d_temp", i + 1);
+        snprintf(val, sizeof val, "%d\n", gt[i]);
+        mock_write_str(root, rel, val);
+        snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon2/pwm2_auto_point%d_pwm", i + 1);
+        snprintf(val, sizeof val, "%d\n", gp[i]);
+        mock_write_str(root, rel, val);
+    }
+
+    /* hwmon3: amdgpu + DRM device */
+    mock_write_str(root, "/sys/class/hwmon/hwmon3/name", "amdgpu\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon3/temp1_input", "52000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon3/freq1_input", "600000000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon3/power1_input", "24500000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon3/in0_input", "780\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon3/in1_input", "950\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/gpu_busy_percent", "18\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/pp_dpm_sclk",
+                   "0: 400Mhz\n1: 600Mhz *\n2: 2200Mhz\n");
+
+    /* hwmon4: spd5118 RAM */
+    mock_write_str(root, "/sys/class/hwmon/hwmon4/name", "spd5118\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon4/temp1_input", "41000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon4/temp1_max", "85000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon4/temp1_crit", "95000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon4/temp1_max_alarm", "0\n");
+
+    /* hwmon5: nvme */
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/name", "nvme\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/temp1_input", "45000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/temp2_input", "49000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/temp3_input", "47000\n");
+
+    /* power_supply: BAT0, ADP0, ucsi0 (USB PD) */
+    mock_write_str(root, "/sys/class/power_supply/BAT0/type", "Battery\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/capacity", "75\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/status", "Discharging\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/power_now", "18500000\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/voltage_now", "15400000\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/current_now", "1200000\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/charge_full", "4800000\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/charge_full_design", "5000000\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/charge_control_end_threshold", "80\n");
+
+    mock_write_str(root, "/sys/class/power_supply/ADP0/type", "Mains\n");
+    mock_write_str(root, "/sys/class/power_supply/ADP0/online", "0\n");
+
+    mock_write_str(root, "/sys/class/power_supply/ucsi0/type", "USB\n");
+    mock_write_str(root, "/sys/class/power_supply/ucsi0/voltage_now", "20000000\n");
+    mock_write_str(root, "/sys/class/power_supply/ucsi0/current_now", "3250000\n");
+
+    /* net: wlan0 + lo (lo must be excluded) */
+    mock_write_str(root, "/sys/class/net/wlan0/statistics/rx_bytes", "10485760\n");
+    mock_write_str(root, "/sys/class/net/wlan0/statistics/tx_bytes", "2097152\n");
+    mock_write_str(root, "/sys/class/net/wlan0/operstate", "up\n");
+    mock_write_str(root, "/sys/class/net/lo/statistics/rx_bytes", "99999999\n");
+    mock_write_str(root, "/sys/class/net/lo/statistics/tx_bytes", "99999999\n");
+    mock_write_str(root, "/sys/class/net/lo/operstate", "unknown\n");
+
+    /* /etc/asusd fallbacks */
+    mock_write_str(root, "/etc/asusd/asusd.ron",
+                   "(\n"
+                   "    charge_control_end_threshold: 80,\n"
+                   "    change_platform_profile_on_ac: true,\n"
+                   "    platform_profile_on_ac: Performance,\n"
+                   "    change_platform_profile_on_battery: true,\n"
+                   "    platform_profile_on_battery: Quiet,\n"
+                   ")\n");
+    mock_write_str(root, "/etc/asusd/aura_tuf.ron",
+                   "(\n"
+                   "    current_mode: Static,\n"
+                   "    builtins: {\n"
+                   "        Static: (\n"
+                   "            colour1: ( r: 0, g: 229, b: 255, ),\n"
+                   "        ),\n"
+                   "    },\n"
+                   ")\n");
+
+    if (with_smu) {
+        mock_write_str(root, "/sys/kernel/ryzen_smu_drv/codename", "20\n");
+        mock_write_str(root, "/sys/kernel/ryzen_smu_drv/mp1_if_version", "2\n");
+        uint32_t ver = 0x00540208u;
+        uint32_t ok_rsp = 0x01u;
+        unsigned char args[24] = {0};
+        mock_write_bin(root, "/sys/kernel/ryzen_smu_drv/pm_table_version",
+                       &ver, sizeof ver);
+        mock_write_bin(root, "/sys/kernel/ryzen_smu_drv/smu_args",
+                       args, sizeof args);
+        mock_write_bin(root, "/sys/kernel/ryzen_smu_drv/mp1_smu_cmd",
+                       &ok_rsp, sizeof ok_rsp);
+
+        unsigned char pm[0x8d0];
+        memset(pm, 0, sizeof pm);
+        pm_put_f(pm, 0x000u, 60.0f);   /* SPL */
+        pm_put_f(pm, 0x008u, 80.0f);   /* FPPT */
+        pm_put_f(pm, 0x010u, 75.0f);   /* SPPT */
+        pm_put_f(pm, 0x028u, 85.0f);   /* Tctl limit */
+        pm_put_f(pm, 0x050u, 28.5f);   /* VDDCR_VDD W */
+        pm_put_f(pm, 0x054u, 9.2f);    /* VDDCR_SOC W */
+        pm_put_f(pm, 0x068u, 42.0f);   /* SOCKET_POWER W */
+        pm_put_f(pm, 0x0bcu, 1.180f);  /* VDDCR_VDD V */
+        pm_put_f(pm, 0x0d0u, 1.050f);  /* VDDCR_SOC V */
+        for (int c = 0; c < 4; c++) {
+            pm_put_f(pm, 0x4a8u + (size_t)c * 4u, 6.0f + (float)c);
+            pm_put_f(pm, 0x4e8u + (size_t)c * 4u, 1.150f + 0.010f * (float)c);
+            pm_put_f(pm, 0x528u + (size_t)c * 4u, 55.0f + (float)c * 2.0f);
+        }
+        mock_write_bin(root, "/sys/kernel/ryzen_smu_drv/pm_table",
+                       pm, sizeof pm);
+    }
+}
+
+static void check_mock_sysfs_read_and_renumber(void)
+{
+    char tmpl[] = "/tmp/ctron-mock-rd-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL, "mock_rd: mkdtemp");
+    if (!root)
+        return;
+
+    build_mock_fa608(root, false, true);
+    setenv("CTRON_SYSFS_ROOT", root, 1);
+
+    CHECK(ut_sys_root() != NULL && strcmp(ut_sys_root(), root) == 0,
+          "mock_rd: ut_sys_root active");
+    CHECK(ut_sudo_fallback_allowed() == 0,
+          "mock_rd: sudo fallback hard-disabled under CTRON_SYSFS_ROOT");
+
+    hw_state_t hw;
+    hw_init(&hw);
+    hw_refresh_live(&hw);
+
+    CHECK(hw.is_asus && strcmp(hw.model, "ASUS TUF Gaming A16 FA608PP") == 0,
+          "mock_rd: DMI vendor + sanitized model");
+    CHECK(strstr(hw.cpu, "Ryzen 9 8940HX") != NULL, "mock_rd: /proc/cpuinfo");
+    CHECK(!hw.has_asusctl && !hw.has_nvidia_smi && hw.has_kbd_led && hw.has_fan_curve,
+          "mock_rd: host daemons disabled, mock sysfs capabilities detected");
+    CHECK(hw.ppt_mode == HW_PPT_RYZEN_SMU && hw.smu_limits_live,
+          "mock_rd: ryzen_smu PPT mode resolved");
+    CHECK(hw.ppt_spl == 60 && hw.ppt_sppt == 75 && hw.ppt_fppt == 80 &&
+          hw.cpu_temp_lim == 85,
+          "mock_rd: live ryzen_smu PPT + Tctl limits");
+    CHECK(hw.cpu_pkg_mw == 42000 && hw.cpu_cores_mw == 28500 &&
+          hw.cpu_soc_mw == 9200 && hw.cpu_vdd_mv == 1180 && hw.cpu_soc_mv == 1050,
+          "mock_rd: ryzen_smu power & voltage rails");
+    CHECK(hw.cpu_n == 8 && hw.core_n == 4 && hw.ccd_n == 2 && !hw.topo_odd,
+          "mock_rd: 2-CCD 4c/8t topology");
+    {
+        char fp[64];
+        hw_topology_fingerprint(&hw, fp, sizeof fp);
+        CHECK(strcmp(fp, "8t/4c/2+2") == 0, "mock_rd: topology fingerprint 8t/4c/2+2");
+    }
+    CHECK(hw.has_core_temp && hw.core_temp_mc[0] == 55000 &&
+          hw.core_temp_mc[3] == 61000 && hw.has_core_pwr &&
+          hw.core_pwr_mw[0] == 6000 && hw.has_core_volt &&
+          hw.core_volt_mv[0] == 1150,
+          "mock_rd: ryzen_smu per-core temp/power/volt");
+    CHECK(hw.cpu_temp == 62 && hw.cpu_temp_mc == 62500 &&
+          hw.cpu_temp_ccd1 == 58 && hw.cpu_temp_ccd1_mc == 58200 &&
+          hw.cpu_temp_ccd2 == 54 && hw.cpu_temp_ccd2_mc == 54100,
+          "mock_rd: k10temp Tctl + Tccd1/Tccd2");
+    CHECK(hw.has_fan_rpm && hw.rpm_cpu == 3200 && hw.rpm_gpu == 0,
+          "mock_rd: fan RPM including honest 0 RPM");
+    CHECK(hw.fan_cpu_on && !hw.fan_gpu_on && hw.fan_cpu.temp_c[0] == 37,
+          "mock_rd: custom fan curve + enable flags");
+    CHECK(hw.igpu_temp == 52 && hw.igpu_mhz == 600 && hw.igpu_mw == 24500 &&
+          hw.igpu_vddgfx_mv == 780 && hw.igpu_vddnb_mv == 950 &&
+          hw.igpu_busy == 18 && hw.igpu_dpm == 1 && hw.igpu_dpm_n == 3 &&
+          hw.igpu_dpm_mhz == 600,
+          "mock_rd: amdgpu hwmon + DRM busy + DPM");
+    CHECK(hw.ram_temp_n == 1 && hw.ram_temp[0] == 41 &&
+          hw.ram_thresh_max == 85 && hw.ram_thresh_crit == 95 && hw.ram_alarm == 0,
+          "mock_rd: spd5118 RAM sensors");
+    CHECK(hw.nvme_temp_n == 1 && hw.nvme_temp[0] == 45 &&
+          hw.nvme_sensor_max[0] == 49,
+          "mock_rd: NVMe composite + hottest sensor");
+    CHECK(hw.bat_pct == 75 && !hw.ac_online && hw.bat_mw_known &&
+          hw.bat_mw == 18500 && hw.bat_health == 96 && hw.bat_limit == 80 &&
+          hw.bat_v_mv == 15400 && hw.bat_a_ma == 1200,
+          "mock_rd: battery power, health, limit");
+    CHECK(hw.pd_n == 1 && hw.pd_in_mw == 65000, "mock_rd: USB-C PD 65 W");
+    CHECK(hw.net_n == 1 && strcmp(hw.net_if[0], "wlan0") == 0 &&
+          hw.net_up[0] && hw.net_rx_tot == 10485760 && hw.net_tx_tot == 2097152 &&
+          hw.wifi_link_pct == 80 && hw.wifi_level_dbm == -58,
+          "mock_rd: network stats + wifi link/dBm (lo excluded)");
+    CHECK(hw.mem_total_mb == 32000 && hw.mem_used_mb == 12000 &&
+          hw.swap_total_mb == 8000 && hw.swap_used_mb == 1000 &&
+          hw.disk_rd_sectors == 4000 && hw.disk_wr_sectors == 8000,
+          "mock_rd: meminfo + diskstats");
+    CHECK(hw.load1 > 1.2 && hw.load1 < 1.3 && hw.psi_cpu > 2.4 && hw.psi_cpu < 2.6,
+          "mock_rd: loadavg + PSI");
+    CHECK(hw.asusd_ac == HW_PERFORMANCE && hw.asusd_bat == HW_QUIET &&
+          hw_asusd_enforced(&hw) == HW_QUIET,
+          "mock_rd: asusd.ron fallback");
+    CHECK(hw.has_aura && hw.aura_mode == HW_AURA_MODE_STATIC &&
+          hw.aura_rgb == 0x00e5ff,
+          "mock_rd: aura_tuf.ron fallback");
+    CHECK(hw.core_util[0] == -1 && hw.busiest_util == -1 &&
+          hw.core_mhz[0] == 4100,
+          "mock_rd: first poll primes /proc/stat (-1 util) and reads core MHz");
+
+    /* Tick 2: advance /proc/stat jiffies -> cpu0 +50 busy / +100 total = 50% */
+    mock_write_str(root, "/proc/stat",
+                   "cpu  1200 0 500 8800 0 0 0 0 0 0\n"
+                   "cpu0 150 0 50 900 0 0 0 0\n"
+                   "cpu1 110 0 50 940 0 0 0 0\n"
+                   "cpu2 120 0 50 930 0 0 0 0\n"
+                   "cpu3 100 0 50 950 0 0 0 0\n"
+                   "cpu4 125 0 50 925 0 0 0 0\n"
+                   "cpu5 110 0 50 940 0 0 0 0\n"
+                   "cpu6 100 0 50 950 0 0 0 0\n"
+                   "cpu7 100 0 50 950 0 0 0 0\n");
+    hw_refresh_fast(&hw);
+    CHECK(hw.core_util[0] == 50 && hw.core_util[1] == 10 &&
+          hw.core_util[2] == 20 && hw.core_util[3] == 0 &&
+          hw.busiest_util == 50,
+          "mock_rd: second poll computes exact SMT-merged per-core util %");
+
+    /* Simulate suspend/resume hwmon renumbering: move k10temp hwmon0 -> hwmon9 */
+    {
+        char oldp[640], newp[640];
+        snprintf(oldp, sizeof oldp, "%s/sys/class/hwmon/hwmon0", root);
+        snprintf(newp, sizeof newp, "%s/sys/class/hwmon/hwmon9", root);
+        CHECK(rename(oldp, newp) == 0, "mock_rd: rename hwmon0 -> hwmon9");
+        mock_write_str(root, "/sys/class/hwmon/hwmon9/temp1_input", "71000\n");
+        mock_write_str(root, "/sys/class/hwmon/hwmon9/temp3_input", "66500\n");
+        mock_write_str(root, "/sys/class/hwmon/hwmon9/temp4_input", "61200\n");
+
+        /* First refresh drops stale hwmon0 and read_telem_extras immediately
+         * re-probes hwmon9 + Tccd channels; second refresh reads new Tctl. */
+        hw_refresh_fast(&hw);
+        CHECK(strstr(hw.paths.k10temp, "hwmon9") != NULL &&
+              hw.cpu_temp_ccd1_mc == 66500 && hw.cpu_temp_ccd2_mc == 61200,
+              "mock_rd: stale hwmon0 drops and re-probes hwmon9 + Tccd channels");
+        hw_refresh_fast(&hw);
+        CHECK(hw.cpu_temp == 71,
+              "mock_rd: Tctl reads from renumbered hwmon9");
+    }
+
+    unsetenv("CTRON_SYSFS_ROOT");
+    mock_rm_rf(root);
+}
+
+static void check_mock_sysfs_control_and_cmds(void)
+{
+    char tmpl[] = "/tmp/ctron-mock-wr-XXXXXX";
+    char cfg_tmpl[] = "/tmp/ctron-mock-cfg-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    char *cfg = mkdtemp(cfg_tmpl);
+    CHECK(root != NULL && cfg != NULL, "mock_wr: mkdtemp");
+    if (!root || !cfg) {
+        if (root) mock_rm_rf(root);
+        if (cfg) mock_rm_rf(cfg);
+        return;
+    }
+
+    const char *old_cfg = getenv("CTRON_CONFIG");
+    char saved_cfg[512] = {0};
+    if (old_cfg)
+        snprintf(saved_cfg, sizeof saved_cfg, "%s", old_cfg);
+
+    build_mock_fa608(root, true, false);
+    /* Remove the asusd RON files for the pure-sysfs write/round-trip test so
+     * exported snapshots contain only sysfs-writable fields (asusctl is
+     * intentionally disabled under CTRON_SYSFS_ROOT). */
+    {
+        char rp[640];
+        snprintf(rp, sizeof rp, "%s/etc/asusd/asusd.ron", root);
+        unlink(rp);
+        snprintf(rp, sizeof rp, "%s/etc/asusd/aura_tuf.ron", root);
+        unlink(rp);
+    }
+    setenv("CTRON_SYSFS_ROOT", root, 1);
+    setenv("CTRON_CONFIG", cfg, 1);
+
+    hw_state_t hw;
+    hw_init(&hw);
+    hw_refresh_live(&hw);
+    CHECK(hw.ppt_mode == HW_PPT_ARMOURY, "mock_wr: armoury PPT mode detected");
+
+    /* 1. Direct control.c write + read-back chain across all sysfs domains */
+    char buf[128] = {0};
+    CHECK(ctrl_set_profile(&hw, HW_QUIET) == 0 && hw.profile == HW_QUIET,
+          "mock_wr: ctrl_set_profile quiet");
+    CHECK(ut_read_file("/sys/firmware/acpi/platform_profile", buf, sizeof buf) == 0 &&
+          strcmp(buf, "quiet") == 0,
+          "mock_wr: platform_profile file updated");
+
+    /* EPP unlock: scaling_governor starts as "performance" under amd-pstate-epp */
+    CHECK(ctrl_set_epp(&hw, HW_EPP_BAL_PERF) == 0 && hw.epp == HW_EPP_BAL_PERF,
+          "mock_wr: ctrl_set_epp unlocks governor + writes balance_performance");
+    CHECK(ut_read_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+                       buf, sizeof buf) == 0 &&
+          strcmp(buf, "powersave") == 0,
+          "mock_wr: scaling_governor switched to powersave");
+    CHECK(ut_read_file("/sys/devices/system/cpu/cpu7/cpufreq/energy_performance_preference",
+                       buf, sizeof buf) == 0 &&
+          strcmp(buf, "balance_performance") == 0,
+          "mock_wr: EPP written across all present CPUs");
+
+    /* CPU boost off -> on (global + per-CPU sync) */
+    CHECK(ctrl_set_cpu_boost(&hw, false) == 0 && !hw.cpu_boost,
+          "mock_wr: ctrl_set_cpu_boost off");
+    CHECK(ut_read_int("/sys/devices/system/cpu/cpufreq/boost") == 0 &&
+          ut_read_int("/sys/devices/system/cpu/cpu3/cpufreq/boost") == 0,
+          "mock_wr: global + per-CPU boost cleared");
+    CHECK(ctrl_set_cpu_boost(&hw, true) == 0 && hw.cpu_boost,
+          "mock_wr: ctrl_set_cpu_boost on");
+    CHECK(ut_read_int("/sys/devices/system/cpu/cpufreq/boost") == 1 &&
+          ut_read_int("/sys/devices/system/cpu/cpu3/cpufreq/boost") == 1,
+          "mock_wr: global + per-CPU boost restored");
+
+    /* Batched CPU ceilings: global 4500, CCD 1 = 3200, core 2 (+SMT sibling 6) = 4200 */
+    CHECK(ctrl_set_cpu_max_mhz(&hw, 4500) == 0 && hw.cpu_mhz_limit == 4500,
+          "mock_wr: ctrl_set_cpu_max_mhz 4500");
+    {
+        int ids[8], mhzs[8];
+        for (int i = 0; i < 8; i++) {
+            ids[i] = i;
+            int phys = i % 4;
+            mhzs[i] = (phys < 2) ? 4500 : (phys == 2 ? 4200 : 3200);
+        }
+        CHECK(ctrl_apply_cpu_ceilings(&hw, ids, mhzs, 8, false) == 0,
+              "mock_wr: ctrl_apply_cpu_ceilings mixed CCD + core");
+        CHECK(ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 4500000 &&
+              ut_read_int("/sys/devices/system/cpu/cpu2/cpufreq/scaling_max_freq") == 4200000 &&
+              ut_read_int("/sys/devices/system/cpu/cpu6/cpufreq/scaling_max_freq") == 4200000 &&
+              ut_read_int("/sys/devices/system/cpu/cpu3/cpufreq/scaling_max_freq") == 3200000 &&
+              ut_read_int("/sys/devices/system/cpu/cpu7/cpufreq/scaling_max_freq") == 3200000,
+              "mock_wr: exact per-thread scaling_max_freq files written");
+    }
+
+    /* Battery limit, panel OD, keyboard backlight */
+    CHECK(ctrl_set_battery_limit(&hw, 70) == 0 &&
+          ut_read_int("/sys/class/power_supply/BAT0/charge_control_end_threshold") == 70,
+          "mock_wr: ctrl_set_battery_limit 70");
+    CHECK(ctrl_set_panel_od(&hw, false) == 0 &&
+          ut_read_int("/sys/devices/platform/asus-nb-wmi/panel_od") == 0,
+          "mock_wr: ctrl_set_panel_od off");
+    CHECK(ctrl_set_kbd(&hw, HW_KBD_MED) == 0 &&
+          ut_read_int("/sys/class/leds/asus::kbd_backlight/brightness") == 2,
+          "mock_wr: ctrl_set_kbd med");
+
+    /* PPT write + off via asus-armoury */
+    CHECK(ctrl_set_ppt(&hw, 50, 65, 80) == 0 &&
+          ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 50 &&
+          ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 65 &&
+          ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/current_value") == 80,
+          "mock_wr: ctrl_set_ppt via asus-armoury");
+    CHECK(ctrl_ppt_off(&hw) == 0 && hw.ppt_off &&
+          ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 100 &&
+          ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 115 &&
+          ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/current_value") == 135,
+          "mock_wr: ctrl_ppt_off writes BIOS maxima");
+
+    /* Fan curve write + read-back verification */
+    fan_from_csv(&hw.fan_cpu, "35,45,55,65,75,82,90,98", "30,60,90,125,160,195,230,255");
+    fan_from_csv(&hw.fan_gpu, "42,52,62,70,76,82,88,96", "40,70,105,140,175,210,235,255");
+    hw.fan_cpu_on = true;
+    hw.fan_gpu_on = true;
+    hw.fan_staged = true;
+    CHECK(ctrl_fan_write(&hw) == 0 && !hw.fan_staged,
+          "mock_wr: ctrl_fan_write direct sysfs + read-back verified");
+    CHECK(ut_read_int("/sys/class/hwmon/hwmon2/pwm1_enable") == 1 &&
+          ut_read_int("/sys/class/hwmon/hwmon2/pwm2_enable") == 1 &&
+          ut_read_int("/sys/class/hwmon/hwmon2/pwm1_auto_point1_temp") == 35 &&
+          ut_read_int("/sys/class/hwmon/hwmon2/pwm2_auto_point8_pwm") == 255,
+          "mock_wr: hwmon fan curve points and enables match");
+
+    /* 2. cmds.c + mode_apply + snapshot export -> mutate -> diff -> import round-trip */
+    char err[128] = {0};
+    CHECK(cmd_run(&hw, "freq", "core 2 4000", err, sizeof err) == 0 &&
+          ut_read_int("/sys/devices/system/cpu/cpu2/cpufreq/scaling_max_freq") == 4000000 &&
+          ut_read_int("/sys/devices/system/cpu/cpu6/cpufreq/scaling_max_freq") == 4000000,
+          "mock_wr: cmd_run freq core expands SMT sibling");
+    CHECK(cmd_run(&hw, "freq", "ccd 0 3600", err, sizeof err) == 0 &&
+          ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 3600000 &&
+          ut_read_int("/sys/devices/system/cpu/cpu5/cpufreq/scaling_max_freq") == 3600000,
+          "mock_wr: cmd_run freq ccd writes whole CCD");
+
+    hw_refresh_live(&hw);
+    CHECK(profile_export("baseline", &hw) == 0, "mock_wr: snapshot export baseline");
+
+    /* Mutate hardware with mode_apply */
+    CHECK(mode_apply(&hw, "profile balanced, epp power, battery 90, panel-od on, kbd low, freq 2800",
+                     err, sizeof err) == 0,
+          "mock_wr: mode_apply mutates mock hardware");
+    hw_refresh_live(&hw);
+    {
+        profile_meta_t m;
+        CHECK(profile_meta_parse("baseline", &m) == 0, "mock_wr: load baseline meta");
+        CHECK(profile_meta_diff_count(&hw, &m) >= 5,
+              "mock_wr: diff detects mutated mock hardware");
+    }
+
+    /* Restore via profile_import and verify diff returns to 0 */
+    CHECK(profile_import("baseline", &hw, err, sizeof err) == 0,
+          "mock_wr: profile_import restores mock hardware");
+    hw_refresh_live(&hw);
+    {
+        profile_meta_t m;
+        CHECK(profile_meta_parse("baseline", &m) == 0, "mock_wr: reload baseline meta");
+        CHECK(profile_meta_diff_count(&hw, &m) == 0,
+              "mock_wr: post-import diff == 0");
+    }
+
+    /* 3. Security negative test: unwritable mock sysfs fails without sudo */
+    {
+        char pp[640];
+        snprintf(pp, sizeof pp, "%s/sys/firmware/acpi/platform_profile", root);
+        chmod(pp, 0444);
+        ut_priv_denied_clear();
+        CHECK(ctrl_set_profile(&hw, HW_PERFORMANCE) != 0 && ut_priv_denied(),
+              "mock_wr: read-only mock sysfs marks priv_denied without sudo");
+        chmod(pp, 0644);
+    }
+
+    unsetenv("CTRON_SYSFS_ROOT");
+    if (old_cfg)
+        setenv("CTRON_CONFIG", saved_cfg, 1);
+    else
+        unsetenv("CTRON_CONFIG");
+    mock_rm_rf(root);
+    mock_rm_rf(cfg);
+}
+
+void test_sysfs_mock_run(void)
+{
+    check_ppt_order();
+    check_ppt_ryzen_argv();
+    check_no_sudo();
+    check_ppt_on_honesty();
+    check_epp_boost_and_thermal_qos();
+    check_mock_sysfs_read_and_renumber();
+    check_mock_sysfs_control_and_cmds();
+}

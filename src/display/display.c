@@ -22,6 +22,8 @@ const display_ops_t *display_get(void)
     static const display_ops_t *cached;
     static bool resolved = false;
 
+    if (ut_sys_root())
+        return NULL;
     if (resolved)
         return cached;
     resolved = true;

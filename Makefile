@@ -47,7 +47,9 @@ SRC = src/main.c src/util.c src/hw.c src/hw_parse.c src/hw_sensors.c src/hw_asus
 OBJ = $(SRC:src/%.c=build/%.o)
 TARGET = build/ctron
 
-TEST_SRC = tests/test_core.c
+TEST_SRC = tests/test_core.c tests/test_fan.c tests/test_util_config.c \
+           tests/test_hw_parse.c tests/test_snapshots.c tests/test_sysfs_mock.c
+TEST_HDR = tests/test_harness.h
 TEST_OBJ = util hw hw_parse hw_sensors hw_asusd control daeboard fan cmds modes profile settings telem tinput \
            display/display display/display_kde display/display_hypr
 TEST_LIBOBJ = $(addprefix build/,$(addsuffix .o,$(TEST_OBJ)))
@@ -72,6 +74,9 @@ test: $(TEST_BIN) build/test_daeboard
 tuitest: $(TARGET)
 	python3 scripts/tui_smoke.py $(TARGET)
 
+tuitest-offline: $(TARGET)
+	python3 scripts/tui_smoke.py --offline $(TARGET)
+
 check-version:
 	@sh scripts/check-version.sh
 
@@ -89,7 +94,7 @@ build/test_daeboard: tests/test_daeboard.c src/daeboard.c src/util.c src/daeboar
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -o $@ tests/test_daeboard.c src/daeboard.c src/util.c
 
-$(TEST_BIN): $(TEST_SRC) $(TEST_LIBOBJ)
+$(TEST_BIN): $(TEST_SRC) $(TEST_HDR) $(TEST_LIBOBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_SRC) $(TEST_LIBOBJ)
 
@@ -149,4 +154,4 @@ uninstall:
 clean:
 	rm -rf build
 
-.PHONY: all test tuitest comptest check-version check-help install uninstall clean
+.PHONY: all test tuitest tuitest-offline comptest check-version check-help install uninstall clean
