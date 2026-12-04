@@ -16,7 +16,7 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.15.1`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.15.2`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
@@ -127,18 +127,6 @@ kimliği v2 tamamlandı):
 - `daeboard` daemon-taraflı işler (soket efekt komutları, NixOS unit, AUR) —
   daemon repo'sunda yaşar, ctron'da değil
 
-## Kodu doğrulanmış açık bulgu (2026-12-04)
-
-- **Resize'tan sonra eski düzen bir poll aralığı ekranda kalıyor**
-  (`src/ui/ui.c` ana döngü; ölçüldü): SIGWINCH → `NCKEY_RESIZE` ile uygulama
-  önce eski boyutta yeniden çizer, `notcurses_render` geometri değişimini o
-  anda fark eder ve bu **eski düzeni yeni boyutta tam yeniden basar**; doğru
-  düzen ancak sonraki `notcurses_get` zaman aşımından sonra çizilir —
-  varsayılan `poll_ms=250`'de ~300 ms, `poll_ms=2000`'de 2 s. Öneri:
-  resize'u izleyen yinelemede bekleme yapma (sıfır zaman aşımı) ya da
-  `NCKEY_RESIZE`'ta düzlemi hemen yeni boyuta al. Doğrulama:
-  `flow_live_resize`'a "sekmeler N ms içinde" zamanlaması eklenebilir.
-
 ## Teknik dersler (tekrar etme)
 
 - TUI'de `setlocale(LC_ALL, "")` sonrası **`setlocale(LC_NUMERIC, "C")`**
@@ -150,10 +138,13 @@ kimliği v2 tamamlandı):
 - Notcurses'te terminal ölünce (kapalı pty, ssh düşüşü) `notcurses_get`
   her çağrıda **anında** `NCKEY_EOF` döndürür; drain döngüsü EOF'u dışlamazsa
   %100 CPU ile sonsuz döner (12-04'te pty'de kanıtlandı). `NCKEY_RESIZE`
-  için `NCOPTION_NO_WINCH_SIGHANDLER` konmamalı: notcurses her
-  `notcurses_render`'da geometriyi zaten yeniden okur (işleyicisiz de bir
-  poll aralığı sonra uyar), SIGWINCH işleyicisi anında yeniden çizim ve tam
-  bir yeniden basım getirir.
+  için `NCOPTION_NO_WINCH_SIGHANDLER` konmamalı; `NCKEY_RESIZE` geldiğinde
+  `stdn` hâlâ eski boyuttadır — çizimden önce `ncpile_render(stdn)` çağırmak
+  terminale tek bayt bayat kare basmadan `stdn` geometrisini günceller ve
+  ardından gelen `notcurses_render(nc)` yine yeni boyutta tam yeniden basım
+  yapar (kare ortası resize yarışı da `notcurses_render` sonrası `posty/postx`
+  karşılaştırmasıyla yakalanır; `v0.15.2`, `flow_live_resize` `poll_ms=2000`
+  altında 50–100 ms ve sıfır bayat kare ile sabitlendi).
 - Ana döngünün bekleme süresi `ut_ts_add_ms()` ile hesaplanır: `tv_nsec`'e
   milisaniye ekleyip **bir kez** taşımak `poll_ms=2000`'de geçersiz timespec
   bırakır → `pthread_cond_timedwait` EINVAL → `notcurses_get` anında `-1`.

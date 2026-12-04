@@ -5,7 +5,58 @@
 
 ---
 
-## Latest session — 2026-12-04 (Smoke coverage for the terminal fixes; a `v0.15.1` regression found and fixed)
+## Latest session — 2026-12-04 (`v0.15.2` release: live-resize stale-frame fix + `poll_ms = 2000` regression carry)
+
+**Antigravity / Kerempkl / FA608PP** — reviewed the open-work roadmap and
+executed Phase 1 (`v0.15.2`): closed the live-resize stale-frame finding and
+cut **`v0.15.2`** carrying `5263f4c` (`poll_ms = 2000` wait-deadline fix),
+`0c3b1fc` (terminal smoke coverage + live-state-independent `flow_snapshots`),
+and today's resize fix.
+
+- **Live-resize stale-frame fix (`4be4ad7`, `src/ui/ui.c`, `scripts/tui_smoke.py`):**
+  - Probed notcurses 3.0.17 directly on a pty: `notcurses_get()` delivers
+    `NCKEY_RESIZE` before `stdn` is resized, while `ncpile_render(stdn)`
+    syncs `stdn` to the new terminal geometry **without rasterizing a single
+    byte** and the subsequent `notcurses_render(nc)` still emits a full
+    non-differential repaint at the new size (`Session.repaint()` stays
+    intact).
+  - Measured before fix at `poll_ms = 2000`: shrinking `160×50 → 80×28` and
+    growing back both waited **2153 ms** (full poll tick) while painting a
+    clipped stale frame first.
+  - Unified `NCKEY_RESIZE` through the input drain loop (coalescing resize
+    bursts and also handling `NCKEY_EOF` mid-drain), called
+    `ncpile_render(stdn)` after `maybe_refresh()` when `resized && running`,
+    and added a post-`notcurses_render()` dimension check (`posty != dimy ||
+    postx != dimx`) to retry immediately if a resize raced mid-frame.
+  - Tightened `flow_live_resize` in `scripts/tui_smoke.py` to run at
+    `poll_ms = 2000` with a `1.0 s` deadline and negative checks ensuring
+    neither `VIEWS` (on shrink) nor `3 System` (on grow) is painted in the
+    post-resize stream. Verified failure on the unfixed binary, then pass in
+    **50–100 ms** with zero stale frames.
+- **Verification (pre-release & post-bump):**
+  - `make` / `HARDEN=1 LTO=1 make` / `CC=clang make`: 0 warnings, `make test`
+    green (`core tests ok`, `test_daeboard ok`).
+  - UBSan + LSan (`CFLAGS`/`LDFLAGS` via env): `make test` green +
+    `flow_live_resize`, `flow_terminal_hangup`, `flow_poll_ceiling` clean
+    (zero UB, zero leaks; `poll_ms = 2000` idled at 1 CPU tick / 2.5 s).
+  - `clang --analyze` on `src/ui/ui.c`: 0 findings; `nm -u build/ctron`: zero
+    `popen`/`pclose`/`system`; `make comptest` 3 × 63/63; `make check-help`;
+    `make check-version` green on `0.15.2`; `make tuitest` all 18 flows / 76
+    checks PASS; live `--doctor` / `--status` verified honest.
+- **Release (`v0.15.2`):** bumped `VERSION`, `README.md` badge, `flake.nix`,
+  `contrib/PKGBUILD`, promoted `CHANGELOG.md [0.15.2] — 2026-12-04`, closed
+  the open finding in `NEXT.md` & `AUDIT.md` `F3`, created annotated local
+  tag `v0.15.2` (push is the user's).
+- **Next:** `v0.16.0` Phase 2A (`src/hw.c` hidden `static` cache cleanup into
+  `hw_state_t` + module split) → Phase 2B (`CTRON_SYSFS_ROOT` mock tests +
+  `tui_smoke.py --offline` + `test_core.c` split) → Phase 2C (`.github/workflows/ci.yml`)
+  → Phase 2D (remaining UI/control/profile splits + formatting hygiene).
+
+Signed: **Antigravity** — live-resize stale-frame fix + `v0.15.2` release.
+
+---
+
+## Previous session — 2026-12-04 (Smoke coverage for the terminal fixes; a `v0.15.1` regression found and fixed)
 
 **ZCode / GLM 5.4 / Kerempkl / FA608PP** — the user asked for further
 work one job at a time. The job was to make the `v0.15.1` resize and

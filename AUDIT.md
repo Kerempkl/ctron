@@ -345,9 +345,10 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   ui_layout tek noktadan.* *Güncelleme 12-04: çalışırken resize
   (v0.15.1: SIGWINCH → `NCKEY_RESIZE`) ve terminal ölümünde temiz çıkış
   (`NCKEY_EOF`) `make tuitest`'te kalıcı: `flow_live_resize` (160×50 →
-  80 kolon → geri: ray kapanır, yine açılır) ve `flow_terminal_hangup`.
-  Kalan: resize'tan sonra eski düzen bir poll aralığı ekranda kalıyor
-  (`NEXT.md` açık bulgu).*
+  80 kolon → geri: ray kapanır, yine açılır; `v0.15.2`'de
+  `ncpile_render(stdn)` + render-sonrası geometri kontrolüyle `poll_ms=2000`
+  altında 50–100 ms ve sıfır bayat kare ile kapatıldı) ve
+  `flow_terminal_hangup`.*
 - [x] **F4. UTF-8 genişlik/yerel metin** — toupper tr_TR 'i'→'WRiTE' dersi;
   çok baytlı karakter hücre sınırlarını bölüyor mu; tablo hizası.
   *Denetim 11-17: ağaçta toupper çağrısı YOK — tek eşleşme
