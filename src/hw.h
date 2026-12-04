@@ -147,9 +147,41 @@ typedef struct {
     char battery[256];
     char mains[256];
     char amdgpu[256];      /* iGPU hwmon base (temp1/freq1/power1) */
+    char amdgpu_dev[256];  /* iGPU DRM device dir (gpu_busy_percent/pp_dpm) */
     char ram0[256], ram1[256];   /* spd5118 RAM module hwmon bases */
     char nvme0[256], nvme1[256]; /* nvme hwmon bases */
+    char gpu_rt[320];      /* NVIDIA PCI power/runtime_status path */
+    bool gpu_rt_looked;    /* true once PCI scan for gpu_rt ran */
 } hw_paths_t;
+
+/* Per-instance poll & probe caches (formerly function-local statics).
+ * Reset cleanly by hw_init() / hw_cache_reset() so suspend/resume or
+ * repeated in-process test runs never leak stale state across instances. */
+typedef struct {
+    /* nvidia-smi 2 s cache (gpu_query_cached) */
+    int gpu_temp, gpu_mw, gpu_mhz, gpu_util;
+    int gpu_vu, gpu_vt;
+    char gpu_pstate[8];
+    unsigned gpu_reasons;
+    bool gpu_ext_bad;      /* driver lacks an ext field: plain 6-field query */
+    long gpu_last_ms;
+
+    /* k10temp Tccd1/Tccd2 channel indices matched to the current hwmon base */
+    int k10_ccd_ch[2];
+    char k10_ccd_base[256];
+
+    /* ryzen_smu PM table version + 5 s absence retry throttle */
+    unsigned smu_ver;
+    long smu_retry_ms;
+
+    /* /proc/stat previous per-CPU jiffies for delta utilisation */
+    long long stat_busy[HW_CPU_MAX];
+    long long stat_total[HW_CPU_MAX];
+    bool stat_primed;
+
+    /* cpu_limits_sweep full-sweep monotonic timestamp */
+    long sweep_last_full_ms;
+} hw_cache_t;
 
 /* nth (0-based) hwmon whose name matches; 0 = first */
 int hw_hwmon_path_nth(const char *want, int nth, char *out, size_t n);
@@ -285,6 +317,7 @@ typedef struct hw_state {
     bool smu_limits_live;         /* ppt_* / cpu_temp_lim backed by live pm_table */
     int busiest_util;          /* highest thread utilisation, % (-1) */
     hw_paths_t paths;                         /* cached device paths */
+    hw_cache_t cache;                         /* per-instance poll/probe caches */
     int rpm_cpu, rpm_gpu;  /* -1 unknown (0 = fan stopped, honest) */
     int bat_pct;           /* -1 unknown */
     char bat_status[16];
@@ -405,6 +438,9 @@ typedef struct hw_state {
 
 /* Probe capabilities and prefill state. Cheap-ish; called once. */
 void hw_init(hw_state_t *hw);
+
+/* Reset all cached device paths and poll/probe caches to clean sentinels. */
+void hw_cache_reset(hw_state_t *hw);
 
 /* Hot-path refresh (TUI poll / --watch): temp, freq, battery, RPM.
  * GPU temp is cached and only re-queried every 2 s. */

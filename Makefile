@@ -36,7 +36,8 @@ ifeq ($(VERSION),)
 $(error VERSION file missing or empty in the repository root)
 endif
 
-SRC = src/main.c src/util.c src/hw.c src/control.c src/daeboard.c src/fan.c src/cmds.c \
+SRC = src/main.c src/util.c src/hw.c src/hw_parse.c src/hw_sensors.c src/hw_asusd.c \
+      src/control.c src/daeboard.c src/fan.c src/cmds.c \
       src/modes.c src/profile.c src/settings.c src/telem.c src/tinput.c \
       src/ui/ui.c src/ui/panel_profiles.c \
       src/ui/panel_workspace.c src/ui/panel_telem_full.c \
@@ -47,7 +48,7 @@ OBJ = $(SRC:src/%.c=build/%.o)
 TARGET = build/ctron
 
 TEST_SRC = tests/test_core.c
-TEST_OBJ = util hw control daeboard fan cmds modes profile settings telem tinput \
+TEST_OBJ = util hw hw_parse hw_sensors hw_asusd control daeboard fan cmds modes profile settings telem tinput \
            display/display display/display_kde display/display_hypr
 TEST_LIBOBJ = $(addprefix build/,$(addsuffix .o,$(TEST_OBJ)))
 TEST_BIN = build/test_core

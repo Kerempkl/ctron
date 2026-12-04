@@ -1,0 +1,1058 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "hw.h"
+
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+/* ---- name tables ----------------------------------------------------- */
+
+const char *hw_profile_name(hw_profile_t p)
+{
+    switch (p) {
+    case HW_QUIET:       return "Quiet";
+    case HW_BALANCED:    return "Balanced";
+    case HW_PERFORMANCE: return "Performance";
+    default:             return "Unknown";
+    }
+}
+
+int hw_profile_from_name(const char *s)
+{
+    if (!s) return -1;
+    if (!strcasecmp(s, "quiet"))    return HW_QUIET;
+    if (!strcasecmp(s, "balanced")) return HW_BALANCED;
+    if (!strcasecmp(s, "performance") || !strcasecmp(s, "perf"))
+        return HW_PERFORMANCE;
+    return -1;
+}
+
+const char *hw_epp_name(hw_epp_t e)
+{
+    switch (e) {
+    case HW_EPP_POWER:     return "power";
+    case HW_EPP_BAL_POWER: return "balance_power";
+    case HW_EPP_BAL_PERF:  return "balance_performance";
+    case HW_EPP_PERF:      return "performance";
+    default:               return "balance_performance";
+    }
+}
+
+int hw_epp_from_name(const char *s)
+{
+    if (!s) return -1;
+    if (!strcasecmp(s, "power"))                return HW_EPP_POWER;
+    if (!strcasecmp(s, "balance_power"))        return HW_EPP_BAL_POWER;
+    if (!strcasecmp(s, "balance_performance"))  return HW_EPP_BAL_PERF;
+    if (!strcasecmp(s, "performance"))          return HW_EPP_PERF;
+    return -1;
+}
+
+const char *hw_kbd_name(hw_kbd_t k)
+{
+    switch (k) {
+    case HW_KBD_OFF:  return "off";
+    case HW_KBD_LOW:  return "low";
+    case HW_KBD_MED:  return "med";
+    case HW_KBD_HIGH: return "high";
+    default:          return "unknown";
+    }
+}
+
+int hw_kbd_from_name(const char *s)
+{
+    if (!s) return -1;
+    if (!strcasecmp(s, "off"))  return HW_KBD_OFF;
+    if (!strcasecmp(s, "low"))  return HW_KBD_LOW;
+    if (!strcasecmp(s, "med"))  return HW_KBD_MED;
+    if (!strcasecmp(s, "high")) return HW_KBD_HIGH;
+    return -1;
+}
+
+/* ---- formatters & sanitizers ----------------------------------------- */
+
+/* Some ASUS firmware repeats the board name in DMI product_name
+ * ("ASUS TUF Gaming A16 FA608PP_FA608PP"); collapse the duplicated
+ * trailing token. Pure, unit-tested. */
+void hw_sanitize_model(const char *in, char *out, size_t n)
+{
+    snprintf(out, n, "%s", in);
+    char *last = strrchr(out, '_');
+    if (!last || !last[1])
+        return;
+    size_t rem = (size_t)(last - out);
+    size_t tl = strlen(last + 1);
+    if (rem < tl)
+        return;
+    const char *prev = out + rem - tl;
+    if (memcmp(prev, last + 1, tl) != 0)
+        return;
+    /* the earlier copy must be a whole word, not mid-token */
+    if (prev > out && prev[-1] != ' ' && prev[-1] != '_')
+        return;
+    *last = '\0';
+}
+
+/* cumulative byte total for --status / telemetry: GB with one
+ * decimal, MB below, "--" when unknown */
+void hw_fmt_bytes(char *out, size_t n, long long bytes)
+{
+    if (!out || n == 0)
+        return;
+    if (bytes < 0)
+        snprintf(out, n, "--");
+    else if (bytes >= (1LL << 30))
+        snprintf(out, n, "%.1f GB", (double)bytes / (1LL << 30));
+    else
+        snprintf(out, n, "%.0f MB", (double)bytes / (1LL << 20));
+}
+
+void hw_fmt_power(char *out, size_t n, bool known, int mw)
+{
+    if (!out || n == 0)
+        return;
+    if (!known) {
+        snprintf(out, n, "--");
+        return;
+    }
+    const char *tag;
+    int mag;
+    if (mw >= 100) {
+        tag = "dis";
+        mag = mw;
+    } else if (mw <= -100) {
+        tag = "chg";
+        mag = -mw;
+    } else {
+        snprintf(out, n, "0.0W");
+        return;
+    }
+    int tenths = (mag + 50) / 100;
+    if (tenths < 1)
+        tenths = 1;
+    snprintf(out, n, "%s %d.%dW", tag, tenths / 10, tenths % 10);
+}
+
+int hw_gpu_temp_allowed(int pref_on, const char *runtime_status)
+{
+    if (!pref_on)
+        return 0;
+    if (runtime_status &&
+        (!strcmp(runtime_status, "suspended") ||
+         !strcmp(runtime_status, "suspending")))
+        return 0;
+    return 1;
+}
+
+/* ---- telemetry source parsers (pure, unit-tested) -------------------- */
+
+int hw_parse_meminfo_kb(const char *text, const char *key, long *out_kb)
+{
+    if (!text || !key || !out_kb)
+        return -1;
+    size_t klen = strlen(key);
+    const char *p = text;
+    while (p && *p) {
+        if (strncmp(p, key, klen) == 0 && p[klen] == ':') {
+            *out_kb = strtol(p + klen + 1, NULL, 10);
+            return 0;
+        }
+        p = strchr(p, '\n');
+        if (p)
+            p++;
+    }
+    return -1;
+}
+
+int hw_parse_gpu_csv(const char *line, int *temp, int *mw, int *mhz,
+                     int *util, int *vram_used, int *vram_total,
+                     char *pstate, size_t pstate_n, unsigned *reasons)
+{
+    if (temp) *temp = -1;
+    if (mw) *mw = -1;
+    if (mhz) *mhz = -1;
+    if (util) *util = -1;
+    if (vram_used) *vram_used = -1;
+    if (vram_total) *vram_total = -1;
+    if (pstate && pstate_n)
+        pstate[0] = '\0';
+    if (reasons)
+        *reasons = 0;
+    if (!line)
+        return -1;
+    double f[6] = {0};
+    int got[6] = {0};
+    const char *p = line;
+    for (int i = 0; i < 6; i++) {
+        char *end = NULL;
+        double v = strtod(p, &end);
+        if (end != p) {
+            f[i] = v;
+            got[i] = 1;
+        }
+        const char *c = strchr(p, ',');
+        if (!c)
+            break;
+        p = c + 1;
+    }
+    /* upper bounds are UB guards, not range opinions: casting a double
+     * no int can represent is undefined (C11 6.3.1.4), so an absurd
+     * driver value leaves the field honestly at -1 */
+    if (temp && got[0] && f[0] > 0 && f[0] < 130)
+        *temp = (int)f[0];
+    if (mw && got[1] && f[1] >= 0 && f[1] < 1e9)
+        *mw = (int)(f[1] * 1000.0 + 0.5);
+    if (mhz && got[2] && f[2] >= 0 && f[2] < 1e7)
+        *mhz = (int)f[2];
+    if (util && got[3] && f[3] >= 0 && f[3] < 1e6)
+        *util = (int)f[3];
+    if (vram_used && got[4] && f[4] >= 0 && f[4] < 1e9)
+        *vram_used = (int)f[4];
+    if (vram_total && got[5] && f[5] >= 0 && f[5] < 1e9)
+        *vram_total = (int)f[5];
+
+    /* fields 7+: "P2, Not Active, Active, ..." — pstate is a Pn token,
+     * each later field an "Active"/"Not Active" (anything else, e.g.
+     * "[N/A]", simply does not set the bit) */
+    if (pstate && pstate_n && p && *p) {
+        size_t w = 0;
+        while (*p == ' ')
+            p++;
+        while (p[w] && p[w] != ',' && w + 1 < pstate_n)
+            w++;
+        if (p[0] == 'P' && p[1] >= '0' && p[1] <= '9') {
+            memcpy(pstate, p, w);
+            pstate[w] = '\0';
+        }
+        const char *c = strchr(p, ',');
+        p = c ? c + 1 : NULL;
+    }
+    if (reasons && p) {
+        for (int r = 0; p && r < HW_GPU_REASON_N; r++) {
+            while (*p == ' ')
+                p++;
+            const char *c = strchr(p, ',');
+            size_t len = c ? (size_t)(c - p) : strlen(p);
+            while (len > 0 && p[len - 1] == ' ')
+                len--;
+            if (len == 6 && strncmp(p, "Active", 6) == 0)
+                *reasons |= 1u << r;
+            p = c ? c + 1 : NULL;
+        }
+    }
+    return 0;
+}
+
+int hw_parse_pp_dpm(const char *text, int *count, int *active,
+                    int *active_mhz)
+{
+    if (count) *count = 0;
+    if (active) *active = -1;
+    if (active_mhz) *active_mhz = -1;
+    if (!text)
+        return -1;
+    const char *p = text;
+    while (p && *p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        char line[96];
+        if (len > 0 && len < sizeof line) {
+            memcpy(line, p, len);
+            line[len] = '\0';
+            int lvl, mhz;
+            char unit[8] = {0};
+            if (sscanf(line, "%d: %d %7[A-Za-z]", &lvl, &mhz, unit) == 3 &&
+                strcasecmp(unit, "mhz") == 0 && lvl >= 0 && mhz > 0) {
+                if (count)
+                    (*count)++;
+                if (active && strchr(line, '*')) {
+                    *active = lvl;
+                    if (active_mhz)
+                        *active_mhz = mhz;
+                }
+            }
+        }
+        p = e ? e + 1 : NULL;
+    }
+    return 0;
+}
+
+/* Dragon Range gpu_metrics: the blob (signature 78 00 02 01) was read
+ * here for its u32@28, shipped as "gfx rail watts" — WRONG, see the
+ * read_telem_extras note in hw_sensors.c. The field is gfx ACTIVITY in
+ * centi-percent; the parser is retired. No live per-rail power exists
+ * in this blob. */
+
+const char *const hw_gpu_reason_names[HW_GPU_REASON_N] = {
+    "idle", "app clocks", "sw power cap", "hw slowdown", "sync boost",
+    "sw thermal", "hw thermal", "hw brake", "board limit", "reliability",
+};
+
+void hw_gpu_throttle_str(unsigned reasons, char *out, size_t n)
+{
+    if (!out || n == 0)
+        return;
+    size_t w = 0;
+    if (!reasons) {
+        snprintf(out, n, "none");
+        return;
+    }
+    for (int i = 0; i < HW_GPU_REASON_N; i++) {
+        if (!(reasons & (1u << i)))
+            continue;
+        int k = snprintf(out + w, n - w, "%s%s", w ? ", " : "",
+                         hw_gpu_reason_names[i]);
+        if (k < 0 || (size_t)k >= n - w)
+            break;
+        w += (size_t)k;
+    }
+}
+
+/* Whole-disk lines only: partitions (nvme0n1p2, mmcblk0p1, sda1) and
+ * loop/ram/dm/zram devices are excluded so bytes are not counted
+ * twice (partition totals roll up into their disk). */
+static bool diskstats_whole(const char *name)
+{
+    if (!strncmp(name, "loop", 4) || !strncmp(name, "ram", 3) ||
+        !strncmp(name, "dm-", 3) || !strncmp(name, "zram", 4))
+        return false;
+    if (!strncmp(name, "nvme", 4) || !strncmp(name, "mmcblk", 6))
+        return strchr(name, 'p') == NULL;
+    if (name[0] == 's' && name[1] == 'd') {
+        for (const char *p = name + 2; *p; p++)
+            if (!isalpha((unsigned char)*p))
+                return false; /* sda1 & friends are partitions */
+        return true;
+    }
+    return false;
+}
+
+int hw_parse_diskstats(const char *text, long long *rd_sectors,
+                       long long *wr_sectors)
+{
+    if (rd_sectors)
+        *rd_sectors = 0;
+    if (wr_sectors)
+        *wr_sectors = 0;
+    if (!text || !rd_sectors || !wr_sectors)
+        return -1;
+    const char *p = text;
+    while (p && *p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        char line[512];
+        if (len > 0 && len < sizeof line) {
+            memcpy(line, p, len);
+            line[len] = '\0';
+            long long maj, min;
+            char name[64];
+            unsigned long long d1, d2, rds, d3, d4, d5, wrs, d6;
+            /* fields: major minor name reads rd_merged rd_sectors rd_ms
+             *         writes wr_merged wr_sectors wr_ms ... */
+            if (sscanf(line, "%lld %lld %63s %llu %llu %llu %llu %llu %llu %llu %llu",
+                       &maj, &min, name, &d1, &d2, &rds, &d3,
+                       &d4, &d5, &wrs, &d6) == 11 &&
+                diskstats_whole(name)) {
+                *rd_sectors += (long long)rds;
+                *wr_sectors += (long long)wrs;
+            }
+        }
+        p = e ? e + 1 : NULL;
+    }
+    return 0;
+}
+
+bool hw_net_if_whole(const char *name)
+{
+    if (!name || !name[0])
+        return false;
+    static const char *const skip[] = {
+        "lo", "veth", "docker", "br-", "virbr", "tap", "tun", "wg",
+        "tailscale", NULL
+    };
+    for (int i = 0; skip[i]; i++) {
+        if (!strncmp(name, skip[i], strlen(skip[i])))
+            return false;
+    }
+    return true;
+}
+
+/* /proc/net/wireless (mac80211): rows look like
+ *   "wlan0: 0000   53.  -57.  -256        0      0 ..."
+ * — status is hex, link/level/noise carry a trailing '.'. Link is raw
+ * quality (0-70 on this driver family); level is dBm only when
+ * negative, other scales are reported as unknown. */
+int hw_parse_wireless(const char *text, const char *ifname,
+                      int *link, int *level_dbm)
+{
+    if (link)
+        *link = -1;
+    if (level_dbm)
+        *level_dbm = 0;
+    if (!text || !ifname || !ifname[0])
+        return -1;
+    size_t nlen = strlen(ifname);
+    const char *p = text;
+    while (p && *p) {
+        const char *e = strchr(p, '\n');
+        const char *ln = p; /* data rows carry one leading space */
+        while (*ln == ' ' || *ln == '\t')
+            ln++;
+        if (strncmp(ln, ifname, nlen) == 0 && ln[nlen] == ':') {
+            unsigned status;
+            double lk = -1, lv = 0;
+            /* %lf consumes the fields' trailing '.', so no literal
+             * dots in the format (a literal would have to match the
+             * NEXT char, which is a space) */
+            if (sscanf(ln + nlen + 1, " %x %lf %lf", &status, &lk, &lv) == 3 &&
+                lk >= 0 && lk <= 1000) {
+                if (link)
+                    *link = (int)lk;
+                if (level_dbm && (int)lv < 0)
+                    *level_dbm = (int)lv;
+                return 0;
+            }
+            return -1;
+        }
+        p = e ? e + 1 : NULL;
+    }
+    return -1;
+}
+
+/* /proc/loadavg: "0.52 0.58 0.59 1/123 456" — the first three fields */
+int hw_parse_loadavg(const char *s, double *l1, double *l5, double *l15)
+{
+    if (l1)
+        *l1 = -1;
+    if (l5)
+        *l5 = -1;
+    if (l15)
+        *l15 = -1;
+    if (!s)
+        return -1;
+    double a = -1, b = -1, c = -1;
+    int n = sscanf(s, "%lf %lf %lf", &a, &b, &c);
+    if (n < 1 || a < 0)
+        return -1;
+    if (l1)
+        *l1 = a;
+    if (n >= 2 && b >= 0 && l5)
+        *l5 = b;
+    if (n >= 3 && c >= 0 && l15)
+        *l15 = c;
+    return 0;
+}
+
+/* /proc/stat per-cpu jiffies: "cpuN user nice system idle iowait irq
+ * softirq steal ...". busy = user+nice+system+irq+softirq+steal (guest
+ * is already folded into user on the host), total = busy+idle+iowait —
+ * the delta of total IS the elapsed time, so per-core utilisation needs
+ * no wall clock. The aggregate "cpu " line does not match cpu%d and is
+ * skipped. Returns the highest cpu id seen + 1, 0 when nothing parsed.
+ * Pure — tested. */
+int hw_parse_cpu_stat(const char *s, long long *busy, long long *total,
+                      int max_cpu)
+{
+    if (!s || !busy || !total || max_cpu <= 0)
+        return 0;
+    int top = 0;
+    const char *p = s;
+    while (p && *p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        char line[256];
+        if (len > 0 && len < sizeof line) {
+            memcpy(line, p, len);
+            line[len] = '\0';
+            int id;
+            long long u, n, sy, idl, io = 0, irq = 0, sirq = 0, st = 0;
+            if (sscanf(line, "cpu%d %lld %lld %lld %lld %lld %lld %lld %lld",
+                       &id, &u, &n, &sy, &idl, &io, &irq, &sirq, &st) >= 4 &&
+                id >= 0 && id < max_cpu) {
+                busy[id] = u + n + sy + irq + sirq + st;
+                total[id] = busy[id] + idl + io;
+                if (id + 1 > top)
+                    top = id + 1;
+            }
+        }
+        p = e ? e + 1 : NULL;
+    }
+    return top;
+}
+
+/* /proc/pressure/<res>: two lines, "full avg10=.. avg60=.. avg300=.. total=.."
+ * then the same with "some". We chart the "some" avg10 — the share of the
+ * last 10 s in which at least one task was stalled on the resource (the
+ * utilisation counters cannot see this: a runqueue full of IO-waiters
+ * reads 0% CPU busy). Pure — tested. */
+int hw_parse_psi(const char *s, double *some_avg10)
+{
+    if (some_avg10)
+        *some_avg10 = -1;
+    if (!s)
+        return -1;
+    const char *p = s;
+    while (p && *p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len > 5 && strncmp(p, "some ", 5) == 0) {
+            double v = -1;
+            if (sscanf(p + 5, "avg10=%lf", &v) == 1 && v >= 0) {
+                if (some_avg10)
+                    *some_avg10 = v;
+                return 0;
+            }
+            return -1;
+        }
+        p = e ? e + 1 : NULL;
+    }
+    return -1;
+}
+
+/* mean of the valid (>= 0) utilisation entries, rounded to nearest %;
+ * -1 when nothing is valid (priming poll, sensors gone). Pure — tested. */
+int hw_core_avg_util(const int *util, int n)
+{
+    if (!util || n <= 0)
+        return -1;
+    long sum = 0;
+    int cnt = 0;
+    for (int i = 0; i < n; i++) {
+        if (util[i] >= 0) {
+            sum += util[i];
+            cnt++;
+        }
+    }
+    if (cnt == 0)
+        return -1;
+    return (int)((sum * 2 + cnt) / (2 * cnt));
+}
+
+int hw_ccd_stats(const int *core_ccd, const int *core_util,
+                 const int *core_mhz, int core_n, int ccd_idx,
+                 int *avg_util_out, int *peak_mhz_out)
+{
+    if (avg_util_out)
+        *avg_util_out = -1;
+    if (peak_mhz_out)
+        *peak_mhz_out = -1;
+    if (!core_ccd || core_n <= 0 || ccd_idx < 0)
+        return 0;
+    long usum = 0;
+    int cnt = 0, ucnt = 0, peak = -1;
+    for (int i = 0; i < core_n; i++) {
+        if (core_ccd[i] != ccd_idx)
+            continue;
+        cnt++;
+        if (core_util && core_util[i] >= 0) {
+            usum += core_util[i];
+            ucnt++;
+        }
+        if (core_mhz && core_mhz[i] > peak)
+            peak = core_mhz[i];
+    }
+    if (avg_util_out && ucnt > 0)
+        *avg_util_out = (int)((usum * 2 + ucnt) / (2 * ucnt));
+    if (peak_mhz_out)
+        *peak_mhz_out = peak;
+    return cnt;
+}
+
+int hw_parse_tccd_label(const char *label)
+{
+    if (!label || strncmp(label, "Tccd", 4) != 0)
+        return -1;
+    const char *p = label + 4;
+    if (*p < '1' || *p > '8')
+        return -1;
+    int idx = *p - '0';
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        p++;
+    return *p == '\0' ? idx : -1;
+}
+
+bool hw_ryzen_smu_ver_supported(unsigned ver)
+{
+    return ver == 0x00540208u;
+}
+
+int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
+                         unsigned *op_spl, unsigned *op_sppt,
+                         unsigned *op_fppt, unsigned *op_tctl)
+{
+    if (op_spl)  *op_spl  = 0;
+    if (op_sppt) *op_sppt = 0;
+    if (op_fppt) *op_fppt = 0;
+    if (op_tctl) *op_tctl = 0;
+
+    /* CODENAME_RAPHAEL (20) + IF_VERSION_11 (2): Zen 4 Dragon Range / Raphael
+     * (e.g. Ryzen 9 8940HX on FA608PP). MP1 opcodes verified against
+     * ryzenadj v0.19.0 FAM_RAPHAEL + ryzen_smu smu.c MP1_DETECT. */
+    if (codename == 20 && mp1_if_ver == 2) {
+        if (op_spl)  *op_spl  = 0x4fu;
+        if (op_sppt) *op_sppt = 0x5fu;
+        if (op_fppt) *op_fppt = 0x3eu;
+        if (op_tctl) *op_tctl = 0x3fu;
+        return 0;
+    }
+
+    /* Cezanne (14, IF_VERSION_12 = 3) and Rembrandt (11, e.g. Ryzen 7 7435HS
+     * on FA507NVR), Phoenix (21), HawkPoint (24) (IF_VERSION_13 = 4). */
+    if ((codename == 14 && mp1_if_ver == 3) ||
+        ((codename == 11 || codename == 21 || codename == 24) &&
+         mp1_if_ver == 4)) {
+        if (op_spl)  *op_spl  = 0x14u;
+        if (op_sppt) *op_sppt = 0x16u;
+        if (op_fppt) *op_fppt = 0x15u;
+        if (op_tctl) *op_tctl = 0x19u;
+        return 0;
+    }
+
+    return -1;
+}
+
+static int pm_read_w_mw(const unsigned char *pm, size_t off, float max_w)
+{
+    float f = 0.0f;
+    memcpy(&f, pm + off, sizeof f);
+    /* >= 0.0f also rejects NaN (IEEE 754) */
+    if (f >= 0.0f && f < max_w)
+        return (int)(f * 1000.0f + 0.5f);
+    return -1;
+}
+
+static int pm_read_v_mv(const unsigned char *pm, size_t off)
+{
+    float f = 0.0f;
+    memcpy(&f, pm + off, sizeof f);
+    /* Sleeping / disabled CCD cores read 0.000 V in pm_table — reject < 0.2 V
+     * so unpowered cores stay honest -1 ("--") instead of fake 0.00 V. */
+    if (f >= 0.2f && f <= 2.2f)
+        return (int)(f * 1000.0f + 0.5f);
+    return -1;
+}
+
+static int pm_read_lim_int(const unsigned char *pm, size_t off,
+                           float lo, float hi)
+{
+    float f = 0.0f;
+    memcpy(&f, pm + off, sizeof f);
+    if (f >= lo && f <= hi)
+        return (int)(f + 0.5f);
+    return -1;
+}
+
+/* ryzen_smu PM table parser (SMU limits + power/voltage rails + per-core).
+ * Version-gated so an unknown AGESA layout never decodes garbage:
+ *   0x00540208 (Raphael / Dragon Range / Dragon Range Refresh, 16-core):
+ *     0x000 = STAPM_LIMIT (SPL W), 0x008 = PPT_LIMIT_FAST (FPPT W),
+ *     0x010 = PPT_LIMIT_SLOW (SPPT W), 0x028 = THM_LIMIT_CORE (Tctl °C),
+ *     0x050 = VDDCR_VDD (CPU cores W), 0x054 = VDDCR_SOC (SoC/iGPU W),
+ *     0x068 = SOCKET_POWER (package W), 0x0bc = VDDCR_VDD (V),
+ *     0x0d0 = VDDCR_SOC (V), 0x4a8 = CORE_POWER[16] (W),
+ *     0x4e8 = CORE_VOLTAGE[16] (V), 0x528 = CORE_TEMP[16] (°C) —
+ *     all live-verified on FA608PP Ryzen 9 8940HX. */
+int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
+                          size_t pm_len, hw_smu_pm_t *out)
+{
+    if (!out)
+        return -1;
+    out->pkg_mw = out->cores_mw = out->soc_mw = -1;
+    out->vdd_mv = out->soc_mv = -1;
+    out->spl_w = out->sppt_w = out->fppt_w = out->tctl_lim_c = -1;
+    out->valid_temps = out->valid_pwrs = out->valid_volts = 0;
+    for (int i = 0; i < 16; i++) {
+        out->core_temp_mc[i] = -1;
+        out->core_pwr_mw[i] = -1;
+        out->core_volt_mv[i] = -1;
+    }
+    if (!pm || ver != 0x00540208u)
+        return -1;
+    if (pm_len < 0x528u + 16u * sizeof(float))
+        return -1;
+
+    out->spl_w      = pm_read_lim_int(pm, 0x000u, 5.0f, 300.0f);
+    out->fppt_w     = pm_read_lim_int(pm, 0x008u, 5.0f, 350.0f);
+    out->sppt_w     = pm_read_lim_int(pm, 0x010u, 5.0f, 350.0f);
+    out->tctl_lim_c = pm_read_lim_int(pm, 0x028u, 40.0f, 115.0f);
+
+    out->cores_mw = pm_read_w_mw(pm, 0x050u, 500.0f);
+    out->soc_mw   = pm_read_w_mw(pm, 0x054u, 200.0f);
+    out->pkg_mw   = pm_read_w_mw(pm, 0x068u, 500.0f);
+    out->vdd_mv   = pm_read_v_mv(pm, 0x0bcu);
+    out->soc_mv   = pm_read_v_mv(pm, 0x0d0u);
+
+    for (int i = 0; i < 16; i++) {
+        int pw = pm_read_w_mw(pm, 0x4a8u + (size_t)i * sizeof(float), 100.0f);
+        if (pw >= 0) {
+            out->core_pwr_mw[i] = pw;
+            out->valid_pwrs++;
+        }
+        int mv = pm_read_v_mv(pm, 0x4e8u + (size_t)i * sizeof(float));
+        if (mv >= 0) {
+            out->core_volt_mv[i] = mv;
+            out->valid_volts++;
+        }
+        float f = 0.0f;
+        memcpy(&f, pm + 0x528u + (size_t)i * sizeof(float), sizeof f);
+        if (f > 0.0f && f < 150.0f) {
+            out->core_temp_mc[i] = (int)(f * 1000.0f + 0.5f);
+            out->valid_temps++;
+        }
+    }
+    return 0;
+}
+
+int hw_parse_ryzen_smu_core_temps(unsigned ver, const unsigned char *pm,
+                                  size_t pm_len, int *out_mc, int max_cores)
+{
+    if (!out_mc || max_cores <= 0)
+        return 0;
+    for (int i = 0; i < max_cores; i++)
+        out_mc[i] = -1;
+    hw_smu_pm_t parsed;
+    if (hw_parse_ryzen_smu_pm(ver, pm, pm_len, &parsed) != 0)
+        return 0;
+    int n = max_cores < 16 ? max_cores : 16;
+    int valid = 0;
+    for (int i = 0; i < n; i++) {
+        out_mc[i] = parsed.core_temp_mc[i];
+        if (out_mc[i] >= 0)
+            valid++;
+    }
+    return valid;
+}
+
+bool hw_mount_whole(const char *dev, const char *fs)
+{
+    if (!dev || !fs || !dev[0] || !fs[0])
+        return false;
+    if (strncmp(dev, "/dev/", 5) != 0)
+        return false;
+    if (!strncmp(dev, "/dev/loop", 9) || !strncmp(dev, "/dev/zram", 9))
+        return false;
+    if (!strcmp(fs, "squashfs"))
+        return false;
+    return true;
+}
+
+/* \040-style octal escapes of /proc/mounts field text, decoded in
+ * place (\040 space, \011 tab, \012 newline, \134 backslash) */
+static void mounts_unescape(char *s)
+{
+    char *w = s;
+    for (const char *r = s; *r;) {
+        if (r[0] == '\\' && r[1] >= '0' && r[1] <= '7' &&
+            r[2] >= '0' && r[2] <= '7' && r[3] >= '0' && r[3] <= '7') {
+            int v = (r[1] - '0') * 64 + (r[2] - '0') * 8 + (r[3] - '0');
+            if (v > 0 && v < 256) {
+                *w++ = (char)v;
+                r += 4;
+                continue;
+            }
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+}
+
+int hw_parse_mounts(const char *text, hw_mount_t *out, int max, int *dupes)
+{
+    if (dupes)
+        *dupes = 0;
+    if (!text || !out || max <= 0)
+        return 0;
+    int n = 0, dup = 0;
+    const char *p = text;
+    while (p && *p) {
+        const char *e = strchr(p, '\n');
+        char dev[64], point[160], fs[16];
+        if (sscanf(p, "%63s %159s %15s", dev, point, fs) == 3 &&
+            hw_mount_whole(dev, fs)) {
+            int seen = -1;
+            for (int i = 0; i < n; i++) {
+                if (!strcmp(out[i].dev, dev)) {
+                    seen = i;
+                    break;
+                }
+            }
+            if (seen >= 0) {
+                dup++;
+            } else {
+                mounts_unescape(point);
+                snprintf(out[n].dev, sizeof out[n].dev, "%.23s", dev);
+                snprintf(out[n].point, sizeof out[n].point, "%.71s", point);
+                snprintf(out[n].fs, sizeof out[n].fs, "%.7s", fs);
+                n++;
+                if (n == max)
+                    break;
+            }
+        }
+        p = e ? e + 1 : NULL;
+    }
+    if (dupes)
+        *dupes = dup;
+    return n;
+}
+
+/* ---- CPU list, boost & topology (pure, unit-tested) ------------------ */
+
+/* Parse a CPU list like "0-31" or "0-15,32-47" into ids (capped at
+ * max). Returns the count, or 0 when nothing parsed. Pure — tested. */
+int hw_cpu_list_parse(const char *s, int *ids, int max)
+{
+    if (!s || !ids || max <= 0)
+        return 0;
+    int n = 0;
+    while (*s && n < max) {
+        int lo, hi;
+        if (sscanf(s, "%d-%d", &lo, &hi) == 2 && lo <= hi) {
+            for (int i = lo; i <= hi && n < max; i++)
+                ids[n++] = i;
+        } else if (sscanf(s, "%d", &lo) == 1) {
+            ids[n++] = lo;
+        } else {
+            break;
+        }
+        while (*s && *s != ',')
+            s++;
+        if (*s == ',')
+            s++;
+    }
+    return n;
+}
+
+bool hw_eval_cpu_boost(int global_boost, int per_cpu_seen, int per_cpu_on)
+{
+    if (global_boost == 0)
+        return false;
+    if (per_cpu_seen > 0)
+        return per_cpu_on == per_cpu_seen;
+    return global_boost > 0;
+}
+
+bool hw_cpu_present(const hw_state_t *hw, int id)
+{
+    if (!hw || id < 0)
+        return false;
+    for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++)
+        if (hw->cpu_ids[c] == id)
+            return true;
+    return false;
+}
+
+int hw_cpu_to_core(const hw_state_t *hw, int cpu_id)
+{
+    if (!hw || hw->topo_odd || hw->core_n <= 0 || cpu_id < 0)
+        return -1;
+    for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+        if (hw->core_cpu[k] == cpu_id ||
+            (hw->core_sib[k] >= 0 && hw->core_sib[k] == cpu_id))
+            return k;
+    }
+    return -1;
+}
+
+int hw_cpu_canonical(const hw_state_t *hw, int cpu_id)
+{
+    int k = hw_cpu_to_core(hw, cpu_id);
+    return k >= 0 ? hw->core_cpu[k] : cpu_id;
+}
+
+int hw_cpu_sibling(const hw_state_t *hw, int cpu_id)
+{
+    int k = hw_cpu_to_core(hw, cpu_id);
+    if (k < 0)
+        return -1;
+    return cpu_id == hw->core_cpu[k] ? hw->core_sib[k] : hw->core_cpu[k];
+}
+
+static void fp_append(char *out, size_t n, size_t *off, const char *fmt, ...)
+{
+    if (!out || n == 0 || *off + 1 >= n)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(out + *off, n - *off, fmt, ap);
+    va_end(ap);
+    if (w > 0) {
+        size_t adv = (size_t)w;
+        *off = (*off + adv < n) ? (*off + adv) : (n - 1);
+    }
+}
+
+void hw_topology_fingerprint(const hw_state_t *hw, char *out, size_t n)
+{
+    if (!out || n == 0)
+        return;
+    out[0] = '\0';
+    if (!hw || hw->cpu_n <= 0)
+        return;
+
+    int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
+    int ids[HW_CPU_MAX];
+    for (int i = 0; i < ncpus; i++)
+        ids[i] = hw->cpu_ids[i];
+    /* insertion sort so non-sorted synthetic test arrays stay canonical */
+    for (int i = 1; i < ncpus; i++) {
+        int v = ids[i], j = i - 1;
+        while (j >= 0 && ids[j] > v) {
+            ids[j + 1] = ids[j];
+            j--;
+        }
+        ids[j + 1] = v;
+    }
+    bool non_contig = false;
+    for (int i = 0; i < ncpus; i++) {
+        if (ids[i] != i) {
+            non_contig = true;
+            break;
+        }
+    }
+
+    size_t off = 0;
+    if (!hw->topo_odd && hw->core_n > 0 && hw->ccd_n > 0) {
+        int ncores = hw->core_n < HW_CPU_MAX ? hw->core_n : HW_CPU_MAX;
+        fp_append(out, n, &off, "%dt/%dc/", ncpus, ncores);
+        for (int g = 0; g < hw->ccd_n && g < HW_CPU_MAX; g++) {
+            int cnt = 0;
+            for (int k = 0; k < ncores; k++) {
+                if (hw->core_ccd[k] == g)
+                    cnt++;
+            }
+            fp_append(out, n, &off, "%s%d", g ? "+" : "", cnt);
+        }
+        if (ncores > 1 && hw->core_sib[0] >= 0 &&
+            hw->core_sib[0] == hw->core_cpu[0] + 1)
+            fp_append(out, n, &off, "/adj");
+    } else {
+        fp_append(out, n, &off, "%dt/odd", ncpus);
+    }
+
+    if (non_contig) {
+        fp_append(out, n, &off, "@");
+        int i = 0;
+        while (i < ncpus) {
+            int lo = ids[i], hi = lo;
+            while (i + 1 < ncpus && ids[i + 1] <= hi + 1) {
+                i++;
+                hi = ids[i];
+            }
+            if (lo == hi)
+                fp_append(out, n, &off, "%s%d", lo == ids[0] ? "" : ",", lo);
+            else
+                fp_append(out, n, &off, "%s%d-%d",
+                          lo == ids[0] ? "" : ",", lo, hi);
+            i++;
+        }
+    }
+}
+
+/* ---- physical topology (cores from SMT siblings, CCDs from L3) ----- */
+
+int hw_topology_group(const int *ids, const char *const *sib,
+                      const char *const *l3, int n,
+                      int *core_cpu, int *core_sib, int *core_ccd,
+                      int *ccd_n_out, bool *odd_out)
+{
+    *odd_out = false;
+    *ccd_n_out = 1;
+    if (n <= 0) {
+        *odd_out = true;
+        return 0;
+    }
+
+    /* L3 groups: identical shared_cpu_list strings = same domain; NULL
+     * and "" read the same (unknown L3 -> one cluster of its own) */
+    int grp[HW_CPU_MAX];
+    int ccd_n = 0;
+    for (int i = 0; i < n; i++) {
+        grp[i] = -1;
+        const char *li = l3[i] ? l3[i] : "";
+        for (int j = 0; j < i; j++) {
+            const char *lj = l3[j] ? l3[j] : "";
+            if (strcmp(li, lj) == 0) {
+                grp[i] = grp[j];
+                break;
+            }
+        }
+        if (grp[i] < 0)
+            grp[i] = ccd_n++;
+    }
+    *ccd_n_out = ccd_n > 0 ? ccd_n : 1;
+
+    /* cores: the present members of each thread_siblings_list; keyed by
+     * the lowest present id (canonical rep), >2 present threads = odd */
+    int core_n = 0;
+    for (int i = 0; i < n; i++) {
+        int pair[2];
+        int m = 0;
+        bool over = false;
+
+        int tmp[8];
+        int t = 0;
+        const char *s = sib[i] ? sib[i] : "";
+        if (s[0])
+            t = hw_cpu_list_parse(s, tmp, 8);
+        for (int k = 0; k < t && !over; k++) {
+            bool present = false;
+            for (int j = 0; j < n; j++) {
+                if (ids[j] == tmp[k]) {
+                    present = true;
+                    break;
+                }
+            }
+            if (!present)
+                continue; /* sibling offline / not in the list */
+            if (m >= 2) {
+                over = true;
+                break;
+            }
+            pair[m++] = tmp[k];
+        }
+        if (!over) {
+            bool self = false;
+            for (int k = 0; k < m; k++)
+                if (pair[k] == ids[i])
+                    self = true;
+            if (!self) {
+                if (m >= 2)
+                    over = true;
+                else
+                    pair[m++] = ids[i];
+            }
+        }
+        if (over) {
+            *odd_out = true;
+            return 0;
+        }
+
+        if (m == 2 && pair[0] > pair[1]) {
+            int sw = pair[0];
+            pair[0] = pair[1];
+            pair[1] = sw;
+        }
+
+        /* canonical rep already recorded? then this position rides it */
+        int found = -1;
+        for (int k = 0; k < core_n; k++)
+            if (core_cpu[k] == pair[0]) {
+                found = k;
+                break;
+            }
+        if (found < 0) {
+            core_cpu[core_n] = pair[0];
+            core_sib[core_n] = m > 1 ? pair[1] : -1;
+            core_ccd[core_n] = grp[i];
+            core_n++;
+        }
+    }
+    return core_n;
+}

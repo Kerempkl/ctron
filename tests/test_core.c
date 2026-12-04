@@ -3868,6 +3868,67 @@ static void check_epp_boost_and_thermal_qos(void)
     }
 }
 
+static void check_hw_cache_isolation(void)
+{
+    hw_cache_reset(NULL);
+
+    hw_state_t hw1, hw2;
+    memset(&hw1, 0x5a, sizeof hw1);
+    memset(&hw2, 0, sizeof hw2);
+    hw_cache_reset(&hw2);
+
+    snprintf(hw1.paths.k10temp, sizeof hw1.paths.k10temp, "/sys/class/hwmon/hwmon3");
+    snprintf(hw1.paths.amdgpu_dev, sizeof hw1.paths.amdgpu_dev, "/sys/class/drm/card1/device");
+    snprintf(hw1.paths.gpu_rt, sizeof hw1.paths.gpu_rt, "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status");
+    hw1.paths.gpu_rt_looked = true;
+    hw1.cache.gpu_temp = 62;
+    hw1.cache.gpu_mw = 25000;
+    hw1.cache.gpu_mhz = 1800;
+    hw1.cache.gpu_util = 45;
+    hw1.cache.gpu_vu = 1024;
+    hw1.cache.gpu_vt = 8192;
+    snprintf(hw1.cache.gpu_pstate, sizeof hw1.cache.gpu_pstate, "P2");
+    hw1.cache.gpu_reasons = 0x3u;
+    hw1.cache.gpu_ext_bad = true;
+    hw1.cache.gpu_last_ms = 123456;
+    hw1.cache.k10_ccd_ch[0] = 3;
+    hw1.cache.k10_ccd_ch[1] = 4;
+    snprintf(hw1.cache.k10_ccd_base, sizeof hw1.cache.k10_ccd_base, "/sys/class/hwmon/hwmon3");
+    hw1.cache.smu_ver = 0x00540208u;
+    hw1.cache.smu_retry_ms = 9999;
+    hw1.cache.stat_busy[0] = 500;
+    hw1.cache.stat_total[0] = 1000;
+    hw1.cache.stat_primed = true;
+    hw1.cache.sweep_last_full_ms = 8888;
+
+    /* Mutating hw1 leaves hw2 untouched */
+    CHECK(hw2.paths.k10temp[0] == '\0' && hw2.paths.amdgpu_dev[0] == '\0' &&
+          !hw2.paths.gpu_rt_looked,
+          "hw_cache_reset: second instance paths stay clean");
+    CHECK(hw2.cache.gpu_temp == -1 && hw2.cache.k10_ccd_ch[0] == -1 &&
+          hw2.cache.stat_busy[0] == -1 && !hw2.cache.stat_primed &&
+          hw2.cache.smu_ver == 0 && hw2.cache.sweep_last_full_ms == 0,
+          "hw_cache_reset: second instance cache stays isolated");
+
+    hw_cache_reset(&hw1);
+    CHECK(hw1.paths.k10temp[0] == '\0' && hw1.paths.amdgpu_dev[0] == '\0' &&
+          hw1.paths.gpu_rt[0] == '\0' && !hw1.paths.gpu_rt_looked,
+          "hw_cache_reset: clears all cached device paths");
+    CHECK(hw1.cache.gpu_temp == -1 && hw1.cache.gpu_mw == -1 &&
+          hw1.cache.gpu_mhz == -1 && hw1.cache.gpu_util == -1 &&
+          hw1.cache.gpu_vu == -1 && hw1.cache.gpu_vt == -1 &&
+          hw1.cache.gpu_pstate[0] == '\0' && hw1.cache.gpu_reasons == 0 &&
+          !hw1.cache.gpu_ext_bad && hw1.cache.gpu_last_ms == 0,
+          "hw_cache_reset: resets GPU query cache to sentinels");
+    CHECK(hw1.cache.k10_ccd_ch[0] == -1 && hw1.cache.k10_ccd_ch[1] == -1 &&
+          hw1.cache.k10_ccd_base[0] == '\0' &&
+          hw1.cache.smu_ver == 0 && hw1.cache.smu_retry_ms == 0 &&
+          hw1.cache.stat_busy[0] == -1 && hw1.cache.stat_total[0] == -1 &&
+          hw1.cache.stat_busy[HW_CPU_MAX - 1] == -1 &&
+          !hw1.cache.stat_primed && hw1.cache.sweep_last_full_ms == 0,
+          "hw_cache_reset: resets k10temp/SMU/stat/sweep caches");
+}
+
 int main(void)
 {
     check_fan_csv();
@@ -3917,6 +3978,7 @@ int main(void)
     check_smu_native_cputemp_and_volt();
     check_snapshot_topology_v2();
     check_epp_boost_and_thermal_qos();
+    check_hw_cache_isolation();
 
     if (failures) {
         fprintf(stderr, "%d failure(s)\n", failures);

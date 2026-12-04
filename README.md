@@ -370,7 +370,10 @@ itself never listens for the key (it is a TUI/CLI, not a daemon).
 src/
   main.c        CLI parsing; no args = TUI, any arg = headless
   util.c        sysfs/exec/log helpers (single place for privilege writes)
-  hw.c          read layer: fast poll (temp/RPM/battery) + full snapshot
+  hw.c          read layer: init, full snapshot, device paths, topology
+  hw_parse.c    pure parsers, classifiers and topology helpers (unit-tested)
+  hw_sensors.c  fast poll, GPU/SMU/procfs telemetry extras
+  hw_asusd.c    asusd D-Bus/RON readers (TUF keyboard AURA & auto-profile)
   control.c     write layer: profile/EPP/PPT/battery/fan/kbd/Hz
   cmds.c        key/value command table shared by CLI, modes and profiles
   fan.c         8-point fan curve model (pure, unit-tested)

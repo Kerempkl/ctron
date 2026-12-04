@@ -9,6 +9,14 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **Modular hardware read layer & zero hidden `static` caches (`src/hw.{h,c}`, `src/hw_internal.h`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/hw_asusd.c`, `Makefile`, `tests/test_core.c`):** split the 3,012-line `src/hw.c` into four cohesive units (`hw.c`, pure `hw_parse.c`, `hw_sensors.c`, `hw_asusd.c`) and moved all eight function-local/file-scope mutable caches (NVIDIA PCI runtime path & 2 s `nvidia-smi` cache, `amdgpu` DRM device path, `k10temp` `Tccd` channel map, `ryzen_smu` PM table version & 5 s retry timer, `/proc/stat` jiffy baseline, `cpu_limits_sweep` timestamp, and `hw_topology_build()` scratch buffers) into per-instance `hw_state_t` (`hw->paths` / `hw->cache`, reset via `hw_cache_reset()`) or local init-only buffers — zero mutable static state across `hw*.o`, ready for isolated mock-sysfs testing.
+
+### Fixed
+- **Missing NULL guards in `hw_parse_gpu_csv()` (`src/hw_parse.c`):** writing parsed `temp`/`mw`/`mhz`/`util`/`vram_used`/`vram_total` values now checks each output pointer for `NULL` consistently with the top-of-function reset block (surfaced by `clang --analyze` on the isolated unit).
+
 ## [0.15.2] — 2026-12-04
 
 ### Added

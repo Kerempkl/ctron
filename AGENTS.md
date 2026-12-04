@@ -34,9 +34,11 @@ src/main.c     CLI parsing; any arg = headless, none = TUI (the version
                itself lives in VERSION and arrives via the Makefile)
 src/util.c     sysfs/exec/log/atomic-write helpers; ut_priv_write /
                ut_write_via_argv = the write doors (fork+execve argv)
-src/hw.c       read layer: hw_refresh_fast (poll) / hw_refresh_live
-               (snapshot); telemetry sources (gpu_metrics retired); TUF
-               keyboard colour from asusd (D-Bus, aura_tuf.ron fallback)
+src/hw*.c      read layer split across four units (zero mutable statics):
+               hw.c (init/live/paths/topology/cpufreq/fan), hw_parse.c
+               (pure unit-tested parsers & topology math), hw_sensors.c
+               (hw_refresh_fast, GPU/SMU/telemetry extras; gpu_metrics
+               retired), hw_asusd.c (asusd D-Bus/RON: TUF aura & auto-profile)
 src/control.c  write layer (asusctl -> direct sysfs -> sudo -n)
 src/cmds.c     key/value command table shared by CLI, modes and .ctr profiles
 src/fan.c      8-point fan curve model + asusd RON preset parser (unit-tested)

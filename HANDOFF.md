@@ -5,7 +5,56 @@
 
 ---
 
-## Latest session — 2026-12-04 (`v0.15.2` release: live-resize stale-frame fix + `poll_ms = 2000` regression carry)
+## Latest session — 2026-12-04 (`v0.16.0` Phase 2A: `src/hw.c` modular split + zero hidden `static` caches)
+
+**Antigravity / Kerempkl / FA608PP** — executed Phase 2A of the `v0.16.0`
+roadmap (prerequisite for Phase 2B `CTRON_SYSFS_ROOT` offline mock-sysfs
+tests so repeated in-process `hw_init()` / poll cycles never share hidden
+process-wide state):
+
+- **Per-instance caches (`src/hw.h`, `src/hw.c`, `src/hw_sensors.c`, `tests/test_core.c`):**
+  - Added `amdgpu_dev`, `gpu_rt`, and `gpu_rt_looked` to `hw_paths_t`, added
+    `hw_cache_t cache` inside `hw_state_t` (holding the 2 s `nvidia-smi`
+    cache, `k10temp` `Tccd1`/`Tccd2` channel map, `ryzen_smu` PM table
+    version + 5 s retry timer, `/proc/stat` per-CPU jiffy baseline, and
+    `cpu_limits_sweep` full-sweep timestamp), and added `hw_cache_reset()`.
+  - Replaced `hw_topology_build()`'s 24 KB `static` `sib_buf`/`l3_buf` with
+    init-only `calloc`/`free` (plus `id < HW_CPU_MAX` guard) so all `hw*.o`
+    object files have **zero BSS / mutable static variables** (verified via
+    `nm`).
+  - Added `check_hw_cache_isolation()` in `tests/test_core.c` verifying
+    instance isolation and sentinel reset.
+- **Four-way modular split (`src/hw_internal.h`, `src/hw.c`, `src/hw_parse.c`,
+  `src/hw_sensors.c`, `src/hw_asusd.c`, `Makefile`, `AGENTS.md`, `README.md`):**
+  - `src/hw.c` (696 L): device path discovery/cache, `hw_cache_reset`, fan
+    hwmon, cpufreq limits sweep & boost, topology sysfs, `hw_init()`,
+    `hw_refresh_live()`.
+  - `src/hw_parse.c` (1,058 L): 100% pure unit-tested parsers, classifiers,
+    formatters, and topology/boost math (zero I/O).
+  - `src/hw_sensors.c` (908 L): `hw_refresh_fast()`, GPU runtime PM &
+    `nvidia-smi` cache, PD/net/procfs/hwmon extras, `ryzen_smu` live readers.
+  - `src/hw_asusd.c` (416 L): asusd D-Bus + RON readers/parsers for TUF AURA
+    and AC/battery profile takeover.
+- **Static-analyzer bug caught & fixed (`src/hw_parse.c`):** splitting
+  exposed 4 `core.NullDereference` findings in `hw_parse_gpu_csv()` where
+  the top of the function guarded optional output pointers for `NULL` but
+  the parsed write-backs did not — all 6 write-backs now check for `NULL`.
+- **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make` (0
+  warnings, `make test` green); UBSan + LSan (`CFLAGS`/`LDFLAGS` via env)
+  `make test` + `--doctor --json` / `--status --json` clean; `clang --analyze`
+  0 findings on all 4 `hw*.c` units; `nm hw*.o` zero BSS static state;
+  `nm -u build/ctron` zero `popen`/`pclose`/`system`; `make comptest`
+  3 × 63/63; `make check-help`; `make check-version` (`0.15.2`); valid JSON
+  outputs; `make tuitest` all 18 flows / 76 checks PASS.
+- **Next:** `v0.16.0` Phase 2B — `CTRON_SYSFS_ROOT` mock `/sys` + `/proc`
+  tests (for `hw_init`, `hw_refresh_fast`, `cmds.c`, `control.c`),
+  `scripts/tui_smoke.py --offline`, and splitting `tests/test_core.c`.
+
+Signed: **Antigravity** — `hw.c` modular split + zero hidden static caches (`v0.16.0` Phase 2A).
+
+---
+
+## Previous session — 2026-12-04 (`v0.15.2` release: live-resize stale-frame fix + `poll_ms = 2000` regression carry)
 
 **Antigravity / Kerempkl / FA608PP** — reviewed the open-work roadmap and
 executed Phase 1 (`v0.15.2`): closed the live-resize stale-frame finding and
