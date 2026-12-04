@@ -805,9 +805,11 @@ static void check_mock_sysfs_read_and_renumber(void)
         /* First refresh drops stale hwmon0 and read_telem_extras immediately
          * re-probes hwmon9 + Tccd channels; second refresh reads new Tctl. */
         hw_refresh_fast(&hw);
-        CHECK(strstr(hw.paths.k10temp, "hwmon9") != NULL &&
+        CHECK(strcmp(hw.paths.k10temp, "/sys/class/hwmon/hwmon9") == 0 &&
+              strcmp(hw.paths.battery, "/sys/class/power_supply/BAT0") == 0 &&
+              strcmp(hw.paths.amdgpu_dev, "/sys/class/drm/card1/device/") == 0 &&
               hw.cpu_temp_ccd1_mc == 66500 && hw.cpu_temp_ccd2_mc == 61200,
-              "mock_rd: stale hwmon0 drops and re-probes hwmon9 + Tccd channels");
+              "mock_rd: stale hwmon0 drops and re-probes canonical hwmon9 + Tccd");
         hw_refresh_fast(&hw);
         CHECK(hw.cpu_temp == 71,
               "mock_rd: Tctl reads from renumbered hwmon9");
@@ -815,6 +817,88 @@ static void check_mock_sysfs_read_and_renumber(void)
 
     unsetenv("CTRON_SYSFS_ROOT");
     mock_rm_rf(root);
+}
+
+static void check_sys_path_edges(void)
+{
+    char buf[640];
+
+    /* CTRON_SYSFS_ROOT="/" or "///" must never produce POSIX "//sys/..." */
+    setenv("CTRON_SYSFS_ROOT", "/", 1);
+    CHECK(ut_sys_path("/sys/a", buf, sizeof buf) != NULL &&
+          strcmp(buf, "/sys/a") == 0,
+          "sys_path: root='/' yields '/sys/a' (no double slash)");
+    CHECK(ut_sys_path("/proc/stat", buf, sizeof buf) != NULL &&
+          strcmp(buf, "/proc/stat") == 0,
+          "sys_path: root='/' yields '/proc/stat'");
+    CHECK(strcmp(ut_sys_unroot("/sys/a"), "/sys/a") == 0,
+          "sys_unroot: root='/' leaves '/sys/a' intact");
+
+    setenv("CTRON_SYSFS_ROOT", "///", 1);
+    CHECK(ut_sys_path("/etc/asusd/asusd.ron", buf, sizeof buf) != NULL &&
+          strcmp(buf, "/etc/asusd/asusd.ron") == 0,
+          "sys_path: root='///' yields '/etc/asusd/asusd.ron'");
+
+    /* Trailing slash normalisation & sibling-prefix safety on ut_sys_unroot */
+    setenv("CTRON_SYSFS_ROOT", "/tmp/ctron_m///", 1);
+    CHECK(ut_sys_path("/sys/class/hwmon/hwmon0", buf, sizeof buf) != NULL &&
+          strcmp(buf, "/tmp/ctron_m/sys/class/hwmon/hwmon0") == 0,
+          "sys_path: strips trailing slashes from root");
+    CHECK(strcmp(ut_sys_unroot("/tmp/ctron_m/sys/class/hwmon/hwmon0"),
+                 "/sys/class/hwmon/hwmon0") == 0,
+          "sys_unroot: strips root prefix back to canonical /sys/...");
+    CHECK(strcmp(ut_sys_unroot("/tmp/ctron_m_other/sys/class/hwmon/hwmon0"),
+                 "/tmp/ctron_m_other/sys/class/hwmon/hwmon0") == 0,
+          "sys_unroot: sibling prefix is not stripped");
+    CHECK(strcmp(ut_sys_unroot("/tmp/ctron_m/tmp/other"),
+                 "/tmp/ctron_m/tmp/other") == 0,
+          "sys_unroot: non-sysfs subtree is not stripped");
+
+    /* Deep (>260-char) CTRON_SYSFS_ROOT: canonical hw->paths must avoid
+     * 256-byte truncation across hwmon, power_supply, DRM, PD and net. */
+    char base_tmpl[] = "/tmp/ctron-deep-XXXXXX";
+    char *base = mkdtemp(base_tmpl);
+    CHECK(base != NULL, "sys_deep: mkdtemp");
+    if (base) {
+        char deep[360];
+        snprintf(deep, sizeof deep,
+                 "%s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                 "/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                 "/cccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                 "/dddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                 "/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                 base);
+        CHECK(strlen(deep) > 270, "sys_deep: mock root exceeds 256 bytes");
+        ut_mkdir_p(deep);
+        build_mock_fa608(deep, false, true);
+        setenv("CTRON_SYSFS_ROOT", deep, 1);
+
+        hw_state_t hw;
+        hw_init(&hw);
+        hw_refresh_fast(&hw);
+        hw_refresh_live(&hw);
+        CHECK(hw.cpu_temp == 62 && hw.cpu_temp_ccd1 == 58 &&
+              hw.bat_pct == 75 && hw.bat_health == 96 &&
+              hw.igpu_temp == 52 && hw.igpu_busy == 18 &&
+              hw.pd_n == 1 && hw.pd_in_mw == 65000 &&
+              hw.net_n == 1 && strcmp(hw.net_if[0], "wlan0") == 0,
+              "sys_deep: >270-byte CTRON_SYSFS_ROOT reads all sensors cleanly");
+        CHECK(strcmp(hw.paths.k10temp, "/sys/class/hwmon/hwmon0") == 0 &&
+              strcmp(hw.paths.battery, "/sys/class/power_supply/BAT0") == 0 &&
+              strcmp(hw.paths.amdgpu_dev, "/sys/class/drm/card1/device/") == 0,
+              "sys_deep: cached paths stay canonical /sys/...");
+
+        /* Tiny output buffer fails closed instead of truncating */
+        char tiny[8] = "dirty";
+        CHECK(hw_hwmon_path("k10temp", tiny, sizeof tiny) != 0 &&
+              tiny[0] == '\0',
+              "sys_deep: hw_hwmon_path fails closed on tiny buffer");
+
+        unsetenv("CTRON_SYSFS_ROOT");
+        mock_rm_rf(base);
+    } else {
+        unsetenv("CTRON_SYSFS_ROOT");
+    }
 }
 
 static void check_mock_sysfs_control_and_cmds(void)
@@ -1007,6 +1091,7 @@ void test_sysfs_mock_run(void)
     check_no_sudo();
     check_ppt_on_honesty();
     check_epp_boost_and_thermal_qos();
+    check_sys_path_edges();
     check_mock_sysfs_read_and_renumber();
     check_mock_sysfs_control_and_cmds();
 }

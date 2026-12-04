@@ -1565,7 +1565,7 @@ int ctrl_set_battery_limit(hw_state_t *hw, int pct)
             for (size_t i = 0; i < g.gl_pathc && rc != 0; i++) {
                 char val[8];
                 snprintf(val, sizeof(val), "%d", pct);
-                rc = ut_priv_write(g.gl_pathv[i], val);
+                rc = ut_priv_write(ut_sys_unroot(g.gl_pathv[i]), val);
             }
             globfree(&g);
         }

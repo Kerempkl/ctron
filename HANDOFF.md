@@ -14,9 +14,14 @@ roadmap (hermetic offline testing prerequisite for Phase 2C CI/CD):
   `src/hw.c`, `src/hw_sensors.c`, `src/hw_asusd.c`, `src/control.c`,
   `src/daeboard.c`, `src/display/display.c`, `src/main.c`, `SECURITY.md`,
   `man/ctron.1`):**
-  - Added `ut_sys_root()` / `ut_sys_path()` redirecting `/sys/`, `/proc/` and
-    `/etc/asusd/` reads/writes/globs/opens beneath `$CTRON_SYSFS_ROOT` while
-    leaving `/proc/<pid>/comm` in `ut_singleton_stale()` on real `/proc`.
+  - Added `ut_sys_root()` / `ut_sys_path()` / `ut_sys_unroot()` redirecting
+    `/sys/`, `/proc/` and `/etc/asusd/` reads/writes/globs/opens beneath
+    `$CTRON_SYSFS_ROOT` (normalising `"/"` roots without double slashes and
+    keeping cached `hw->paths.*` entries canonical `"/sys/..."` even under
+    >270-byte mock roots, with fail-closed truncation checks) while leaving
+    `/proc/<pid>/comm` in `ut_singleton_stale()` on real `/proc` and gating
+    `editor_daeboard.c:open_keyboard()` out of real `/sys/class/input` &
+    `/dev/input/*`.
   - Security invariant: whenever `CTRON_SYSFS_ROOT` is set,
     `ut_sudo_fallback_allowed()` returns `0` unconditionally and host
     daemons/tools (`asusctl`, `busctl`, `nvidia-smi`, `ryzenadj`, display

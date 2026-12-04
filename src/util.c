@@ -43,12 +43,34 @@ const char *ut_sys_path(const char *path, char *out, size_t n)
     if (!out || n == 0)
         return NULL;
     size_t rlen = strlen(root);
-    while (rlen > 1 && root[rlen - 1] == '/')
+    while (rlen > 0 && root[rlen - 1] == '/')
         rlen--;
     int w = snprintf(out, n, "%.*s%s", (int)rlen, root, path);
     if (w < 0 || (size_t)w >= n)
         return NULL;
     return out;
+}
+
+const char *ut_sys_unroot(const char *path)
+{
+    if (!path)
+        return NULL;
+    const char *root = ut_sys_root();
+    if (!root)
+        return path;
+    size_t rlen = strlen(root);
+    while (rlen > 0 && root[rlen - 1] == '/')
+        rlen--;
+    if (rlen == 0)
+        return path;
+    if (strncmp(path, root, rlen) == 0 && path[rlen] == '/') {
+        const char *rest = path + rlen;
+        if (strncmp(rest, "/sys/", 5) == 0 ||
+            strncmp(rest, "/proc/", 6) == 0 ||
+            strncmp(rest, "/etc/asusd/", 11) == 0)
+            return rest;
+    }
+    return path;
 }
 
 int ut_read_file(const char *path, char *out, size_t n)

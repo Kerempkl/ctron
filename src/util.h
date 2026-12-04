@@ -14,6 +14,10 @@
  * never touch real hardware. NULL in normal operation. */
 const char *ut_sys_root(void);
 const char *ut_sys_path(const char *path, char *out, size_t n);
+/* Inverse of ut_sys_path() for glob() results: strips the CTRON_SYSFS_ROOT
+ * prefix so cached device paths stay canonical ("/sys/...") regardless of
+ * how deep the mock root directory lives. */
+const char *ut_sys_unroot(const char *path);
 
 /* Read the FIRST LINE of a file, trimmed of the trailing newline.
  * Returns 0 on success, -1 if the file cannot be read. */

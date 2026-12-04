@@ -22,6 +22,8 @@ int hw_hwmon_path(const char *want, char *out, size_t n)
 
 int hw_hwmon_path_nth(const char *want, int nth, char *out, size_t n)
 {
+    if (!want || !out || n == 0)
+        return -1;
     char pat[640];
     const char *p = ut_sys_path("/sys/class/hwmon/hwmon*", pat, sizeof pat);
     glob_t g;
@@ -29,14 +31,22 @@ int hw_hwmon_path_nth(const char *want, int nth, char *out, size_t n)
         return -1;
     int rc = -1, seen = 0;
     for (size_t i = 0; i < g.gl_pathc; i++) {
-        char np[512], name[64] = {0};
-        snprintf(np, sizeof(np), "%s/name", g.gl_pathv[i]);
+        const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+        char np[640], name[64] = {0};
+        int nw = snprintf(np, sizeof(np), "%s/name", canon);
+        if (nw < 0 || (size_t)nw >= sizeof(np))
+            continue;
         if (ut_read_file(np, name, sizeof(name)) != 0)
             continue;
         if (!strcmp(name, want)) {
             if (seen++ == nth) {
-                snprintf(out, n, "%s", g.gl_pathv[i]);
-                rc = 0;
+                int ow = snprintf(out, n, "%s", canon);
+                if (ow < 0 || (size_t)ow >= n) {
+                    out[0] = '\0';
+                    rc = -1;
+                } else {
+                    rc = 0;
+                }
                 break;
             }
         }
@@ -57,6 +67,8 @@ int hw_armoury_read(const char *attr, char *out, size_t n)
 /* Find the first battery/adapter of a type. */
 static int power_supply_find(const char *type, char *out, size_t n)
 {
+    if (!type || !out || n == 0)
+        return -1;
     char pat[640];
     const char *p = ut_sys_path("/sys/class/power_supply/*", pat, sizeof pat);
     glob_t g;
@@ -64,13 +76,21 @@ static int power_supply_find(const char *type, char *out, size_t n)
         return -1;
     int rc = -1;
     for (size_t i = 0; i < g.gl_pathc; i++) {
-        char tp[512], t[32] = {0};
-        snprintf(tp, sizeof(tp), "%s/type", g.gl_pathv[i]);
+        const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+        char tp[640], t[32] = {0};
+        int tw = snprintf(tp, sizeof(tp), "%s/type", canon);
+        if (tw < 0 || (size_t)tw >= sizeof(tp))
+            continue;
         if (ut_read_file(tp, t, sizeof(t)) != 0)
             continue;
         if (!strcmp(t, type)) {
-            snprintf(out, n, "%s", g.gl_pathv[i]);
-            rc = 0;
+            int ow = snprintf(out, n, "%s", canon);
+            if (ow < 0 || (size_t)ow >= n) {
+                out[0] = '\0';
+                rc = -1;
+            } else {
+                rc = 0;
+            }
             break;
         }
     }
@@ -83,12 +103,23 @@ static int power_supply_find(const char *type, char *out, size_t n)
  * cache entry triggers a probe; a failed read on a cached path drops
  * it so the next poll re-probes. This keeps the 250 ms hot path free
  * of the four discovery globs it used to run per tick. */
+static int copy_cached_path(const char *cache, char *out, size_t n)
+{
+    if (!out || n == 0)
+        return -1;
+    int w = snprintf(out, n, "%s", cache);
+    if (w < 0 || (size_t)w >= n) {
+        out[0] = '\0';
+        return -1;
+    }
+    return 0;
+}
+
 int hw_cached_hwmon(char *cache, const char *want, char *out, size_t n)
 {
     if (!cache[0] && hw_hwmon_path(want, cache, 256) != 0)
         return -1;
-    snprintf(out, n, "%s", cache);
-    return 0;
+    return copy_cached_path(cache, out, n);
 }
 
 /* same, for the nth device of a name (two RAM modules, two NVMe) */
@@ -97,16 +128,14 @@ int hw_cached_hwmon_nth(char *cache, const char *want, int nth,
 {
     if (!cache[0] && hw_hwmon_path_nth(want, nth, cache, 256) != 0)
         return -1;
-    snprintf(out, n, "%s", cache);
-    return 0;
+    return copy_cached_path(cache, out, n);
 }
 
 int hw_cached_supply(char *cache, const char *type, char *out, size_t n)
 {
     if (!cache[0] && power_supply_find(type, cache, 256) != 0)
         return -1;
-    snprintf(out, n, "%s", cache);
-    return 0;
+    return copy_cached_path(cache, out, n);
 }
 
 int hw_path_fan_curve(hw_state_t *hw, char *out, size_t n)

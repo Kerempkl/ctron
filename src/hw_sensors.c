@@ -224,16 +224,17 @@ static void read_pd_ports(hw_state_t *hw)
         return;
     char p[512], tbuf[32];
     for (size_t i = 0; i < g.gl_pathc && hw->pd_n < 4; i++) {
-        if (ut_path_join(p, sizeof p, g.gl_pathv[i], "type") != 0)
+        const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+        if (ut_path_join(p, sizeof p, canon, "type") != 0)
             continue;
         if (ut_read_file(p, tbuf, sizeof tbuf) != 0 ||
             strncmp(tbuf, "USB", 3) != 0)
             continue;
         hw->pd_n++;
         int v = -1, a = -1;
-        if (ut_path_join(p, sizeof p, g.gl_pathv[i], "voltage_now") == 0)
+        if (ut_path_join(p, sizeof p, canon, "voltage_now") == 0)
             v = ut_read_int(p);
-        if (ut_path_join(p, sizeof p, g.gl_pathv[i], "current_now") == 0)
+        if (ut_path_join(p, sizeof p, canon, "current_now") == 0)
             a = ut_read_int(p);
         if (v > 0 && a > 0) /* µV * µA = 1e-12 W -> mW */
             hw->pd_in_mw += (int)((long long)v * a / 1000000000LL);
@@ -254,10 +255,11 @@ static const char *amdgpu_dev_dir(hw_state_t *hw)
     if (!gp || glob(gp, GLOB_NOSORT, NULL, &g) != 0)
         return NULL;
     if (g.gl_pathc > 0) {
-        /* "<dir>/gpu_busy_percent" -> keep the device dir */
-        size_t len = strlen(g.gl_pathv[0]) - strlen("gpu_busy_percent");
+        /* "<dir>/gpu_busy_percent" -> keep the canonical device dir */
+        const char *canon = ut_sys_unroot(g.gl_pathv[0]);
+        size_t len = strlen(canon) - strlen("gpu_busy_percent");
         if (len < sizeof hw->paths.amdgpu_dev) {
-            memcpy(hw->paths.amdgpu_dev, g.gl_pathv[0], len);
+            memcpy(hw->paths.amdgpu_dev, canon, len);
             hw->paths.amdgpu_dev[len] = '\0';
         }
     }
@@ -280,16 +282,17 @@ static void read_net_ifs(hw_state_t *hw)
     char p[512], buf[32];
     long long rx = 0, tx = 0;
     for (size_t i = 0; i < g.gl_pathc && hw->net_n < HW_NET_IF_MAX; i++) {
-        const char *name = strrchr(g.gl_pathv[i], '/');
-        name = name ? name + 1 : g.gl_pathv[i];
+        const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+        const char *name = strrchr(canon, '/');
+        name = name ? name + 1 : canon;
         if (!hw_net_if_whole(name))
             continue;
         long long r = -1, t = -1;
-        if (ut_path_join(p, sizeof p, g.gl_pathv[i],
+        if (ut_path_join(p, sizeof p, canon,
                          "statistics/rx_bytes") == 0 &&
             ut_read_file(p, buf, sizeof buf) == 0)
             r = strtoll(buf, NULL, 10);
-        if (ut_path_join(p, sizeof p, g.gl_pathv[i],
+        if (ut_path_join(p, sizeof p, canon,
                          "statistics/tx_bytes") == 0 &&
             ut_read_file(p, buf, sizeof buf) == 0)
             t = strtoll(buf, NULL, 10);
@@ -297,7 +300,7 @@ static void read_net_ifs(hw_state_t *hw)
             continue;
         snprintf(hw->net_if[hw->net_n], sizeof hw->net_if[0], "%s", name);
         hw->net_up[hw->net_n] = false;
-        if (ut_path_join(p, sizeof p, g.gl_pathv[i], "operstate") == 0 &&
+        if (ut_path_join(p, sizeof p, canon, "operstate") == 0 &&
             ut_read_file(p, buf, sizeof buf) == 0)
             hw->net_up[hw->net_n] = !strncmp(buf, "up", 2);
         hw->net_rx[hw->net_n] = r;

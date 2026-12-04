@@ -95,6 +95,9 @@ static int open_keyboard(void)
 	struct dirent *de;
 	char fallback[512] = "";
 
+	if (ut_sys_root())
+		return -1;
+
 	d = opendir("/sys/class/input");
 	if (!d)
 		return -1;
