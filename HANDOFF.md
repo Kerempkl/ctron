@@ -5,7 +5,23 @@
 
 ---
 
-## Latest session — 2026-12-06 (GitHub repository metadata & comprehensive `README.md` revamp)
+## Latest session — 2026-12-06 (Intel CPU & unified hybrid topology design spec — docs only)
+
+**Antigravity / ASUS TUF A-series** — discussed and authored the architecture and phased implementation specification for Intel CPU support and unified hybrid CPU topology (covering both Intel P/E/LP-E and AMD Zen 4/4c + Zen 5/5c):
+
+- **Design document ([docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md)):**
+  - **Unified hybrid topology (`(core_kind, l3_domain)`):** per-CPU `cpu_mhz_core_max[]` (eliminates false `VERIFY FAILED`, false `capped` flags, `cf_clamp()` overshoots, and `.ctr` export bloat on heterogeneous Intel P/E/LP-E, AMD Zen/Zen-c, and AMD X3D CPUs); `hw_core_kind_t` (`STD`/`P`/`E`/`LPE`/`ZEN`/`ZENC`) via Intel `cpu_core`/`cpu_atom` + L3 LP-E separation and AMD `amd_pstate_max_freq` ≥ 15% tier separation (one-shot at `hw_init()`, immune to X3D ~4–9% and `Quiet` boost-off, noting ~Linux 6.13+ core-type boost requirement); `# topo:` v3 fingerprints (`6P+8E/adj`, `6P+8E+2L/adj`, `4Z+8Zc`, `2Z+4Zc`, `8P+16E`), vendor-neutral `--freq group <name|n> <mhz>`, and string `grp_tok[][]` foreign-rule preservation in `.ctr` metadata/UI.
+  - **Unified power-limit model (`PL1/PL2/PL3` via `--pl` / `pl`):** Intel 2-limit (`PL1/PL2`) vs AMD 3-limit (`PL1/PL2/PL3` = `SPL/SPPT/FPPT`) with strict arity validation, explicit `pl_n == 2` guard updates across `panel_workspace`/`modes`/`settings`/`profile`, `asus-armoury` attribute-driven 2- or 3-limit + live `current_value` read-back, mainline `HW_PL_INTEL_RAPL` (`intel-rapl:0` MSR + `intel-rapl-mmio:0` MMIO `constraint_*_name` mapping, MSR lock-bit handling, dual-write + Rule 4 read-back, `thermald` warning), and 64-bit `ut_read_u64()` + wrap-around-safe `energy_uj` watt telemetry respecting CVE-2020-8694 `0400` permissions (zero `sudo` in polls).
+  - **Sensors, boost, thermal cap & iGPU:** `coretemp` (`Package id 0` + `temp*_label` glob cached `Core <id>` → raw `core_sysfs_id[i]` rootless per-core temps + `TjMax` via `temp*_crit` and `temp*_max` read-back), `intel_pstate/no_turbo` (inverted polarity) + `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN` (rejecting numeric EPP reads honestly), mainline `TCC Offset` `--cpu-temp` (registration scope documented, no raw `/dev/cpu/*/msr`), and PCI `0x8086`-verified `i915`/`xe` iGPU clock reads.
+  - **Clean breaking renames, privilege/test plan & §12 field checklist:** full rename table (`--pl`, `--freq group`, `settings.ini` `last_pl*`, `modes.c` defaults, vendor-neutral `--doctor`/`--status --json` & `--csv`, dynamic TUI labels), `contrib/` `tmpfiles.d`/`udev`/`sudoers` additions, 5 hermetic `CTRON_SYSFS_ROOT` mock profiles, an enhanced 1-second read-only sysfs capture command for occasional physical Intel/hybrid-AMD access, and an 8-point `§12` field-verification checklist separating verified Linux contracts from untested Intel hardware assumptions.
+- **Roadmap ([NEXT.md](NEXT.md)):** added `v0.17.0` (Phase A + Phase B) linking to `docs/design-intel-hybrid-cpu.md`, plus field item #12 for opportunistic real-Intel sysfs capture. No C source files or live user-facing feature docs (`README.md`/`HARDWARE.md`/`man/ctron.1`) were changed yet.
+- **Next:** continue `v0.16.0` Phase 2C (`.github/workflows/ci.yml`) or begin `v0.17.0` Phase A implementation when ready.
+
+Signed: **Antigravity** — Intel CPU & unified hybrid topology (`PL1/PL2/PL3`) design specification.
+
+---
+
+## Previous session — 2026-12-06 (GitHub repository metadata & comprehensive `README.md` revamp)
 
 **Antigravity / ASUS TUF A-series** — polished the public GitHub presentation of `ctron`:
 

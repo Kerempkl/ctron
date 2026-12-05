@@ -54,6 +54,30 @@ kimliği v2 tamamlandı):
     `make check-version`, `make check-help`, `make comptest`,
     `make tuitest-offline`), ardından büyük UI/control/profile modül
     bölünmeleri + küçük hijyen & `.clang-format`/`.editorconfig`.
+- **`v0.17.0` (Intel CPU, Birleşik Hibrit Topoloji & `PL1/PL2/PL3` Yeniden Adlandırması) — TASARIM ONAYLANDI:**
+  Tam teknik şartname: [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
+  - **Faz A (Temel Intel + Hibrit CPU & Temiz Yeniden Adlandırma):**
+    `hw_cpu_vendor_t` (`vendor_id`), `coretemp` (`Package id 0` + `temp*_label`
+    glob ile `Core <id>` → ham `core_sysfs_id[i]` root'suz per-core sıcaklık
+    + `TjMax`/`temp*_max`), `intel_pstate/no_turbo` (ters mantık) ve
+    `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN`; birleşik hibrit topoloji motoru
+    (`cpu_mhz_core_max[]`, Intel `P`/`E`/`LP-E` + AMD `Zen`/`Zen-c` ≥ %15
+    tavan ayrımı, `(core_kind, l3_domain)` grupları, sembolik `grp_tok[][]`
+    korumalı `# topo:` v3); kırıcı temiz yeniden adlandırma (`--pl`,
+    `--freq group <ad|n> <mhz>`, `--doctor`/`--status --json` + `--csv`
+    vendor-bağımsız şema, `modes.c`/`settings.c` uyumu, `man/ctron.1` ve
+    3 tamamlama) + 5 hermetik `CTRON_SYSFS_ROOT` profili.
+  - **Faz B (Intel Güç Kontrolü, Enerji Telemetrisi, `TCC Offset` & iGPU):**
+    `ut_read_u64()` (64-bit RAPL `µJ`/`µW` okuma), `asus-armoury` 2-limit
+    (`PL1/PL2` + canlı `current_value` geri okuma), `HW_PL_INTEL_RAPL`
+    (`intel-rapl:0` MSR + `intel-rapl-mmio:0` MMIO `constraint_*_name`
+    eşlemeli yazma/doğrulama + MSR kilit biti / `thermald` tespiti),
+    `panel_workspace`/`modes`/`settings`/`profile` `pl_n == 2` uyumu,
+    `intel-rapl` `energy_uj` wrap-around korumalı watt telemetrisi (`0400`
+    CVE-2020-8694 uyumlu, poll'da sıfır `sudo`), mainline `TCC Offset`
+    `--cpu-temp` (ham `/dev/cpu/*/msr` yok), PCI `0x8086` `i915`/`xe` iGPU
+    saati ve `contrib/` (`tmpfiles.d`/`udev`/`sudoers`) + `SECURITY.md`
+    güncellemeleri.
 
 ## Açık saha ve aday maddeler
 
@@ -115,6 +139,12 @@ kimliği v2 tamamlandı):
 11. **GitHub:** `hardware` etiketi (donanım raporu şablonu onu uyguluyor)
     oluşturulmalı; Release sayfaları açılmadı (tag'ler origin'de, `gh` kurulu
     değil).
+12. **Intel laptop salt-okunur sysfs yakalama (fırsat çıktıkça):**
+    [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) §10.2'deki
+    salt-okunur yakalama komutuyla gerçek bir Intel (mümkünse ASUS TUF F / ROG)
+    laptoptan `coretemp`, `intel_pstate`, `cpu_core`/`cpu_atom`, `powercap`,
+    `asus-armoury`, `TCC Offset` ve `drm/card*` çıktıları alınıp
+    `CTRON_SYSFS_ROOT` fikstürleriyle karşılaştırılacak.
 
 ## Bilinçli park (tek liste — `README.md` Roadmap ile eş güncellenir)
 
