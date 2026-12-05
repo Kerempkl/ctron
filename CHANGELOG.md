@@ -25,6 +25,9 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 - **`flow_power_revert_and_boot_snap` in `scripts/tui_smoke.py` depended on live PPT state:** stepping `PW_PRESET` assumed the host was not already in `B60` (`60/75/75 W`) or `Q45`; it now types an exact `53 W` SPL value (`e`) so `make tuitest` passes regardless of the machine's active PPT preset.
 - **Missing NULL guards in `hw_parse_gpu_csv()` (`src/hw_parse.c`):** writing parsed `temp`/`mw`/`mhz`/`util`/`vram_used`/`vram_total` values now checks each output pointer for `NULL` consistently with the top-of-function reset block (surfaced by `clang --analyze` on the isolated unit).
 
+### Documentation
+- **Revamped `README.md`, added `docs/tui-display.png` & generalized hardware identifiers:** expanded and restyled the landing page with centered `flat-square` badges, section jump bar, design principles, full 5-view TUI walkthrough with captioned screenshots for every view (including a newly captured `3 Display & Light` screenshot), categorized keymap, installation/packaging/systemd guides, side-by-side `modes.ini` & `.ctr` snapshot examples, privilege chain & `ryzen_smu` notes, color-coded compatibility matrix (laptop/OS/CPU/GPU/desktop), and collapsible reference blocks; generalized personal laptop/CPU/GPU model codes across all docs, code comments, test/smoke fixtures, contrib/issue templates, and the top-left header bar of all five `docs/tui-*.png` screenshots to `ASUS TUF A-series` — verified with `make`, `make test`, `make tuitest-offline`, `make comptest`, `make check-version`, and `make check-help`.
+
 ## [0.15.2] — 2026-12-04
 
 ### Added
@@ -59,7 +62,7 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ### Documentation
 - `HARDWARE.md` (EN + TR), `NEXT.md`, and `HANDOFF.md`: documented the
-  FA608PP (kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`) root-cause
+  ASUS TUF A-series (kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`) root-cause
   diagnosis for `amd-pstate-epp` locking EPP writes (`-EBUSY`) under
   `scaling_governor = performance`, per-CPU `policyN/boost` vs global
   `cpufreq/boost` divergence on `Quiet`/`power-saver`, and the kernel
@@ -79,7 +82,7 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
   - Eliminated mandatory `ryzenadj` dependency on supported AMD laptops: when `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` is present on a recognized codename (`hw_ryzen_smu_mp1_ops()`: Raphael/Dragon Range `20/2` and Rembrandt/Cezanne/Phoenix/HawkPoint `11|14|21|24`), `ctron` writes CPU PPT (`SPL`/`SPPT`/`FPPT`) and `Tctl` directly through the kernel's `amd_smu_mutex`-protected MP1 mailbox via binary-safe `ut_write_bin()` / `ut_write_bytes_via_argv()` (or root-owned `contrib/ctron-ppt`), keeping `ryzenadj` only as an optional fallback.
   - Added live rootless read-back of active SMU `SPL` (`0x000`), `FPPT` (`0x008`), `SPPT` (`0x010`), and `THM_LIMIT_CORE` / `Tctl` ceiling (`0x028`) from `/sys/kernel/ryzen_smu_drv/pm_table` (`0x00540208`), verifying PPT (`±1 W`) and `Tctl` (`±1 °C`) writes by reading back (`hw_smu_limits_read_live()`) and updating `1 Power`, `--status [--json]`, and `--doctor [--json]` live on external `Fn+F5` profile switches without phantom dirty state.
   - Added end-to-end **CPU temperature ceiling (`--cpu-temp <60..95|off>`)**: `CPU temp limit` row in `1 Power` (`h`/`l` ±1 °C, `e` exact typing) and `4 Snapshots` (`SF_CPU_TEMP`), `cpu-temp` key in `modes.ini` (with `MS_CPUTEMP` drift tracking) and `.ctr` snapshots, same-boot `last_cpu_temp` memory when kernel read-back is absent, `contrib/ctron-ppt tctl <60..95>`, `man/ctron.1`, `README.md`, and bash/zsh/fish completions.
-  - Raised generic non-armoury PPT clamp ceilings from `90/120/120 W` to `120/135/150 W` so stock Dragon Range `Performance` limits (`100/115/135 W` on FA608PP) are representable without clamping while keeping `--ppt off` refused when BIOS `max_value` is `ENODEV`.
+  - Raised generic non-armoury PPT clamp ceilings from `90/120/120 W` to `120/135/150 W` so stock Dragon Range `Performance` limits (`100/115/135 W` on ASUS TUF A-series) are representable without clamping while keeping `--ppt off` refused when BIOS `max_value` is `ENODEV`.
 - **Rootless CPU core & rail voltage telemetry (`src/hw.{h,c}`, `src/telem.h`, `src/ui/panel_telem_full.c`, `src/main.c`):**
   - Parsed live `VDDCR_VDD` (`0x0bc`), `VDDCR_SOC` (`0x0d0`), and per-core `CORE_VOLTAGE[0..15]` (`0x4e8`, mapping sleeping/disabled `0.000 V` cores honestly to `--`) from `ryzen_smu` `pm_table` (`0x00540208`).
   - Added `TS_CPU_VOLT_MV` (`VCORE` `%.3f V` with `MIN / AVG / MAX` stats and high-VID zone colouring), `SoC %.3f V` + `Tctl lim` in `── hardware ──`, per-core `VOLT` column (`%.3fV` wide / `%.2fV` medium) in `5 Telemetry` expanded CPU detail, and `CPU SMU` / `cpu_smu` voltage fields in `--status` and `--status --json`.
@@ -92,7 +95,7 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 ### Fixed
 - **Runtime CPU hotplug jiffy delta initialization (`src/hw.c`):** `read_core_now()` now initializes `busy[]`/`total[]` and offline `s_busy[]`/`s_total[]` slots to `-1`, preventing uninitialized stack reads or bogus utilisation spikes when an offline CPU thread vanishes from `/proc/stat` and later returns online.
 - **SMU PPT / `Tctl` clobber on profile transitions (`src/ui/panel_workspace.c`, `src/profile.c`, `src/modes.c`, `src/hw.c`):** `pw_apply_writes()` previously ran `ctrl_set_asusd_auto()` (`asusctl profile set`) *after* `ctrl_set_ppt()`, immediately resetting SMU watt limits back to firmware defaults, and `hw_refresh_live()` overwrote live `ppt_*` with `-1` from stale `nb-wmi` nodes. Profile and `asusd` auto-profile writes now always execute and settle *before* SMU `PPT` and `cpu-temp` writes across `1 Power`, `.ctr` snapshot imports, and `modes.ini` bundles, and `hw_refresh_live()` preserves live `pm_table` SMU limits.
-- **Single-CCD & dynamic CPPC smoke-test compatibility (`scripts/tui_smoke.py`):** Removed hardcoded 2-CCD (`CCD1` header / 16-thread) and `5386 MHz` assumptions so `make tuitest` passes on both 1-CCD (`8c/16t`, BIOS CCD2 disabled / FA507NVR) and 2-CCD (`16c/32t`) setups.
+- **Single-CCD & dynamic CPPC smoke-test compatibility (`scripts/tui_smoke.py`):** Removed hardcoded 2-CCD (`CCD1` header / 16-thread) and `5386 MHz` assumptions so `make tuitest` passes on both 1-CCD (`8c/16t`, BIOS CCD2 disabled / ASUS TUF A-series (Hyprland)) and 2-CCD (`16c/32t`) setups.
 - **Wide-terminal detail separator truncation (`src/ui/panel_telem_full.c`):** `dt_sep()` now draws its trailing rule via `ui_hline()` instead of building a 3-byte-per-cell UTF-8 string into `ui_putln()`'s 256-byte buffer, so section dividers span the full content width cleanly past 85 columns on all detail pages.
 
 ---
@@ -141,7 +144,7 @@ TUI can do.
     boost, platform profile, the asus-nb-wmi PPT / overdrive / NVIDIA
     nodes, the asus-armoury PPT values, the battery charge limit and the
     fan-curve points — so those writes need no `sudo` rule. Two
-    measurements shaped the design (FA608PP, kernel 7.3.1, systemd 262):
+    measurements shaped the design (ASUS TUF A-series, kernel 7.3.1, systemd 262):
     udev's `GROUP=`/`MODE=` apply to the device node in `/dev` only,
     never to sysfs attributes; and the ASUS nodes appear after
     `systemd-tmpfiles-setup` has finished (2.2 s vs 5.1 s), so a udev
@@ -267,7 +270,7 @@ TUI can do.
   and its effect list. While daeboard is up nothing is read (it owns the
   keyboard). Pure parsers `hw_aura_dbus_parse()`, `hw_aura_modes_parse()`,
   `hw_aura_ron_parse()` are unit-tested against the exact asusctl 6.5.0
-  output of the FA608PP.
+  output of ASUS TUF A-series.
 
 ### Changed
 - **Snapshot Editor PPT row steps watts, not presets (`panel_profiles.c`):**
@@ -313,7 +316,7 @@ TUI can do.
   - **Honest `PPT limits: off` lock when BIOS returns `ENODEV`:**
     `ctrl_ppt_limits()` now reports whether all three `asus-armoury`
     `max_value` files were actually read from BIOS. When unavailable (e.g.
-    FA608PP `ENODEV`), `1 Power` displays `-- (BIOS limits unavailable)` and
+    ASUS TUF A-series `ENODEV`), `1 Power` displays `-- (BIOS limits unavailable)` and
     both TUI and CLI (`--ppt off` / `--dry-run`) refuse instead of writing
     guessed `90/120/120 W` maxima; `--doctor` / `--doctor --json` report the
     BIOS limits status explicitly.
@@ -353,7 +356,7 @@ TUI can do.
   (`control.c`):** asusctl 6.5.0 prints
   `org.freedesktop.DBus.Error.NotSupported` for an effect the keyboard lacks
   and still **exits 0**, so `--aura breathe red` and the `Aura effect` row
-  logged `ok` on the FA608PP (which only has `static`) while nothing changed.
+  logged `ok` on ASUS TUF A-series (which only has `static`) while nothing changed.
   `ctrl_set_aura_ex()` now reads the LEDs back through asusd and fails unless
   the mode and colour match; proven live with an invisible 1-unit colour
   change (`00fffe` read back, then restored to `00ffff`).
@@ -363,7 +366,7 @@ TUI can do.
   `ut_ascii_ieq()` is used for colour, mode and asusd-profile names.
 - **Duplicated board name in the device model string (`hw.c`):** some ASUS
   firmware repeats the board name in DMI `product_name`
-  (`ASUS TUF Gaming A16 FA608PP_FA608PP`), which leaked into the TUI header,
+  (`ASUS TUF Gaming A-series MODEL_MODEL`), which leaked into the TUI header,
   `--status`/`--doctor`/`--json` model field, and `.ctr` `# device:` headers.
   New pure `hw_sanitize_model()` collapses the repeated trailing token
   (word-bounded only), unit-tested in `check_model_sanitize()`.
@@ -631,7 +634,7 @@ TUI can do.
 - Telemetry sensors: `k10temp` `Tccd1`/`Tccd2` (label-verified), `spd5118` RAM
   thresholds & alarm flags, NVMe Sensor 1/2 hottest temps, iGPU
   `gpu_busy_percent` & `pp_dpm_sclk`.
-- Automated CCD column verification on FA608PP (`CCD1`/`CCD2` matched sysfs L3
+- Automated CCD column verification on ASUS TUF A-series (`CCD1`/`CCD2` matched sysfs L3
   groups).
 
 ---

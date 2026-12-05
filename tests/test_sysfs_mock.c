@@ -310,7 +310,7 @@ static void check_epp_boost_and_thermal_qos(void)
 
     /* 3. ctrl_thermal_qos_latched: kernel 7.3 processor_thermal cur_state=0 latch */
     CHECK(ctrl_thermal_qos_latched(5386000, 5386028, 2401000, 0),
-          "FA608PP 2401 MHz latch detected when cpuinfo=5386 and cur_state=0");
+          "2401 MHz latch detected when cpuinfo=5386 and cur_state=0");
     CHECK(ctrl_thermal_qos_latched(4000000, 5386028, 2401000, 0),
           "4000 MHz request clamped at 2401 MHz detected");
     CHECK(ctrl_thermal_qos_latched(0, 5386028, 2401000, 0),
@@ -425,16 +425,16 @@ static void pm_put_f(unsigned char *pm, size_t off, float v)
     memcpy(pm + off, &v, sizeof v);
 }
 
-/* Populate a realistic 2-CCD (8t/4c/2+2 split-SMT) mock FA608PP sysfs/procfs tree. */
-static void build_mock_fa608(const char *root, bool with_armoury, bool with_smu)
+/* Populate a realistic 2-CCD (8t/4c/2+2 split-SMT) mock ASUS TUF A-series sysfs/procfs tree. */
+static void build_mock_tuf(const char *root, bool with_armoury, bool with_smu)
 {
     mock_write_str(root, "/sys/devices/virtual/dmi/id/sys_vendor",
                    "ASUSTeK COMPUTER INC.\n");
     mock_write_str(root, "/sys/devices/virtual/dmi/id/product_name",
-                   "ASUS TUF Gaming A16 FA608PP_FA608PP\n");
+                   "ASUS TUF Gaming A-series TUF001_TUF001\n");
     mock_write_str(root, "/proc/cpuinfo",
                    "processor\t: 0\n"
-                   "model name\t: AMD Ryzen 9 8940HX with Radeon Graphics\n");
+                   "model name\t: AMD Ryzen Mobile Processor with Radeon Graphics\n");
     mock_write_str(root, "/proc/sys/kernel/random/boot_id",
                    "11111111-2222-3333-4444-555555555555\n");
     mock_write_str(root, "/proc/loadavg", "1.25 0.90 0.75 2/400 1234\n");
@@ -694,7 +694,7 @@ static void check_mock_sysfs_read_and_renumber(void)
     if (!root)
         return;
 
-    build_mock_fa608(root, false, true);
+    build_mock_tuf(root, false, true);
     setenv("CTRON_SYSFS_ROOT", root, 1);
 
     CHECK(ut_sys_root() != NULL && strcmp(ut_sys_root(), root) == 0,
@@ -706,9 +706,9 @@ static void check_mock_sysfs_read_and_renumber(void)
     hw_init(&hw);
     hw_refresh_live(&hw);
 
-    CHECK(hw.is_asus && strcmp(hw.model, "ASUS TUF Gaming A16 FA608PP") == 0,
+    CHECK(hw.is_asus && strcmp(hw.model, "ASUS TUF Gaming A-series TUF001") == 0,
           "mock_rd: DMI vendor + sanitized model");
-    CHECK(strstr(hw.cpu, "Ryzen 9 8940HX") != NULL, "mock_rd: /proc/cpuinfo");
+    CHECK(strstr(hw.cpu, "Ryzen Mobile Processor") != NULL, "mock_rd: /proc/cpuinfo");
     CHECK(!hw.has_asusctl && !hw.has_nvidia_smi && hw.has_kbd_led && hw.has_fan_curve,
           "mock_rd: host daemons disabled, mock sysfs capabilities detected");
     CHECK(hw.ppt_mode == HW_PPT_RYZEN_SMU && hw.smu_limits_live,
@@ -870,7 +870,7 @@ static void check_sys_path_edges(void)
                  base);
         CHECK(strlen(deep) > 270, "sys_deep: mock root exceeds 256 bytes");
         ut_mkdir_p(deep);
-        build_mock_fa608(deep, false, true);
+        build_mock_tuf(deep, false, true);
         setenv("CTRON_SYSFS_ROOT", deep, 1);
 
         hw_state_t hw;
@@ -919,7 +919,7 @@ static void check_mock_sysfs_control_and_cmds(void)
     if (old_cfg)
         snprintf(saved_cfg, sizeof saved_cfg, "%s", old_cfg);
 
-    build_mock_fa608(root, true, false);
+    build_mock_tuf(root, true, false);
     /* Remove the asusd RON files for the pure-sysfs write/round-trip test so
      * exported snapshots contain only sysfs-writable fields (asusctl is
      * intentionally disabled under CTRON_SYSFS_ROOT). */

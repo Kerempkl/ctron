@@ -29,7 +29,7 @@
   test, full tuitest, --status, --doctor); "Layout of the code"
   gained main.c/telem.c/daeboard.c; stray space in
   "( SECURITY.md Phase 3)".
-- HARDWARE.md: FA608PP rows (EN+TR) record the 7.3.1-cachyos
+- HARDWARE.md: ASUS TUF A-series rows (EN+TR) record the 7.3.1-cachyos
   re-verification (2026-11-19).
 - docs/tui-{fan,power,telem}.png re-shot with the current build;
   pixel-stat-compared against the 10-30 set (same layout, fresh
@@ -54,7 +54,7 @@
 - L3: all three apply kinds carry partial state inside their single
   completion line (ok / some fields FAILED + N failed / N step(s)
   failed).
-- AUDIT.md is now fully processed except I2 (Arcioth field items).
+- AUDIT.md is now fully processed except I2 (Hyprland tester field items).
 
 ## 2026-11-17 — audit J closed: atomic config writes (J1) + documented last-writer-wins (J2)
 
@@ -312,7 +312,7 @@
   staging looked like an explicit edit and echoed the old ceiling back
   (combo test: global 2200 + CCD1 2000 left CCD2 at the stale 2401);
   fix: the per-core write set is captured BEFORE any write runs.
-- Live-verified on FA608PP (real writes, everything restored): SPL
+- Live-verified on ASUS TUF A-series (real writes, everything restored): SPL
   stage lights ● + "will write:" with stale PPT reads; per-core
   stage → apply → exact read-back (quiet-clamped case included) →
   restore; global+CCD1 order proof stable across seconds. External
@@ -827,7 +827,7 @@
 ## 2026-10-28 — perf: FAZ 4/16 closed with evidence (no background thread)
 
 - The conditional "nvidia-smi background sampler" item is decided by
-  field measurement (FA608PP, driver 615.71, the exact query ctron
+  field measurement (ASUS TUF A-series, driver 615.71, the exact query ctron
   runs): baseline p50 20.6 / p95 30.3 ms; under REAL NVENC 4K60
   encoder load (75 % util · 77 W) p50 28.9 / p95 32.3 ms; under GL
   graphics stress (86 % util · 85 W) p50 21.2 / p95 24.4 ms —
@@ -984,7 +984,7 @@
   permanently 0xFF on Dragon Range — proven by correlation: the only
   live power field (offset 28) tracks gfx busy 0–10 W while the
   package swings 7–27 W. **CPU power via gpu_metrics is a NO-GO on
-  FA608PP** (RAPL stays root-only; sensor item ⑦ closed as
+  ASUS TUF A-series** (RAPL stays root-only; sensor item ⑦ closed as
   not-honestly-readable). The one live slice is gfx power:
   `hw_metrics_gfx_mw` (signature-gated, range-checked, unit-tested)
   shows "gfx rail 10.0 W" beside the APU PPT explainer.
@@ -1299,7 +1299,7 @@
 
 ## 2026-10-26 — build: flake.nix added (nix build + nix develop)
 
-- v1 had a flake, v2 never did; Arcioth built via `nix-shell -p gcc
+- v1 had a flake, v2 never did; Hyprland tester built via `nix-shell -p gcc
   pkg-config notcurses gnumake --run make`. The flake makes that
   permanent: `packages.<sys>.ctron` (+ `default`) as a plain-Makefile
   stdenv derivation installing build/ctron, and a devShell carrying
@@ -1309,7 +1309,7 @@
   version move together).
 - Honest limit: this machine has no nix — the flake is NOT
   build-verified here (and the retired v1 copies no longer carry one
-  to copy from). FA507NVR checklist (Arcioth): `nix build`,
+  to copy from). ASUS TUF A-series (Hyprland) checklist (NixOS/Hyprland): `nix build`,
   `nix develop` + `make`, generate + commit `flake.lock` on first
   run. NEXT.md FAZ 1 item 3 stays open until then.
 
@@ -1332,7 +1332,7 @@
   the first; empty array fails honestly). New disp_hypr_test_parse
   seam mirrors disp_kde_test_parse.
 - Verified: make 0 warnings, unit green, live single-monitor
-  regression identical (165 Hz, 60/165 modes on FA608PP). Live
+  regression identical (165 Hz, 60/165 modes on ASUS TUF A-series). Live
   two-monitor proof (HDMI-A-1) moved to the FAZ 2 field-test items.
 
 ## 2026-10-26 — release: v0.3.1 (PATCH — security chain)
@@ -1359,7 +1359,7 @@
   or a denied sudo rule falls through to the existing candidates
   (/usr/bin → /usr/sbin → bare), so there is no configuration and no
   behaviour change on machines without the wrapper (inert on the
-  FA608PP today — the wrapper is not installed there yet).
+  ASUS TUF A-series today — the wrapper is not installed there yet).
 - `ctrl_ppt_wrapper_cmd` exported pure + unit-tested (bare-int mW
   mapping, default path); SECURITY.md §4.1/§4.3 updated to the probe
   reality. make 0 warnings, unit + tuitest green. **FAZ 3 is now
@@ -1384,7 +1384,7 @@
   §4.3 is the stricter three-integers wrapper, which needs the small
   ctrl_ppt_ryzen_cmd probe follow-up now tracked as NEXT.md FAZ 3
   item 12 before ctron itself can use it; §4.4 documents NixOS
-  store-path instability (FA507NVR unverified);
+  store-path instability (ASUS TUF A-series (Hyprland) unverified);
   §4.5 is the install verification checklist. Live-checked: both asus
   fan hwmons (`asus`, `asus_custom_fan_curve`) resolve under
   /sys/devices/platform/asus-nb-wmi/*, so the tee rule family covers
@@ -1532,7 +1532,7 @@
 - NEXT.md is now roadmap-only: version policy, FAZ 1 maintenance &
   honesty (S_SNAPSHOT provenance reword from the 10-18 probe,
   HARDWARE.md `--default` footgun note, flake.nix), FAZ 2 field-test
-  debt (FA507NVR live tests, FA608PP CCD/OCCT field tests,
+  debt (ASUS TUF A-series (Hyprland) live tests, ASUS TUF A-series CCD/OCCT field tests,
   multi-monitor parsing, Hyprland TUI mouse), FAZ 3 security hardening
   (ut_priv_write fork+execve, ut_exec_argv migration, pidfile O_EXCL
   audit, sudoers doc), mini telemetry graphs parked with a scope
@@ -1784,7 +1784,7 @@
   clean error if neither exists). Short-lived headless CLI calls are
   gone before anyone can press the key twice, so `pgrep -x ctron`
   effectively targets the TUI.
-- FA608PP wiring done live: `ctron.desktop` `Exec` now points at the
+- ASUS TUF A-series wiring done live: `ctron.desktop` `Exec` now points at the
   toggle (absolute path), sycoca refreshed — the kglobalshortcutsrc
   binding is untouched (same desktop id, no re-login needed). Both
   branches verified: close branch with a dummy `ctron`-named process
@@ -1837,7 +1837,7 @@
   Fallback to per-node writes only if the batch fails. 4 s → 0.1 s.
 - ctrl_fan_write gains a session latch: after the first total sysfs
   failure (no hwmon sudoers rule), subsequent writes skip straight
-  to asusctl — ~4 s saved per apply on the FA608PP.
+  to asusctl — ~4 s saved per apply on ASUS TUF A-series.
 - profile_import's freq re-assert only replays steps that SUCCEEDED:
   a clamped first write can't be healed by retrying, it just burned
   another round of wait sleeps.
@@ -2031,7 +2031,7 @@
   package power hit 80 W. Diagnosis: the legacy nb-wmi nodes accept
   writes (readback shows them) but the SMU ignores them; the official
   asus-armoury attributes report ppt_* (and nv_*) "unavailable"
-  (ENODEV) on FA608PP — firmware owns the power budget. `ryzenadj`
+  (ENODEV) on ASUS TUF A-series — firmware owns the power budget. `ryzenadj`
   (SMU mailbox, /dev/mem as root — verified working, limits pinned at
   40 W under load) is the only effective interface here.
 - Landed: `hw->ppt_mode` probe at init (armoury current_value →
@@ -2060,7 +2060,7 @@
 
 ## 2026-10-08 — fan enable, and settings that did not do what they said
 
-- Custom fan curves use the kernel values: write `1` to apply the curve, `2` for factory auto. A read of `2` is off. `0` was rejected, so the old "off" write did nothing and "on" selected automatic. The enable write is checked, and a verified curve includes the enable read-back. On the FA507NVR both curves read `2`, so `--status` now prints `(off)`.
+- Custom fan curves use the kernel values: write `1` to apply the curve, `2` for factory auto. A read of `2` is off. `0` was rejected, so the old "off" write did nothing and "on" selected automatic. The enable write is checked, and a verified curve includes the enable read-back. On ASUS TUF A-series (Hyprland) both curves read `2`, so `--status` now prints `(off)`.
 - Settings "no sudo" skips the `sudo -n tee` fallback. "GPU temp (nvidia-smi)" is honoured, and the query is skipped while the NVIDIA display function's `runtime_status` is `suspended` or `suspending`.
 - `--gpu-clock` uses `command -v nvidia-smi` instead of `/usr/sbin/nvidia-smi`.
 - Mode steps split on commas that start a command, so `ppt 45,55,55` and fan-curve csv survive.
@@ -2084,7 +2084,7 @@
 
 ## 2026-10-06 — docs: CCD disable vs CPU boost ceilings (BIOS works, runtime does not)
 
-- Three-run freq-watch comparison on the FA608PP (GPU 114 W): 16 cores
+- Three-run freq-watch comparison on ASUS TUF A-series (GPU 114 W): 16 cores
   sawtooth 4.3-5.4 GHz under load; CCD2 offlined via /sys clamps to
   the nominal 2500 MHz at the 95 °C soft limit — the firmware keeps
   budgeting power for 16 cores regardless of runtime offlining; CCD2
@@ -2155,7 +2155,7 @@
   boost / temp target via nb-wmi) apply without any observable effect.
   The working lever is the core-clock lock: `nvidia-smi -lgc
   <mhz>,<mhz>`, reset via `-rgc`.
-- Probes (RTX 5070 Laptop, driver 615.71.09): `-lgc` and `-rgc` both
+- Probes (NVIDIA RTX (laptop) Laptop, driver 615.71.09): `-lgc` and `-rgc` both
   rc=0 ("All done"); a 1400 lock pins the core clock at 1395 MHz
   (driver clock grid) even with a light load running. The
   applications-clocks QUERIES are deprecated on this driver and the
@@ -2170,7 +2170,7 @@
   `gpu_mhz_max` (3090 here) is read once at init. New `gpu-clock
   <mhz|reset>` command key → CLI `--gpu-clock`, modes and .ctr
   profiles; `MS_GPUCLOCK` drift bit. `--nv-boost` / `--nv-temp` keys
-  stay (FA507NVR may behave differently) but gained read-back
+  stay (ASUS TUF A-series (Hyprland) may behave differently) but gained read-back
   verification: a mismatch now logs "written (read-back mismatch —
   may be stale or platform-owned)" instead of a bare ok.
 - Privilege note: the lock needs a sudoers rule for the REAL path
@@ -2211,7 +2211,7 @@
 
 - The TUF's M4 key emits scancode `0x26` → `KEY_PROG3` → XKB
   `XF86Launch3`; KDE's shortcut picker shows it as **"Launch (3)"**.
-  Verified on FA608PP with evtest (user capture) + kglobalaccel D-Bus;
+  Verified on ASUS TUF A-series with evtest (user capture) + kglobalaccel D-Bus;
   the binding is registered and persisted in `kglobalshortcutsrc`
   (final activation check pending a re-login).
 - HARDWARE.md gained an EN + TR notes bullet and README a short
@@ -2304,7 +2304,7 @@
   warning-free rule is a rule) and `_GNU_SOURCE redefined` in
   test_core.c (the Makefile already passes -D_GNU_SOURCE). Fixed with
   precision specifiers / an include guard; semantics unchanged. The
-  NixOS gcc on FA507NVR should be silent again too.
+  NixOS gcc on ASUS TUF A-series (Hyprland) should be silent again too.
 
 ## 2026-10-02 — topbar focus chips: fit + legibility
 
@@ -2338,7 +2338,7 @@
   profile or -1), unit-tested: source selection, off/unknown, armed
   on the other source only, conflict rule. No new sysfs/D-Bus reads —
   the state was already refreshed per live pass.
-- Dormant on FA608PP (both takeovers off since 10-01 by choice); live
+- Dormant on ASUS TUF A-series (both takeovers off since 10-01 by choice); live
   conflict could not be exercised without re-arming the takeover, so
   the path is covered by unit tests + review only.
 
@@ -2383,7 +2383,7 @@
   unit-tested: SMT pairs/two CCDs, SMT-off, no-L3, offline sibling,
   >2 threads.
 - Harness: the corefreq flow now also asserts the CCD headers + core
-  cells on the FA608PP (passes; the overlay opened in core mode).
+  cells on ASUS TUF A-series (passes; the overlay opened in core mode).
 - Follow-up round (user feedback): CCDs render as side-by-side
   COLUMNS (cores stacked under their header, like two chips), and a
   real truncation bug got its root fix — `ui_trunc` counted BYTES
@@ -2417,7 +2417,7 @@
 - Verified: warning-free `make`, `make test`, `make tuitest` (incl.
   the corefreq overlay flows). Real privileged writes could not be
   exercised: passwordless `sudo -n tee` is currently unavailable on
-  FA608PP (pre-existing — the old installed binary fails identically
+  ASUS TUF A-series (pre-existing — the old installed binary fails identically
   with a clean "command failed"); the TUI toast/log will show FAILED
   writes until sudoers allows it again.
 
@@ -2508,7 +2508,7 @@
 - CLI: `ctron --ac-profile off|quiet|balanced|performance` and
   `--battery-profile ...`; the shared command table means modes.ini
   steps and .ctr profiles accept `ac-profile off` too.
-- Verified live on FA608PP: off (flag false, platform profile
+- Verified live on ASUS TUF A-series: off (flag false, platform profile
   untouched), balanced on both sides, invalid value rejected, original
   config restored byte-identically. `make` warning-free, unit + TUI
   tests green.
@@ -2534,7 +2534,7 @@
   appends `freq core N M` lines for every core capped below the
   aggregate, so applying a profile restores per-core setups. CLI
   accepts `ctron --freq core 4 3000` (multi-token join).
-- Verified on FA608PP (kernel 6.18-lts): warning-free build, unit +
+- Verified on ASUS TUF A-series (kernel 6.18-lts): warning-free build, unit +
   TUI tests green (new corefreq flow: open/stage/revert/close without
   writing), live `--freq core 4 3000` → sysfs 3000000 → restored to
   5386, invalid core id rejected cleanly.
@@ -2563,7 +2563,7 @@
 - Verified: warning-free build, `make test`, `make tuitest` all
   green; installed.
 
-## 2026-09-28 — FA608PP re-verified on 6.18-lts
+## 2026-09-28 — ASUS TUF A-series re-verified on 6.18-lts
 
 - User switched kernels (7.2 → 6.18.52-1-cachyos-lts). Re-ran the
   full chain: clean warning-free build, `make test`, `make tuitest`
@@ -2572,7 +2572,7 @@
   asus_custom_fan_curve + asus hwmons, armoury attrs, asusctl,
   platform_profile, amd-pstate active with per-CPU EPP (ceiling
   negotiates 5353/5386 MHz), k10temp, nvidia-smi, BAT1 threshold,
-  KDE Hz backend. HARDWARE.md FA608PP row now lists both kernels.
+  KDE Hz backend. HARDWARE.md ASUS TUF A-series row now lists both kernels.
   Environmental note (not kernel): `sudo -n` reported unavailable in
   this boot — writes still succeed via the asusctl/sysfs tiers.
 
@@ -2591,7 +2591,7 @@
   ACT-id collision regression) and the Write click must apply the
   curve (real no-op re-write; needs the TUI's usual privileges).
 - `make tuitest` target; `make test` stays fast. Three consecutive
-  runs green on FA608PP.
+  runs green on ASUS TUF A-series.
 
 ## 2026-09-27 — fan-editor buttons fixed (ACT id collision)
 
@@ -2615,7 +2615,7 @@
   gpu 8/8` on a real mismatch (this hwmon is not stale-cache-prone,
   unlike nb-wmi PPT). The write loop's last-point padding moved into
   a shared `fan_point()`, so write and verify compare the same
-  values. CLI path verified live with a no-op re-apply on FA608PP.
+  values. CLI path verified live with a no-op re-apply on ASUS TUF A-series.
 - New `ui_flash()`: before long operations (fan write/preset, profile
   apply, mode bundle, POWER apply) the telemetry log row immediately
   shows "applying..." with a synchronous render — no more frozen-UI
@@ -2657,7 +2657,7 @@
   window, so one clamped core (often cpu0) cannot cap the display or
   the clamps. Every poll follows the kernel; Apply / profile / mode
   refreshes inherit it.
-- Findings on FA608PP: the **quiet platform profile** holds the
+- Findings on ASUS TUF A-series: the **quiet platform profile** holds the
   ceiling at the base clock (2401 MHz) regardless of EPP — on battery
   or not. Balanced/Performance widen it to 5386 MHz within ~3 s.
   Nothing userspace can do raises scaling above cpuinfo; to exceed
@@ -2682,7 +2682,7 @@
   too: `set SPL (sustained) (15–90): 65_`.
 - Help view (POWER section) documents `t`.
 - `make` warning-free on the ctron side, `make test` ok, installed to
-  `~/.local/bin/ctron`, `--status` live on FA608PP.
+  `~/.local/bin/ctron`, `--status` live on ASUS TUF A-series.
 
 ## 2026-09-24 — POWER apply toast (what changed, in colour)
 
@@ -2719,7 +2719,7 @@
   press; the warning state resets on apply/revert. Works from any
   panel, not just the POWER view.
 - `make` warning-free (ctron side), `make test` ok, installed to
-  `~/.local/bin/ctron`, `--status` live on FA608PP.
+  `~/.local/bin/ctron`, `--status` live on ASUS TUF A-series.
 
 ## 2026-09-24 — POWER view follow-ups (critique fixes)
 
@@ -2743,8 +2743,8 @@
   ok/FAILED summary; the cpu-clock row skips the no-op privileged
   write when no limit is set and staging equals the cpuinfo max.
 - `make` warning-free outside `editor_daeboard.c` (its warnings came
-  with the daeboard ship, left for the FA507NVR line); `make test` ok;
-  `--status` live on FA608PP.
+  with the daeboard ship, left for ASUS TUF A-series (Hyprland) line); `make test` ok;
+  `--status` live on ASUS TUF A-series.
 
 ## 2026-09-23 — daeboard editor
 
@@ -2772,7 +2772,7 @@
 - Key landscape: 'l' remains the workspace LIGHT switch, so staging is
   h / ← → / Enter / Space; ESC remains the settings-overlay key, so
   revert is 'r'. CLI and the CONTROLS panel are unchanged.
-- `make` warning-free, `make test` ok, `--status` live on FA608PP.
+- `make` warning-free, `make test` ok, `--status` live on ASUS TUF A-series.
   Interactive TUI field-test on a real terminal still pending.
 
 ## 2026-09-23 — CPU clock limit row in the POWER view
@@ -2783,7 +2783,7 @@
   the live `scaling_max_freq`; `--` when unknown. CLI `--freq` already
   existed; this is the missing TUI counterpart.
 
-## 2026-09-22 — battery watts on FA507NVR
+## 2026-09-22 — battery watts on ASUS TUF A-series (Hyprland)
 
 - `--status`, `--watch`, and the LIVE strip show battery power.
   `power_now` when present, otherwise `current_now` × `voltage_now`.
@@ -2846,21 +2846,21 @@
 - CONTROLS → Refresh row opened on the first mode (60) regardless of the
   live rate. It now starts on the mode closest to `hz_cur` (e.g. 165).
 
-## 2026-09-21 — tr_TR locale fix (Kerempkl, FA608PP)
+## 2026-09-21 — tr_TR locale fix (Kerempkl, ASUS TUF A-series)
 
 - TUI pinned `LC_NUMERIC` to "C" after `setlocale(LC_ALL, "")`. Under
   tr_TR (decimal comma) `strtod("59.87")` returned 59, so the refresh list
   became [59,60,164,165] and `--hz`/TUI refresh applied "59 Hz" → FAILED.
   Verified in a tr_TR pty: TUI Enter switches 165→60 and back.
 
-## 2026-09-20 — FA507NVR / Hyprland 0.55
+## 2026-09-20 — ASUS TUF A-series (Hyprland) / Hyprland 0.55
 
 - Hyprland backend parses `hyprctl monitors -j` **array** JSON (`name`, `refreshRate`, `availableModes`; no `currentMode` wrapper).
 - `set_hz` uses `hyprctl eval 'hl.monitor({...})'` (0.55 Lua). `keyword monitor` is a no-op and was reported as success. Position/scale copied from JSON. Legacy keyword kept as fallback.
 - `--hz 60` / `--hz 144` verified on eDP-1, restored 144.
 - PPT stale `5` prints `--` (was `0`).
-- `make test` / `--doctor` / `--status` on NixOS 26.05 FA507NVR.
+- `make test` / `--doctor` / `--status` on NixOS 26.05 ASUS TUF A-series (Hyprland).
 
 ## 2026-09-19 — ctron v2 (Kerempkl)
 
-Modular TUI + CLI. See `README.md` / `PLAN.md`. Target FA608PP / KDE.
+Modular TUI + CLI. See `README.md` / `PLAN.md`. Target ASUS TUF A-series / KDE.

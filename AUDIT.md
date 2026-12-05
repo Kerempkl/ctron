@@ -278,7 +278,7 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   `clang --analyze` sıfır bulgu).*
 - [x] **D6. Yaz-sonrası geri-okuma** — kscreen-doctor/Hyprland exit-0
   durmadan-yapmaz; integer refresh `@60` (kural 4). *Yeni display
-  backend'inde (Arcioth) kural tekrarlanır.*
+  backend'inde (Hyprland) kural tekrarlanır.*
 - [x] **D7. `asusd.ron` ayrıştırıcısı** — fallback tam-dosya okuma
   (5bbaa46) sonrası format: alan eksik/tip değişirse? *Denetim 11-17:
   mevcut test (check_asusd_ron_parse) silahlı/kapalı/anahtarsız/
@@ -435,8 +435,8 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
 - [x] **I1. PATH/secure_path** — nvidia-smi mutlak yol çözümü (sudo reset),
   ryzenadj bare-name fallback, merged-usr /usr/sbin→bin tek-dosya dersi;
   NixOS read-only denetimi kırıcı yok (10-31).
-- [ ] **I2. Kalan NixOS/Arcioth saha** — flake `nix build` ilk doğrulama,
-  sudoers extraRules, ryzenadj secure_path testi, FA507NVR canlı dörtlüsü,
+- [ ] **I2. Kalan NixOS/Hyprland saha** — flake `nix build` ilk doğrulama,
+  sudoers extraRules, ryzenadj secure_path testi, TUF A-series (Hyprland) canlı dörtlüsü,
   Hyprland mouse. (Saha maddeleri; NEXT.md ile senkron.)
 - [x] **I3. Kernel sürüm kayması** — *Denetim 11-17: ctron perf PMU
   kullanmıyor (per-core proxy = /proc/stat util%+MHz — kernel-sürüm

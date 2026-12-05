@@ -1137,7 +1137,7 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
         order[grp_pos[g]++] = i;
     }
 
-    /* 2-CCD side-by-side (e.g. FA608PP: CCD1 c0..c7 left, CCD2 c8..c15 right) */
+    /* 2-CCD side-by-side (e.g. 16-core dual-CCD: CCD1 c0..c7 left, CCD2 c8..c15 right) */
     if (nccd == 2 && w >= 72) {
         int gap = w >= 100 ? 4 : 3;
         int col_w = (w - gap) / 2;
@@ -1194,7 +1194,7 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
         }
     }
 
-    /* Single-CCD (e.g. FA507NVR: 8 cores in 2 rich columns when wide) */
+    /* Single-CCD (e.g. 8-core single-CCD: 8 cores in 2 rich columns when wide) */
     if (nccd == 1) {
         bool named = (hw_ccd_temp_c(hw, 0) >= 0);
         dt_ccd_hdr(n, x, y, w, 0, hw, named);

@@ -13,7 +13,7 @@
 int hw_cpu_list_parse(const char *s, int *ids, int max);
 
 /* collapse the board name some ASUS firmware repeats in DMI
- * product_name ("… FA608PP_FA608PP"); pure, unit-tested */
+ * product_name ("… MODEL_MODEL"); pure, unit-tested */
 void hw_sanitize_model(const char *in, char *out, size_t n);
 
 /* telemetry source parsers — pure, unit-tested. */
@@ -198,7 +198,7 @@ int hw_gpu_temp_allowed(int pref_on, const char *runtime_status);
  *   ARMOURY    asus-armoury firmware-attributes current_value (official)
  *   RYZEN_SMU  native /sys/kernel/ryzen_smu_drv MP1 mailbox + pm_table read-back
  *   RYZENADJ   sudo -n ryzenadj SMU mailbox fallback
- *   LEGACY     asus-nb-wmi sysfs (accepted but ignored on FA608PP) */
+ *   LEGACY     asus-nb-wmi sysfs (accepted but ignored on some ASUS TUF models) */
 typedef enum {
     HW_PPT_LEGACY = 0,
     HW_PPT_ARMOURY,

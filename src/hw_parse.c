@@ -78,7 +78,7 @@ int hw_kbd_from_name(const char *s)
 /* ---- formatters & sanitizers ----------------------------------------- */
 
 /* Some ASUS firmware repeats the board name in DMI product_name
- * ("ASUS TUF Gaming A16 FA608PP_FA608PP"); collapse the duplicated
+ * ("ASUS TUF Gaming A-series MODEL_MODEL"); collapse the duplicated
  * trailing token. Pure, unit-tested. */
 void hw_sanitize_model(const char *in, char *out, size_t n)
 {
@@ -593,7 +593,7 @@ int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
     if (op_tctl) *op_tctl = 0;
 
     /* CODENAME_RAPHAEL (20) + IF_VERSION_11 (2): Zen 4 Dragon Range / Raphael
-     * (e.g. Ryzen 9 8940HX on FA608PP). MP1 opcodes verified against
+     * (e.g. dual-CCD Ryzen on ASUS TUF A-series). MP1 opcodes verified against
      * ryzenadj v0.19.0 FAM_RAPHAEL + ryzen_smu smu.c MP1_DETECT. */
     if (codename == 20 && mp1_if_ver == 2) {
         if (op_spl)  *op_spl  = 0x4fu;
@@ -603,8 +603,8 @@ int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
         return 0;
     }
 
-    /* Cezanne (14, IF_VERSION_12 = 3) and Rembrandt (11, e.g. Ryzen 7 7435HS
-     * on FA507NVR), Phoenix (21), HawkPoint (24) (IF_VERSION_13 = 4). */
+    /* Cezanne (14, IF_VERSION_12 = 3) and Rembrandt (11, e.g. single-CCD Ryzen
+     * on ASUS TUF A-series), Phoenix (21), HawkPoint (24) (IF_VERSION_13 = 4). */
     if ((codename == 14 && mp1_if_ver == 3) ||
         ((codename == 11 || codename == 21 || codename == 24) &&
          mp1_if_ver == 4)) {
@@ -658,7 +658,7 @@ static int pm_read_lim_int(const unsigned char *pm, size_t off,
  *     0x068 = SOCKET_POWER (package W), 0x0bc = VDDCR_VDD (V),
  *     0x0d0 = VDDCR_SOC (V), 0x4a8 = CORE_POWER[16] (W),
  *     0x4e8 = CORE_VOLTAGE[16] (V), 0x528 = CORE_TEMP[16] (°C) —
- *     all live-verified on FA608PP Ryzen 9 8940HX. */
+ *     all live-verified on Dragon Range (ASUS TUF A-series). */
 int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
                           size_t pm_len, hw_smu_pm_t *out)
 {

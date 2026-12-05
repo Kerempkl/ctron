@@ -40,7 +40,7 @@ Aşağıdaki her madde doğrudan koddan doğrulanmıştır; `ctron`'un çekirdek
 
 ### 1.3. Çok satırlı sysfs/procfs dosyalarının tek satır (`ut_read_file`) okunması
 - **Kanıt:** `ut_read_file()` (`src/util.c:24-39`) yalnızca ilk satırı okur.
-  - `src/hw.c:1158`: `pp_dpm_sclk` dosyası `ut_read_file()` ile okunup `hw_parse_pp_dpm()`'ye veriliyor. Dosya çok satırlıdır (`0: 400Mhz\n1: 600Mhz *\n2: 2200Mhz\n`). **Canlı kanıt (2026-11-23, FA608PP):** `./build/ctron --status` çıktısında `iGPU busy : 58 %` basılıp `· sclk DPM 2/3 @ 600 MHz` satırı tamamen düşüyor; çünkü aktif `*` işareti 2. satırda.
+  - `src/hw.c:1158`: `pp_dpm_sclk` dosyası `ut_read_file()` ile okunup `hw_parse_pp_dpm()`'ye veriliyor. Dosya çok satırlıdır (`0: 400Mhz\n1: 600Mhz *\n2: 2200Mhz\n`). **Canlı kanıt (2026-11-23, ASUS TUF A-series):** `./build/ctron --status` çıktısında `iGPU busy : 58 %` basılıp `· sclk DPM 2/3 @ 600 MHz` satırı tamamen düşüyor; çünkü aktif `*` işareti 2. satırda.
   - Ek not: `src/hw.c:607` `sscanf(line, "%d: %dMHz", ...)` büyük `H` bekliyor, gerçek amdgpu sysfs çıktısı küçük `h` (`400Mhz`) basıyor — `sscanf` iki `%d`'yi doldurduğu için şans eseri `2` dönüyor; format `Mhz`/`MHz` bağımsız temizlenmeli.
   - `src/hw.c:1107`: `/proc/pressure/{cpu,memory,io}` de `ut_read_file()` ile okunuyor; `hw_parse_psi()` (`src/hw.c:868`) ve birim testi (`tests/test_core.c:1259`) çok satırlı (`full` üstte, `some` altta) varsayar — şu an Linux'un `some`'ı ilk satıra koyması sayesinde tesadüfen çalışıyor.
 - **Çözüm:** Her iki yerde `ut_read_file_all()` kullan; `hw_parse_pp_dpm` birim eşleşmesini büyük/küçük harf bağımsız yap.
@@ -116,7 +116,7 @@ Kodun uzun ömürlü, başkalarının katkı verebileceği ve güvenle denetlene
 ### 2.2. `udev` + `tmpfiles.d` (`contrib/`) ile `sudo` yüzeyini küçült + FAN yazımını hızlandır
 
 > **[TAMAMLANDI: `v0.14.0` — `contrib/99-ctron.rules` + `contrib/ctron.tmpfiles.conf`, öngörülen mekanizma düzeltilerek.]**
-> Ölçüm (FA608PP, kernel 7.3.1, systemd 262): udev'in `GROUP=`/`MODE=`
+> Ölçüm (ASUS TUF A-series, kernel 7.3.1, systemd 262): udev'in `GROUP=`/`MODE=`
 > anahtarları yalnız `/dev` düğümüne uygulanır, sysfs öznitelikleri
 > `root:root` kalır (`/dev/rtc0` root:clock 0660 ↔ `/sys/class/rtc/rtc0/*`);
 > ayrıca `systemd-tmpfiles-setup` 2.2 sn'de biter, `asus_wmi` 5.1 sn'de
@@ -224,7 +224,7 @@ Bir projeyi GitHub'da dışarıdan bakan bir mühendisin gözünde "profesyonel"
 
 ### 4.2. Eksik paketleme & masaüstü artefaktları (`man/`, `completions/`, `contrib/`) — **[TAMAMLANDI: `v0.14.0`]**
 
-*`man/ctron.1`, `completions/` (bash, zsh, fish; `make comptest`), `contrib/` altında `ctron-ppt`, `sudoers.ctron.example`, `ctron.desktop`, `PKGBUILD` ve 2.2'nin iki dosyası. Kalan: `flake.lock` (Arcioth).*
+*`man/ctron.1`, `completions/` (bash, zsh, fish; `make comptest`), `contrib/` altında `ctron-ppt`, `sudoers.ctron.example`, `ctron.desktop`, `PKGBUILD` ve 2.2'nin iki dosyası. Kalan: `flake.lock` (NixOS).*
 - **`man/ctron.1`:** Bayraklar, çıkış kodları, ortam değişkenleri (`CTRON_CONFIG`, `DISPLAY_BACKEND`, `DAEBOARD_BIN`), config dosya yolları ve örnekler.
 - **`completions/`:** `ctron.bash`, `_ctron` (zsh), `ctron.fish` — bayrak tamamlama + dinamik `ctron mode list` / `ctron snapshot list` tamamlaması.
 - **`contrib/`:**
@@ -233,7 +233,7 @@ Bir projeyi GitHub'da dışarıdan bakan bir mühendisin gözünde "profesyonel"
   - `contrib/ctron-ppt` (`SECURITY.md §4.3`'teki 3-tamsayılı sarmalayıcı, çalıştırılabilir gerçek dosya olarak)
   - `contrib/ctron.desktop` (KDE/Hyprland/launcher menüsü için)
   - `contrib/PKGBUILD` (Arch/CachyOS/AUR hazırlığı)
-- **`flake.lock`:** FA507NVR (Arcioth) doğrulamasıyla birlikte `nix build` + `nix flake check` çalışır hale getirilip commit edilmeli.
+- **`flake.lock`:** NixOS/Hyprland doğrulamasıyla birlikte `nix build` + `nix flake check` çalışır hale getirilip commit edilmeli.
 
 ### 4.3. Otomatik CI/CD (`.github/workflows/ci.yml`)
 Şu an repoda hiç CI yok — tüm kalite güvencesi manuel oturum disiplinine dayanıyor. Tek bir hafif GitHub Actions workflow'u her commit/PR'da şunları otomatik kanıtlar:

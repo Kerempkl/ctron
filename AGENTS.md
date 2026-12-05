@@ -1,10 +1,9 @@
 # ctron — Agent Guidelines
 
 Lightweight ASUS laptop control center for Linux. One C binary, one
-dependency (notcurses). Verified machines: ASUS TUF Gaming **A16 FA608PP**
-(Ryzen 9 8940HX + RTX 5070 Max-Q, CachyOS, KDE Wayland, kernels 7.2–7.3
-& 6.18-lts, Kerempkl) and **A15 FA507NVR** (Ryzen 7 7435HS + RTX 4060,
-NixOS, Hyprland 0.55, Arcioth).
+dependency (notcurses). Verified on **ASUS TUF A-series** laptops
+(dual-CCD Ryzen + NVIDIA on Arch-based KDE Wayland, kernels 7.2–7.3
+& 6.18-lts; and single-CCD Ryzen + NVIDIA on NixOS, Hyprland 0.55).
 
 **Before doing anything, read `HANDOFF.md`** (latest session state) and
 `CHANGELOG.md` (release-level changes; full engineering archive lives in
@@ -50,7 +49,7 @@ src/settings.c prefs + hardware persistence (~/.config/ctron/settings.ini)
 src/telem.c    pure sample rings + window/since-reset stats (unit-tested)
 src/daeboard.c optional LED daemon client (AF_UNIX seqpacket socket)
 src/display/   compositor backends behind display_ops_t (kde done,
-               hyprland handed to Arcioth); add one = one file + registry line
+               hyprland handoff); add one = one file + registry line
 src/ui/        Konsept C layout + views; panel_telem_full.c = 5 Telemetry view
                (SECTIONS[] registry: section add/move = one line there);
                editor_corefreq.c = the CORE LIMITS grid, shared by 1 Power
@@ -97,7 +96,7 @@ contrib/       PKGBUILD, launcher entry, privilege helpers (SECURITY.md 4.6)
 9. **udev `GROUP=`/`MODE=` do not touch sysfs.** They apply to the
    `/dev` node only; a permission grant on sysfs is a `RUN` `chgrp`/
    `chmod` or a tmpfiles `z` line. The ASUS nodes also appear after
-   `systemd-tmpfiles-setup` has run (measured on FA608PP: 2.2 s vs
+   `systemd-tmpfiles-setup` has run (measured on ASUS TUF A-series: 2.2 s vs
    5.1 s), hence the two-file design in `contrib/`.
 
 ## Build & verify

@@ -15,7 +15,7 @@ body:
     attributes:
       label: Laptop model
       description: As printed by `ctron --status` on the first line.
-      placeholder: ASUS TUF Gaming A16 FA608PP
+      placeholder: ASUS TUF Gaming A-series
     validations:
       required: true
   - type: input
@@ -23,7 +23,7 @@ body:
     attributes:
       label: Distribution and kernel
       description: "From `/etc/os-release` and `uname -r`."
-      placeholder: CachyOS, kernel 7.3.1-1-cachyos
+      placeholder: Arch / Fedora / NixOS, kernel 6.18+
     validations:
       required: true
   - type: input

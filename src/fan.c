@@ -324,7 +324,7 @@ int fan_raw_is_on(int raw)
     return raw == 1;
 }
 
-/* Compiled-in snapshot of THIS machine's asusd state (FA608PP,
+/* Compiled-in snapshot of reference asusd state (ASUS TUF A-series,
  * /etc/asusd/fan_curves.ron as of 2026-10-17). Provenance (probed
  * 2026-10-18): asusd's own regenerated defaults are GENERIC fallbacks
  * (every profile disabled, a 255 °C sentinel point), so this ron —

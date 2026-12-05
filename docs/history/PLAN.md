@@ -1,13 +1,13 @@
 # ctron v2 — approved plan (2026-09-19)
 
-Hyprland 0.55 on FA507NVR: detect/modes/`set_hz` via `hl.monitor` eval — 2026-09-20. See HANDOFF.md.
+Hyprland 0.55 on ASUS TUF A-series (Hyprland): detect/modes/`set_hz` via `hl.monitor` eval — 2026-09-20. See HANDOFF.md.
 
 Single C binary for ASUS laptops. No-args `ctron` opens a fullscreen TUI;
 any argument (`ctron --status`, `ctron --mode turbo`) runs headless and exits.
 Notcurses is the only build dependency.
 
-Target machine for verification: ASUS TUF Gaming A16 **FA608PP**
-(Ryzen 9 8940HX + RTX 5070 Max-Q, CachyOS, KDE Plasma Wayland, kernel 7.2).
+Target machine for verification: ASUS TUF Gaming A-series **ASUS TUF A-series**
+(AMD Ryzen (Dragon Range) + NVIDIA RTX, CachyOS, KDE Plasma Wayland, kernel 7.2).
 Primary development session: KDE. Hyprland backend is prepared for handoff.
 
 ## File layout
@@ -88,7 +88,7 @@ No writes from the poll loop; writes happen only on user action.
 
 ## PPT limits
 
-No more hardcoded FA507 numbers. Limits come from firmware-attributes
+No more hardcoded ASUS TUF A-series (Hyprland) numbers. Limits come from firmware-attributes
 `min`/`max` files when present; otherwise a generous physical ceiling
 (SPL 15–90 W, SPPT/FPPT 35–120 W) and kernel rejection (EIO) is surfaced
 to the user. Invariant `fppt >= sppt >= spl` kept; presets Q45/B60/P80 kept.
@@ -110,7 +110,7 @@ Waybar sync (parked for later, README roadmap) · wlr-randr/xrandr backends.
 ## Verification
 
 1. `make` compiles warning-free; `make test` passes.
-2. Live on the FA608PP: `--doctor`, `--status` (RPM, GPU °C, PPT, Hz),
+2. Live on ASUS TUF A-series: `--doctor`, `--status` (RPM, GPU °C, PPT, Hz),
    `--watch` observed for a few seconds.
 3. TUI smoke test under a pseudo-tty (opens, renders, quits).
 4. Writers are only exercised when explicitly invoked by the user.

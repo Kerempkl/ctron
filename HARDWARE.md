@@ -20,8 +20,8 @@ ctron depends on four separate layers, so hardware support is
 
 | Device class | Expected | Why |
 |---|---|---|
-| TUF A16 FA608PP (Ryzen 9 + RTX 5070, CachyOS) | ✅ Full — verified on kernels **7.2**, **7.3** and **6.18-lts** | Everything present: armoury limits, fan curves, EPP, k10temp, nvidia-smi, `sudo -n`. On 6.18.52-cachyos-lts (2026-09-28) re-verified end to end: build 0 warnings, `make test` + `make tuitest` green, live status full (amd-pstate ceiling 5353/5386 MHz, custom-curve hwmon, fan write verify, KDE Hz). On 7.3.1-cachyos (2026-11-19) re-verified: build 0 warnings, `make test` + `make tuitest` green, live status + doctor full. One quirk: the Quiet platform profile pins the cpuinfo ceiling to 2401 MHz (kernel behaviour, not a ctron bug). |
-| TUF A15 FA507NVR (Ryzen 7 + RTX 4060, NixOS, Hyprland 0.55) | ✅ Full, two exceptions — verified | No `asus-armoury` → PPT limits fall back to the generic 90/120/120 W ceiling and PPT reads go stale (`--` often); the rest behaves identically. |
+| ASUS TUF A-series (dual-CCD Ryzen + NVIDIA, Arch-based) | ✅ Full — verified on kernels **7.2**, **7.3** and **6.18-lts** | Everything present: armoury limits, fan curves, EPP, k10temp, nvidia-smi, `sudo -n`. On 6.18.52-cachyos-lts (2026-09-28) re-verified end to end: build 0 warnings, `make test` + `make tuitest` green, live status full (amd-pstate ceiling 5353/5386 MHz, custom-curve hwmon, fan write verify, KDE Hz). On 7.3.1-cachyos (2026-11-19) re-verified: build 0 warnings, `make test` + `make tuitest` green, live status + doctor full. One quirk: the Quiet platform profile pins the cpuinfo ceiling to 2401 MHz (kernel behaviour, not a ctron bug). |
+| ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Full, two exceptions — verified | No `asus-armoury` → PPT limits fall back to the generic 90/120/120 W ceiling and PPT reads go stale (`--` often); the rest behaves identically. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, current kernel) | 🟡 Expected to work — untested | Same ASUS WMI stack; scope is TUF, but the software layer is identical. |
 | ASUS + Intel CPU (TUF F15, Dash F15…) | 🟡 Partial | Fan curves, platform profile, panel OD and keyboard come from ASUS WMI → work. But `k10temp` is absent (ctron does not read coretemp → CPU temp `--`), the PPT attributes are AMD-model-specific → PPT rows dead, and Intel pstate has no `cpufreq/boost` file → the CPU boost key does nothing. EPP and the frequency limit work. |
 | ASUS iGPU-only (Vivobook / Zenbook, no dGPU) | 🟡 Narrowed | NV boost/temp `--`, GPU temp `--`, panel OD missing on most models; custom fan-curve WMI absent on many Vivobooks. What remains: EPP, frequency limit, battery limit, platform profile (if present). |
@@ -38,12 +38,12 @@ Notes:
 - **The most common breakage is sudo.** Without asusctl, every write
   falls through to `sudo -n`; on stock Ubuntu / Fedora / NixOS setups
   the write side fails wholesale while reads keep working.
-- **The two verified machines are deliberately different**: FA608PP
-  shows "everything + armoury limits", FA507NVR shows "everything but
+- **The two verified machines are deliberately different**: ASUS TUF A-series
+  shows "everything + armoury limits", ASUS TUF A-series (Hyprland) shows "everything but
   the generic PPT ceiling + stale reads". The gap is exactly the
   kernel / asus-armoury difference.
 - **`amd-pstate-epp` + `power-profiles-daemon` + kernel `7.3.6` `processor_thermal`
-  interactions (FA608PP, kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`,
+  interactions (ASUS TUF A-series, kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`,
   diagnosed & fixed 2026-12-02/03)**: when `power-profiles-daemon` runs alongside
   `asusd` (`CpuDriver: amd_pstate`, `amd_pstate/status = active`), two
   distinct mechanisms can block EPP writes and CPU frequency ceilings:
@@ -61,7 +61,7 @@ Notes:
      `/sys/devices/system/cpu/cpufreq/policyN/boost` (`store_local_boost`),
      leaving global `/sys/devices/system/cpu/cpufreq/boost` at `1` while
      lowering `policy->cpuinfo.max_freq` to CPPC `nominal_freq` (`2401000` kHz
-     on Ryzen 9 8940HX). Additionally, in kernel `7.3.6`
+     on AMD Ryzen (Dragon Range)). Additionally, in kernel `7.3.6`
      `drivers/acpi/processor_thermal.c` (`cpufreq_set_cur_state`), updating
      passive cooling back to `cur_state = 0` (including on suspend/resume while
      `power-saver` is active) writes `(policy->cpuinfo.max_freq * 100) / 100`
@@ -86,7 +86,7 @@ Notes:
   the OEM factory curve. The pre-existing `fan_curves.ron` (seeded
   from the EC at asusd's first init) is the better factory reference;
   do not reset it expecting factory behaviour.
-- **KDE M4 / Armoury Crate key (FA608PP, verified 2026-10-03)**: the key
+- **KDE M4 / Armoury Crate key (ASUS TUF A-series, verified 2026-10-03)**: the key
   emits scancode `0x26` → `KEY_PROG3` → XKB keysym `XF86Launch3`, so the
   KDE shortcut picker shows it as **"Launch (3)"**. Bind it to ctron via
   System Settings → Keyboard → Shortcuts → Add New → Command or Script
@@ -99,7 +99,7 @@ Notes:
   (`make install` puts it in `~/.local/bin`) as the command: a desktop
   shortcut only spawns, so a bare `konsole -e ctron` opened a new
   window per key press; the toggle closes the running ctron instead.
-- **CPU PPT watt & Tctl limits (FA608PP, updated 2026-11-28)**: the legacy nb-wmi
+- **CPU PPT watt & Tctl limits (ASUS TUF A-series, updated 2026-11-28)**: the legacy nb-wmi
   `ppt_*` nodes accept writes (readback echoes them) but the SMU
   ignores them under load, and `asus-armoury` reports `ENODEV`. When the
   `ryzen_smu` DKMS module is loaded (`/sys/kernel/ryzen_smu_drv/`), ctron
@@ -116,7 +116,7 @@ Notes:
   Optional least-privilege hardening: install `contrib/ctron-ppt` at
   `/usr/local/bin/ctron-ppt` + sudoers `NOPASSWD: /usr/local/bin/ctron-ppt`
   (see `SECURITY.md §4.3`).
-- **GPU clock lock (FA608PP, verified 2026-10-04)**: laptop GPU power
+- **GPU clock lock (ASUS TUF A-series, verified 2026-10-04)**: laptop GPU power
   limits are locked (`power.limit` reads `[N/A]`) and the nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` rows apply without any
   observable effect on this machine. The working lever is the core
@@ -127,7 +127,7 @@ Notes:
   `clocks.current.graphics` (every sample must stay at or below the
   lock). Needs a sudoers rule for the real path
   (`/usr/sbin/nvidia-smi`); the persistence-mode warning is cosmetic.
-- **CCD disable vs CPU boost ceilings (FA608PP, measured 2026-10-06)**:
+- **CCD disable vs CPU boost ceilings (ASUS TUF A-series, measured 2026-10-06)**:
   under full GPU load (114 W) the CPU boost ceiling oscillates on its
   own — firmware CPPC management (Dynamic Boost power shift + shared
   heatsink; sawtooth ~4.3-5.4 GHz with the package temp pinned at the
@@ -161,7 +161,7 @@ Notes:
     cores W, `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU W, `0x068` `SOCKET_POWER`
     package W, `0x0bc`/`0x0d0` `VDDCR_VDD`/`VDDCR_SOC` rail voltages,
     `0x4a8` `CORE_POWER[16]`, `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
-    all live-verified on FA608PP Ryzen 9 8940HX via
+    all live-verified on ASUS TUF A-series (Dragon Range) via
     core-pinned load tests; unsupported versions or absent module omit
     the `TEMP`/`PWR`/`VOLT` columns and rail rows honestly); per-core ceilings from
     cpufreq `scaling_max_freq`; per-core NOW utilisation from
@@ -261,8 +261,8 @@ değil, satır satır** belirlenir:
 
 | Cihaz sınıfı | Beklenen durum | Neden |
 |---|---|---|
-| TUF A16 FA608PP (Ryzen 9 + RTX 5070, CachyOS) | ✅ Tam — **7.2**, **7.3** ve **6.18-lts** kernel'lerde doğrulandı | Her şey var: armoury limitleri, fan eğrileri, EPP, k10temp, nvidia-smi, `sudo -n`. 6.18.52-cachyos-lts üzerinde (2026-09-28) uçtan uca yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum tam (amd-pstate tavanı 5353/5386 MHz, custom-curve hwmon, fan yazma doğrulaması, KDE Hz). 7.3.1-cachyos üzerinde (2026-11-19) yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum + doctor tam. Tek tuhaflık: Quiet platform profili cpuinfo tavanını 2401 MHz'e kilitliyor (kernel davranışı, ctron hatası değil). |
-| TUF A15 FA507NVR (Ryzen 7 + RTX 4060, NixOS, Hyprland 0.55) | ✅ Tam, iki istisna — doğrulandı | `asus-armoury` yok → PPT limitleri jenerik 90/120/120 W tavana düşer, PPT okuması sık bayatlar (`--`); geri kalanı birebir aynı çalışır. |
+| ASUS TUF A-series (dual-CCD Ryzen + NVIDIA, Arch-based) | ✅ Tam — **7.2**, **7.3** ve **6.18-lts** kernel'lerde doğrulandı | Her şey var: armoury limitleri, fan eğrileri, EPP, k10temp, nvidia-smi, `sudo -n`. 6.18.52-cachyos-lts üzerinde (2026-09-28) uçtan uca yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum tam (amd-pstate tavanı 5353/5386 MHz, custom-curve hwmon, fan yazma doğrulaması, KDE Hz). 7.3.1-cachyos üzerinde (2026-11-19) yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum + doctor tam. Tek tuhaflık: Quiet platform profili cpuinfo tavanını 2401 MHz'e kilitliyor (kernel davranışı, ctron hatası değil). |
+| ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Tam, iki istisna — doğrulandı | `asus-armoury` yok → PPT limitleri jenerik 90/120/120 W tavana düşer, PPT okuması sık bayatlar (`--`); geri kalanı birebir aynı çalışır. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, güncel kernel) | 🟡 Çalışması beklenir — test edilmedi | Aynı ASUS WMI yığını; kapsam TUF ama yazılım katmanı birebir aynı. |
 | ASUS + Intel CPU (TUF F15, Dash F15…) | 🟡 Kısmi | Fan eğrileri, platform profili, panel OD ve klavye ASUS WMI'den gelir → çalışır. Ama `k10temp` yok (ctron coretemp okumuyor → CPU sıcaklığı `--`), PPT attr'ları AMD modeline özgü → PPT satırları ölü, Intel pstate'te `cpufreq/boost` dosyası yok → CPU boost anahtarı işlevsiz. EPP ve frekans limiti çalışır. |
 | ASUS iGPU-only (Vivobook / Zenbook, dGPU'suz) | 🟡 Daraltılmış | NV boost/sıcaklık `--`, GPU sıcaklığı `--`, panel OD çoğu modelde yok; çok sayıda Vivobook'ta fan eğrisi WMI'sı hiç yok. Kalan: EPP, frekans limiti, batarya limiti, (varsa) platform profili. |
@@ -279,12 +279,12 @@ Notlar:
 - **En yaygın kırılma nedeni sudo'dur.** asusctl'siz makinelerde her
   yazım `sudo -n`'e düşer; standart Ubuntu / Fedora / NixOS kurulumunda
   yazım tarafı topluca başarısız olurken okumalar çalışmayı sürdürür.
-- **İki doğrulanmış makine bilinçli olarak birbirinden farklı**: FA608PP
-  "her şey + armoury limitleri", FA507NVR "her şey ama jenerik PPT
+- **İki doğrulanmış makine bilinçli olarak birbirinden farklı**: ASUS TUF A-series
+  "her şey + armoury limitleri", ASUS TUF A-series (Hyprland) "her şey ama jenerik PPT
   tavanı + bayat okuma" profili çizer. Aradaki fark tam olarak
   kernel / asus-armoury farkıdır.
 - **`amd-pstate-epp` + `power-profiles-daemon` + kernel `7.3.6` `processor_thermal`
-  etkileşimleri (FA608PP, kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`,
+  etkileşimleri (ASUS TUF A-series, kernel `7.3.6-3-cachyos`, `power-profiles-daemon 0.30`,
   2026-12-02/03 teşhis ve çözümü)**: `asusd` ile aynı anda `power-profiles-daemon`
   çalıştığında (`CpuDriver: amd_pstate`, `amd_pstate/status = active`), iki
   ayrı mekanizma EPP yazımlarını ve CPU frekans tavanını kilitleyebilir:
@@ -325,7 +325,7 @@ Notlar:
   eğrisini değil. Önceden var olan `fan_curves.ron` (asusd ilk açılışta
   EC'den aldığı değerler) daha iyi fabrika referansı; fabrika davranışı
   bekleyerek sıfırlamayın.
-- **KDE M4 / Armoury Crate tuşu (FA608PP, 2026-10-03'te doğrulandı)**:
+- **KDE M4 / Armoury Crate tuşu (ASUS TUF A-series, 2026-10-03'te doğrulandı)**:
   tuş `0x26` tarama kodu → `KEY_PROG3` → XKB `XF86Launch3` yollar; KDE
   kısayol seçicisinde **"Launch (3)"** olarak görünür. ctron'a
   bağlamak için: Sistem Ayarları → Klavye → Kısayollar → Yeni ekle →
@@ -339,7 +339,7 @@ Notlar:
   `~/.local/bin`'e koyar): masaüstü kısayolu yalnızca süreç başlatır,
   çıplak `konsole -e ctron` her basışta yeni pencere açıyordu; toggle
   ayaktaki ctron'u kapatır.
-- **CPU PPT watt ve Tctl limitleri (FA608PP, 2026-11-28 güncellendi)**: eski
+- **CPU PPT watt ve Tctl limitleri (ASUS TUF A-series, 2026-11-28 güncellendi)**: eski
   nb-wmi `ppt_*` düğümleri yazımı kabul ediyor ama SMU yük altında yok sayıyor;
   `asus-armoury` ise `ENODEV` dönüyor. `ryzen_smu` DKMS modülü yüklüyken
   (`/sys/kernel/ryzen_smu_drv/`), ctron SPL, SPPT, FPPT ve `--cpu-temp`
@@ -354,7 +354,7 @@ Notlar:
   `mode` uygulamaları her zaman önce platform profilini, ardından SMU
   limitlerini yazar). İsteğe bağlı en-az-yetki sarmalayıcısı için bkz.
   `contrib/ctron-ppt` ve `SECURITY.md §4.3`.
-- **GPU saat kilidi (FA608PP, 2026-10-04'te doğrulandı)**: laptop GPU
+- **GPU saat kilidi (ASUS TUF A-series, 2026-10-04'te doğrulandı)**: laptop GPU
   watt limitleri kilitlidir (`power.limit` = `[N/A]`) ve nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` satırları bu makinede
   gözlemlenebilir etki vermeden uygulanır. Çalışılan manivela çekirdek
@@ -366,7 +366,7 @@ Notlar:
   örnek kilidin altında kalmalı). Gerçek yol için sudoers kuralı
   gerekir (`/usr/sbin/nvidia-smi`); persistence-mode uyarısı
   kozmetiktir.
-- **CCD kapatma vs CPU boost tavanları (FA608PP, 2026-10-06'da
+- **CCD kapatma vs CPU boost tavanları (ASUS TUF A-series, 2026-10-06'da
   ölçüldü)**: tam GPU yükünde (114 W) CPU boost tavanı kendi kendine
   salınır — firmware CPPC yönetimi (Dynamic Boost güç aktarımı +
   paylaşımlı soğutucu; testere ~4,3-5,4 GHz, paket sıcaklığı ~95 °C
@@ -399,7 +399,7 @@ Notlar:
     çekirdek W, `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU W, `0x068` `SOCKET_POWER`
     toplam paket W, `0x0bc`/`0x0d0` `VDDCR_VDD`/`VDDCR_SOC` ray voltajları,
     `0x4a8` `CORE_POWER[16]`, `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
-    tümü FA608PP Ryzen 9 8940HX üzerinde çekirdek-sabitli
+    tümü ASUS TUF A-series (Dragon Range) üzerinde çekirdek-sabitli
     yük testiyle canlı doğrulandı; desteklenmeyen sürümde veya modül
     yokken `TEMP`/`PWR`/`VOLT` sütunları ve ray satırları dürüstçe gizlenir);
     çekirdek başına tavanlar

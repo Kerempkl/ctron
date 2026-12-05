@@ -5,9 +5,23 @@
 
 ---
 
-## Latest session — 2026-12-04 (`v0.16.0` Phase 2B: `CTRON_SYSFS_ROOT` offline test shield, `tui_smoke.py --offline` & `tests/` split)
+## Latest session — 2026-12-06 (GitHub repository metadata & comprehensive `README.md` revamp)
 
-**Antigravity / Kerempkl / FA608PP** — executed Phase 2B of the `v0.16.0`
+**Antigravity / ASUS TUF A-series** — polished the public GitHub presentation of `ctron`:
+
+- **GitHub repository metadata (`Kerempkl/ctron` via `gh repo edit`):** set the repository About description and discovery topics (`linux`, `asus`, `asus-tuf`, `tui`, `cli`, `c`, `notcurses`, `fan-control`, `ryzen`, `nvidia`).
+- **Comprehensive `README.md` revamp & `docs/tui-display.png`:** rewrote `README.md` to cover the entire application cleanly and aesthetically — centered hero header with `flat-square` shields and jump navigation, core engineering principles, full feature matrix, 5-view TUI tour with captioned screenshots across all 5 views (`docs/tui-{fan,power,display,snap,telem}.png`), complete categorized keymap, distro build/install/packaging/systemd-oneshot guides, everyday CLI recipes + Turkish quick start, side-by-side `modes.ini` and `.ctr` snapshot examples, byte-identical `ctron --help` block, exit codes & environment variables, privilege-chain & `ryzen_smu`/cpufreq notes, color-coded compatibility matrix (laptop/OS/CPU/GPU/desktop, generalized to `ASUS TUF A-series`), preserved display-backend & M4-key anchors, architecture tree, test commands, and synced parked roadmap.
+- **Hardware-model generalization across repository & screenshots:** generalized specific laptop/CPU/GPU model codes and tester handles to `ASUS TUF A-series` / architecture family names across source comments (`src/{control,fan,hw_parse}.c`, `src/hw.h`, `src/ui/panel_telem_full.c`), test & offline-smoke fixtures (`tests/test_{hw_parse,snapshots,sysfs_mock}.c`, `scripts/tui_smoke.py`), `.github/ISSUE_TEMPLATE/hardware_report.yml`, `contrib/{99-ctron.rules,ctron.tmpfiles.conf}`, all root & archived markdown docs, and pixel-matched top-left headers on all five `docs/tui-{fan,power,display,snap,telem}.png` screenshots (zero runtime behavior change).
+- **Verification:** `make` (0 warnings), `make test`, `make tuitest-offline`, `make comptest` (3 × 63/63), `make check-version` (`0.15.2`), `make check-help`, zero residual model-code hits across tracked files, and all internal GitHub heading anchors and relative file/image links verified cleanly.
+- **Next:** `v0.16.0` Phase 2C — `.github/workflows/ci.yml` (and commit/push the updated `README.md` when ready).
+
+Signed: **Antigravity** — GitHub metadata & comprehensive `README.md` revamp.
+
+---
+
+## Previous session — 2026-12-04 (`v0.16.0` Phase 2B: `CTRON_SYSFS_ROOT` offline test shield, `tui_smoke.py --offline` & `tests/` split)
+
+**Antigravity / ASUS TUF A-series** — executed Phase 2B of the `v0.16.0`
 roadmap (hermetic offline testing prerequisite for Phase 2C CI/CD):
 
 - **`CTRON_SYSFS_ROOT` mock-root isolation (`src/util.{h,c}`, `src/settings.c`,
@@ -42,7 +56,7 @@ roadmap (hermetic offline testing prerequisite for Phase 2C CI/CD):
     and read-only mock sysfs privilege-denial without `sudo`.
 - **Offline TUI smoke test (`scripts/tui_smoke.py --offline`, `Makefile`
   `tuitest-offline`):**
-  - Added `MockSysfsRoot` (2-CCD 8c/16t FA608PP-like mock `/sys`+`/proc`+
+  - Added `MockSysfsRoot` (2-CCD 8c/16t ASUS TUF A-series-like mock `/sys`+`/proc`+
     `/etc/asusd` with valid `0x00540208` `ryzen_smu` PM table) and `sys_path()`
     so all 18 flows (76 checks) run hermetically without real ASUS hardware.
   - Also made `flow_power_revert_and_boot_snap()` live-state-independent
@@ -76,7 +90,7 @@ Signed: **Antigravity** — `CTRON_SYSFS_ROOT` offline test shield, `tui_smoke.p
 
 ## Previous session — 2026-12-04 (`v0.16.0` Phase 2A: `src/hw.c` modular split + zero hidden `static` caches)
 
-**Antigravity / Kerempkl / FA608PP** — executed Phase 2A of the `v0.16.0`
+**Antigravity / ASUS TUF A-series** — executed Phase 2A of the `v0.16.0`
 roadmap (prerequisite for Phase 2B `CTRON_SYSFS_ROOT` offline mock-sysfs
 tests so repeated in-process `hw_init()` / poll cycles never share hidden
 process-wide state):
@@ -125,7 +139,7 @@ Signed: **Antigravity** — `hw.c` modular split + zero hidden static caches (`v
 
 ## Previous session — 2026-12-04 (`v0.15.2` release: live-resize stale-frame fix + `poll_ms = 2000` regression carry)
 
-**Antigravity / Kerempkl / FA608PP** — reviewed the open-work roadmap and
+**Antigravity / ASUS TUF A-series** — reviewed the open-work roadmap and
 executed Phase 1 (`v0.15.2`): closed the live-resize stale-frame finding and
 cut **`v0.15.2`** carrying `5263f4c` (`poll_ms = 2000` wait-deadline fix),
 `0c3b1fc` (terminal smoke coverage + live-state-independent `flow_snapshots`),
@@ -176,7 +190,7 @@ Signed: **Antigravity** — live-resize stale-frame fix + `v0.15.2` release.
 
 ## Previous session — 2026-12-04 (Smoke coverage for the terminal fixes; a `v0.15.1` regression found and fixed)
 
-**ZCode / GLM 5.4 / Kerempkl / FA608PP** — the user asked for further
+**ZCode / GLM 5.4 / ASUS TUF A-series** — the user asked for further
 work one job at a time. The job was to make the `v0.15.1` resize and
 terminal-hangup fixes permanent in `make tuitest`; running the whole
 suite then turned up two things that were on no list.
@@ -237,7 +251,7 @@ Signed: **GLM 5.4** — smoke coverage, `poll_ms = 2000` regression fix.
 
 ## Previous session — 2026-12-04 (`v0.15.1` release: the four verified open findings closed)
 
-**ZCode / GLM 5.4 / Kerempkl / FA608PP** — reviewed the open-work state
+**ZCode / GLM 5.4 / ASUS TUF A-series** — reviewed the open-work state
 (`NEXT.md` open findings + `[Unreleased]` CHANGELOG holding the 12-03
 EPP/boost/QoS fixes), then closed the four code-verified findings and cut
 **`v0.15.1`** as one PATCH over `v0.15.0`:
@@ -297,7 +311,7 @@ EPP/boost/QoS fixes), then closed the four code-verified findings and cut
 
 Signed: **GLM 5.4** — four-finding closure + `v0.15.1` release.
 
-**Field follow-up (ZCode / GLM 5.4 / Kerempkl / FA608PP, 2026-12-04, after
+**Field follow-up (ZCode / GLM 5.4 / ASUS TUF A-series, 2026-12-04, after
 the user pushed `v0.15.1`):** first build of `contrib/PKGBUILD` from the
 real tag source. `git+https://…#tag=v0.15.1` + `makepkg -f --noconfirm`
 (build only, nothing installed) in the git-ignored `build/pkg-tagtest/`:
@@ -316,10 +330,10 @@ Signed: **GLM 5.4** — PKGBUILD tag-source verification.
 
 ---
 
-## Previous session — 2026-12-03 (Fix & live FA608PP verification: EPP `-EBUSY` unlock, per-CPU `boost` sync & `2401 MHz` `processor_thermal` QoS unlatch)
+## Previous session — 2026-12-03 (Fix & live ASUS TUF A-series verification: EPP `-EBUSY` unlock, per-CPU `boost` sync & `2401 MHz` `processor_thermal` QoS unlatch)
 
-**Antigravity / Kerempkl / FA608PP** — the `2401 MHz` CPU ceiling clamp and
-EPP `-EBUSY` lock recurred live on FA608PP after a suspend/resume cycle under
+**Antigravity / ASUS TUF A-series** — the `2401 MHz` CPU ceiling clamp and
+EPP `-EBUSY` lock recurred live on ASUS TUF A-series after a suspend/resume cycle under
 `power-saver` (`22:39:20` `PM: suspend exit` ran `cpufreq_set_cur_state(0)` while
 `cpuinfo.max_freq == 2401000`, latching `&pr->thermal_req` at `2401 MHz`,
 followed at `22:39:32` by switching to `performance` which restored
@@ -367,7 +381,7 @@ Implemented and live-verified the complete fix across `util`, `hw`, `control`,
      for `cpu*/cpufreq/scaling_governor`, `cpu*/cpufreq/boost`, and
      `cpu*/firmware_node/thermal_cooling/cur_state` (verified with
      `systemd-tmpfiles --create` across symlinked sysfs directories).
-- **Verification on FA608PP:**
+- **Verification on ASUS TUF A-series:**
   - `make`, `HARDEN=1 LTO=1 make`, `clang --analyze` (0 warnings across all
     modified `.c` units), `make test` (`core tests ok` incl.
     `check_epp_boost_and_thermal_qos`, `test_daeboard ok`), `make comptest`
@@ -384,10 +398,10 @@ Signed: **Antigravity** — EPP governor unlock, per-CPU `boost` reconciliation,
 
 ---
 
-## Previous session — 2026-12-03 (FA608PP root-cause diagnosis: EPP `-EBUSY` lock & `2401 MHz` CPU ceiling latch — docs only)
+## Previous session — 2026-12-03 (ASUS TUF A-series root-cause diagnosis: EPP `-EBUSY` lock & `2401 MHz` CPU ceiling latch — docs only)
 
-**Antigravity / Kerempkl / FA608PP** — investigated why `ctron` on FA608PP
-(Ryzen 9 8940HX, CachyOS, kernel `7.3.6-3-cachyos`, `asusd 6.5.0`,
+**Antigravity / ASUS TUF A-series** — investigated why `ctron` on ASUS TUF A-series
+(AMD Ryzen (Dragon Range), CachyOS, kernel `7.3.6-3-cachyos`, `asusd 6.5.0`,
 `power-profiles-daemon 0.30`) could neither change EPP nor raise CPU max
 frequency above `2.40 GHz` (`2401000` kHz), and why a reboot cleared the
 `2401 MHz` clamp. No C source changes yet; findings and planned fixes are
@@ -417,7 +431,7 @@ recorded in `HARDWARE.md` (EN+TR), `NEXT.md`, `CHANGELOG.md`, and here.
     `journalctl -b -1` `23:11:00–23:11:43`) and falsely calling
     `ut_priv_denied_mark()`.
 - **Root cause #2 — CPU max frequency stuck at `2401 MHz` (`nominal_freq`) until reboot:**
-  - `2401 MHz` is Ryzen 9 8940HX's CPPC `nominal_freq` (`acpi_cppc/nominal_freq`).
+  - `2401 MHz` is AMD Ryzen (Dragon Range)'s CPPC `nominal_freq` (`acpi_cppc/nominal_freq`).
     Live write tests on `2026-12-02` proved `--freq 2000` succeeded
     (`scaling_max_freq = 2000000`) while `--freq 5386` remained clamped at
     `2401000`, proving a second `FREQ_QOS_MAX` request on `&policy->constraints`
@@ -457,13 +471,13 @@ recorded in `HARDWARE.md` (EN+TR), `NEXT.md`, `CHANGELOG.md`, and here.
      for `cpu*/cpufreq/scaling_governor` and `cpu*/cpufreq/boost`
      (`contrib/sudoers.ctron.example` already covers `/sys/devices/system/cpu/*`).
 
-Signed: **Antigravity** — FA608PP `amd-pstate-epp` / `power-profiles-daemon` / kernel `7.3.6` `processor_thermal` root-cause documentation.
+Signed: **Antigravity** — ASUS TUF A-series `amd-pstate-epp` / `power-profiles-daemon` / kernel `7.3.6` `processor_thermal` root-cause documentation.
 
 ---
 
 ## Previous session — 2026-11-29 (Snapshot core-identity v2, `# topo:` topology fingerprint, 3-tier `freq` & unified pre-apply validation)
 
-**Antigravity / Kerempkl / FA608PP** — user asked to review `docs/design-snapshot-topology-v2.md` and then implement the full v2 snapshot core-identity & topology-safety design across all edge cases (`8+8` → `6+6` / `6+4` / `5+5` / `8+0`, adjacent vs split SMT, sparse hotplug holes, legacy 32-line v1 `.ctr` files, `ccd` + `core` exceptions, selective `freq = 0` snapshots, and foreign `# topo:` preservation).
+**Antigravity / ASUS TUF A-series** — user asked to review `docs/design-snapshot-topology-v2.md` and then implement the full v2 snapshot core-identity & topology-safety design across all edge cases (`8+8` → `6+6` / `6+4` / `5+5` / `8+0`, adjacent vs split SMT, sparse hotplug holes, legacy 32-line v1 `.ctr` files, `ccd` + `core` exceptions, selective `freq = 0` snapshots, and foreign `# topo:` preservation).
 
 - **Topology & hotplug safety (`src/hw.{h,c}`):**
   - Initialized `busy[]`/`total[]` and offline `s_busy[]`/`s_total[]` slots to `-1` in `read_core_now()` so runtime CPU hotplug holes never read uninitialized stack memory or compute bogus deltas when a thread re-onlines.
@@ -483,7 +497,7 @@ Signed: **Antigravity** — FA608PP `amd-pstate-epp` / `power-profiles-daemon` /
 
 Signed: **Antigravity** — snapshot core-identity v2, `# topo:` fingerprint, 3-tier `freq`, and unified pre-apply validation.
 
-**Independent verification + `v0.15.0` release (ZCode / GLM 5.3 / Kerempkl / FA608PP, 2026-11-29):** clean rebuild 0 warnings (`-Wall -Wextra`) under gcc, `HARDEN=1 LTO=1`, and `CC=clang`; `make test` green in all four builds (normal, HARDEN/LTO, clang, UBSan+LSan through env `CFLAGS`/`LDFLAGS`); `clang --analyze` 0 findings on the 9 modified units; `nm -u build/ctron` still zero `popen`/`pclose`/`system`; live `--doctor` / `--status` honest (`ryzen_smu` per-core T°/W/V + MP1 iface), `--doctor --json` / `--status --json` parse clean; `make check-help`, `make comptest` (3 × 61/61), `make tuitest` (all flows) PASS. Live v2 sanity on the user's real legacy 32-line `30w-silent.ctr`: `snapshot diff` + `apply --dry-run` pass strict `profile_plan_build()` validation untouched. Cut `v0.15.0` (SMU write backend + telemetry expansion + snapshot v2 as one MINOR over `v0.14.0`): `VERSION`, README badge, `flake.nix`, `contrib/PKGBUILD`, `CHANGELOG.md [0.15.0] — 2026-11-29` in one release commit, `NEXT.md`/`REVIEW.md` roadmap shifted (offline test shield → `v0.16.0`), annotated tag `v0.15.0` (local; push is the user's), `make check-version` green on `0.15.0`.
+**Independent verification + `v0.15.0` release (ZCode / GLM 5.3 / ASUS TUF A-series, 2026-11-29):** clean rebuild 0 warnings (`-Wall -Wextra`) under gcc, `HARDEN=1 LTO=1`, and `CC=clang`; `make test` green in all four builds (normal, HARDEN/LTO, clang, UBSan+LSan through env `CFLAGS`/`LDFLAGS`); `clang --analyze` 0 findings on the 9 modified units; `nm -u build/ctron` still zero `popen`/`pclose`/`system`; live `--doctor` / `--status` honest (`ryzen_smu` per-core T°/W/V + MP1 iface), `--doctor --json` / `--status --json` parse clean; `make check-help`, `make comptest` (3 × 61/61), `make tuitest` (all flows) PASS. Live v2 sanity on the user's real legacy 32-line `30w-silent.ctr`: `snapshot diff` + `apply --dry-run` pass strict `profile_plan_build()` validation untouched. Cut `v0.15.0` (SMU write backend + telemetry expansion + snapshot v2 as one MINOR over `v0.14.0`): `VERSION`, README badge, `flake.nix`, `contrib/PKGBUILD`, `CHANGELOG.md [0.15.0] — 2026-11-29` in one release commit, `NEXT.md`/`REVIEW.md` roadmap shifted (offline test shield → `v0.16.0`), annotated tag `v0.15.0` (local; push is the user's), `make check-version` green on `0.15.0`.
 
 Signed: **GLM 5.3** — independent verification + `v0.15.0` release.
 
@@ -491,10 +505,10 @@ Signed: **GLM 5.3** — independent verification + `v0.15.0` release.
 
 ## Previous session — 2026-11-28 (Native `ryzen_smu` SMU write backend + live limit read-back + `--cpu-temp` (`Tctl`) + per-core/rail voltage telemetry + profile-order clobber fix)
 
-**Antigravity / Kerempkl / FA608PP** — user reported severe CPU overheating under heavy multi-core load on 2-CCD (`97–99 °C` on Linux vs `95 °C` @ `0.815 V` / `105 W` on Windows), intermittent PPT enforcement ("watt limitler bazen uygulanıyormuş gibi hissettirmiyor"), asked to add a CPU temperature ceiling (`Tctl`), asked whether mandatory `ryzenadj` dependency could be eliminated, and requested CPU core voltage telemetry in `ctron`. Live hardware audit on FA608PP (`ryzen_smu` `0.1.7`, `codename = 20`, `mp1_if_version = 2`, `pm_table_version = 0x00540208`) uncovered all root causes and verified exact `pm_table` + MP1 mailbox contracts:
+**Antigravity / ASUS TUF A-series** — user reported severe CPU overheating under heavy multi-core load on 2-CCD (`97–99 °C` on Linux vs `95 °C` @ `0.815 V` / `105 W` on Windows), intermittent PPT enforcement ("watt limitler bazen uygulanıyormuş gibi hissettirmiyor"), asked to add a CPU temperature ceiling (`Tctl`), asked whether mandatory `ryzenadj` dependency could be eliminated, and requested CPU core voltage telemetry in `ctron`. Live hardware audit on ASUS TUF A-series (`ryzen_smu` `0.1.7`, `codename = 20`, `mp1_if_version = 2`, `pm_table_version = 0x00540208`) uncovered all root causes and verified exact `pm_table` + MP1 mailbox contracts:
 
 - **Root causes found & fixed:**
-  1. On FA608PP, `asus-armoury` returns `ENODEV` and `amd_pmf` is absent, leaving SMU at `135 W FPPT / 115 W SPPT / 100 W SPL` + `95 °C THM_LIMIT_CORE` PI overshoot (`97–99 °C`) unless capped via SMU `PPT` + `Tctl`.
+  1. On ASUS TUF A-series, `asus-armoury` returns `ENODEV` and `amd_pmf` is absent, leaving SMU at `135 W FPPT / 115 W SPPT / 100 W SPL` + `95 °C THM_LIMIT_CORE` PI overshoot (`97–99 °C`) unless capped via SMU `PPT` + `Tctl`.
   2. `pw_apply_writes()` (`src/ui/panel_workspace.c`) previously called `ctrl_set_asusd_auto()` (`asusctl profile set`) *after* `ctrl_set_ppt()`, and `profile_import()` / `mode_apply()` did not re-assert SMU limits after EC profile transitions — silently clobbering freshly written PPT limits! In addition, `hw_refresh_live()` overwrote `hw->ppt_*` with `-1` from `asus-nb-wmi` (`5`).
   3. GPU fan at idle (`53 °C`) was pinned to `2800 RPM` because `pwm2_auto_point*` held a flat `53 PWM` custom curve (`ctron --fan stock` or `2 Fans` → `m` restores factory curve).
 - **Native `ryzen_smu` SMU backend & live read-back (`src/util.{h,c}`, `src/hw.{h,c}`, `src/control.{h,c}`, `contrib/ctron-ppt`):**
@@ -508,17 +522,17 @@ Signed: **GLM 5.3** — independent verification + `v0.15.0` release.
   - Added `TS_CPU_VOLT_MV` (`VCORE` `%.3f V` with `MIN / AVG / MAX` + `ZN_VOLT`), `SoC %.3f V` + `Tctl lim` in `── hardware ──`, per-core `VOLT` column (`%.3fV` at `160×50`, `%.2fV` at `120×36`), and `CPU SMU` / `cpu_smu` voltage output in `--status [--json]`.
 - **Verification:**
   - `make`, `make HARDEN=1 LTO=1`, `make CC=clang`, UBSan+ASan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green (`core tests ok`, `test_daeboard ok`).
-  - `clang --analyze` 0 findings; `nm -u build/ctron` 0 `popen`/`pclose`/`system` symbols; `make check-help`, `make check-version` (`0.14.0`), `make comptest` (bash/zsh/fish 3 × 61/61) green; live `--doctor [--json]` and `--status [--json]` verified on FA608PP; `make tuitest` **15/15 flows PASS** (including 1-CCD topology compatibility).
+  - `clang --analyze` 0 findings; `nm -u build/ctron` 0 `popen`/`pclose`/`system` symbols; `make check-help`, `make check-version` (`0.14.0`), `make comptest` (bash/zsh/fish 3 × 61/61) green; live `--doctor [--json]` and `--status [--json]` verified on ASUS TUF A-series; `make tuitest` **15/15 flows PASS** (including 1-CCD topology compatibility).
 
 Signed: **Antigravity** — native `ryzen_smu` SMU writes + live read-back, `--cpu-temp` (`Tctl`), core/rail voltage telemetry, and profile-clobber fix.
 
-**Independent verification before commit (ZCode / Kerempkl / FA608PP, 2026-11-28):** clean rebuild warning-free (`-Wall -Wextra`); `make test` green (`core tests ok`, `test_daeboard ok`, incl. new `check_smu_native_cputemp_and_volt`); live `--doctor` resolves `ppt iface = ryzen_smu MP1 mailbox (live pm_table read-back)`, `--status` shows live PPT `100/115/135 W`, Tctl `limit 95 °C`, `CPU SMU pkg/cores/SoC + V`, and `--status --json` parses with `cpu_limit_c` / `cpu_smu`; `make check-version` (`0.14.0`), `make check-help`, `make comptest` (bash/zsh/fish 3 × 61/61) and `make tuitest` (all flows) PASS; `nm -u build/ctron` still zero `popen`/`pclose`/`system`. No SMU writes were performed during verification (read-only probes + unit tests only). Committed as one feature commit.
+**Independent verification before commit (ZCode / ASUS TUF A-series, 2026-11-28):** clean rebuild warning-free (`-Wall -Wextra`); `make test` green (`core tests ok`, `test_daeboard ok`, incl. new `check_smu_native_cputemp_and_volt`); live `--doctor` resolves `ppt iface = ryzen_smu MP1 mailbox (live pm_table read-back)`, `--status` shows live PPT `100/115/135 W`, Tctl `limit 95 °C`, `CPU SMU pkg/cores/SoC + V`, and `--status --json` parses with `cpu_limit_c` / `cpu_smu`; `make check-version` (`0.14.0`), `make check-help`, `make comptest` (bash/zsh/fish 3 × 61/61) and `make tuitest` (all flows) PASS; `nm -u build/ctron` still zero `popen`/`pclose`/`system`. No SMU writes were performed during verification (read-only probes + unit tests only). Committed as one feature commit.
 
 ---
 
 ## Previous session — 2026-11-27 (Expanded `5 Telemetry` CPU detail: `ryzen_smu` CPU/SoC power rails + per-core watts)
 
-**Antigravity / Kerempkl / FA608PP** — following up on `e141501`, the user noticed `btop` reporting separate CPU and iGPU watt readings (via `cap_dac_read_search,cap_perfmon=ep` on `/usr/bin/btop` reading root-only `0400` RAPL `energy_uj` plus `amdgpu` `power1_input`) and asked to add honest rootless CPU power breakdown to `ctron`. Live audit of the already-loaded `ryzen_smu` PM table (`0x00540208`, `0x8d0` B, mode `0444`, zero sudo) cross-checked against `V × A` rail telemetry and core-pinned load tests (`cpu2` → `9.81 W`, `cpu12` → `9.96 W`, idle cores `0.05–0.09 W`) verified five additional power fields: `0x050` `VDDCR_VDD` (CPU cores rail), `0x054` `VDDCR_SOC` (SoC / I/O-die + iGPU rail), `0x068` `SOCKET_POWER` (total package), and `0x4a8` `CORE_POWER[0..15]`.
+**Antigravity / ASUS TUF A-series** — following up on `e141501`, the user noticed `btop` reporting separate CPU and iGPU watt readings (via `cap_dac_read_search,cap_perfmon=ep` on `/usr/bin/btop` reading root-only `0400` RAPL `energy_uj` plus `amdgpu` `power1_input`) and asked to add honest rootless CPU power breakdown to `ctron`. Live audit of the already-loaded `ryzen_smu` PM table (`0x00540208`, `0x8d0` B, mode `0444`, zero sudo) cross-checked against `V × A` rail telemetry and core-pinned load tests (`cpu2` → `9.81 W`, `cpu12` → `9.96 W`, idle cores `0.05–0.09 W`) verified five additional power fields: `0x050` `VDDCR_VDD` (CPU cores rail), `0x054` `VDDCR_SOC` (SoC / I/O-die + iGPU rail), `0x068` `SOCKET_POWER` (total package), and `0x4a8` `CORE_POWER[0..15]`.
 
 - **Hardware & telemetry (`src/hw.{h,c}`, `src/telem.h`, `src/main.c`):**
   - Added `hw_smu_pm_t` and pure version-gated `hw_parse_ryzen_smu_pm()` (`0x00540208`; kept `hw_parse_ryzen_smu_core_temps()` as a thin wrapper) populating `cpu_pkg_mw`, `cpu_cores_mw`, `cpu_soc_mw`, `core_pwr_mw[HW_CPU_MAX]`, and `has_core_pwr` alongside per-core temperatures in one rootless `pm_table` read.
@@ -544,7 +558,7 @@ Signed: **Antigravity** — `ryzen_smu` CPU/SoC power rails and per-core watts i
 
 ## Previous session — 2026-11-27 (Expanded `5 Telemetry` CPU detail: `Tccd1`/`Tccd2` series + `ryzen_smu` per-core temperatures + CCD-grouped live core grid)
 
-**Antigravity / Kerempkl / FA608PP** — user asked to reorganize Telemetry and add CCD + per-core temperatures to CPU. After confirming `k10temp` only exposes `Tctl` + `Tccd1`/`Tccd2`, the user installed `ryzen_smu-dkms-git` (`amkillam/ryzen_smu`, `0.1.7`, DKMS installed on both `7.3.6-3-cachyos` and `6.18.65-1-cachyos-lts`). Live audit of `/sys/kernel/ryzen_smu_drv/` showed `pm_table_version = 0x00540208`, `pm_table_size = 0x8d0` (2256 B), world-readable (`0444`, zero sudo, `0.19 ms` avg read), and core-pinned load tests (`cpu12` → `+28.3 °C`, `cpu2` → `+24.1 °C`) live-verified the 16 per-core temperature floats at byte offset `0x528`. Per user direction, the 8-card overview grid stayed untouched while the expanded `TELEMETRY · CPU` page was redesigned end-to-end:
+**Antigravity / ASUS TUF A-series** — user asked to reorganize Telemetry and add CCD + per-core temperatures to CPU. After confirming `k10temp` only exposes `Tctl` + `Tccd1`/`Tccd2`, the user installed `ryzen_smu-dkms-git` (`amkillam/ryzen_smu`, `0.1.7`, DKMS installed on both `7.3.6-3-cachyos` and `6.18.65-1-cachyos-lts`). Live audit of `/sys/kernel/ryzen_smu_drv/` showed `pm_table_version = 0x00540208`, `pm_table_size = 0x8d0` (2256 B), world-readable (`0444`, zero sudo, `0.19 ms` avg read), and core-pinned load tests (`cpu12` → `+28.3 °C`, `cpu2` → `+24.1 °C`) live-verified the 16 per-core temperature floats at byte offset `0x528`. Per user direction, the 8-card overview grid stayed untouched while the expanded `TELEMETRY · CPU` page was redesigned end-to-end:
 
 - **Hardware & telemetry rings (`src/hw.{h,c}`, `src/telem.h`, `src/main.c`):**
   - Added millidegree CPU temperature fields (`cpu_temp_mc`, `cpu_temp_ccd1_mc`, `cpu_temp_ccd2_mc`) alongside integer °C fields (preserving all existing CLI/header/rail/JSON/CSV callers) and pushed `0.1 °C` values into `TS_CPU_TEMP` plus new `TS_CPU_CCD1` (`cpu_ccd1_temp`) and `TS_CPU_CCD2` (`cpu_ccd2_temp`) rings.
@@ -567,7 +581,7 @@ Signed: **Antigravity** — expanded `5 Telemetry` CPU detail (`Tccd1`/`Tccd2` s
 
 ## Previous session — 2026-11-26 (`v0.14.0` release: packaging, man page, shell completions, privilege helpers)
 
-**GLM 5.4 / Kerempkl / FA608PP** — the user asked to start `v0.14.0`
+**GLM 5.4 / ASUS TUF A-series** — the user asked to start `v0.14.0`
 (`REVIEW.md` §2.2, 4.1, 4.2, 4.4). Everything in the planned scope landed
 and the release was cut. The privilege-reduction design was corrected on
 the way: two of its assumptions did not survive measurement.
@@ -654,7 +668,7 @@ the way: two of its assumptions did not survive measurement.
   4.6):** the udev rule's boot path (udev running `RUN`, the timer firing)
   needs root; `PKGBUILD`'s `git+https://…#tag=` source needs the pushed
   tag; `shellcheck` and `namcap` are not installed here; Nix is untouched
-  beyond a comment (Arcioth); the GitHub `hardware` label does not exist
+  beyond a comment (NixOS/Hyprland); the GitHub `hardware` label does not exist
   yet.
 - **Found on the way, left open (`NEXT.md`):** `--dry-run` is ignored by
   `snapshot|fancurve delete` and `mode add|delete`; `--ppt on` with nothing
@@ -677,12 +691,12 @@ Signed: **GLM 5.4** — `v0.14.0` packaging release.
 
 ## Previous session — 2026-11-25 (`v0.13.0` release: Power `r` revert, honest PPT limits, same-boot memory & Boot snapshot)
 
-**Antigravity / Kerempkl / FA608PP** — closed the `1 Power` revert gaps, added honest same-boot memory (`boot_id`) for write-only PPT and GPU clock lock without auto-writing on TUI open, and added optional `Boot snapshot` selection in `,` Preferences + `ctron --apply-startup`:
+**Antigravity / ASUS TUF A-series** — closed the `1 Power` revert gaps, added honest same-boot memory (`boot_id`) for write-only PPT and GPU clock lock without auto-writing on TUI open, and added optional `Boot snapshot` selection in `,` Preferences + `ctron --apply-startup`:
 
 - **`1 Power` / `CORE LIMITS` / `3 Display & Light` revert & honest PPT (`panel_workspace.c`, `editor_corefreq.c`, `control.{h,c}`, `cmds.c`, `panel_profiles.c`, `ui_internal.h`):**
   - Added `pw_ppt_base()` and unified `pw_revert_all()` (`hw_refresh_live` + full Power + `CORE LIMITS` revert + toast/log), wired to `r` in both `1 Power` and inline `CORE LIMITS` (Snapshot Editor's `prof_in_cores` keeps `panel_profiles_cores_reload()`).
   - When no PPT has been applied since boot and kernel read-back is unknown, `pw_ppt_base()` returns `0/0/0` so startup and `r` show honest `--` (no fake `45/55/55 W` or highlighted `Q45` pill); stepping from `--` seeds `45/55/55` and displays `-- → 45 W ●`, `e` opens an empty input instead of `"0"`, and `r` reverts cleanly back to `--`.
-  - `ctrl_ppt_limits()` now returns `bool` (`true` only when all three `asus-armoury` `max_value` attributes are readable from BIOS). When BIOS returns `ENODEV` (confirmed in live `7.3.1-1-cachyos` `asus-armoury.ko.zst` — `FA608PP` is absent from its DMI table), `PPT limits` displays `-- (BIOS limits unavailable)` and both TUI (`PW_PPT_LIMITS`) and CLI (`--ppt off` / `--dry-run`) refuse instead of writing guessed `90/120/120 W`; `--doctor` / `--doctor --json` report `ppt limits` status.
+  - `ctrl_ppt_limits()` now returns `bool` (`true` only when all three `asus-armoury` `max_value` attributes are readable from BIOS). When BIOS returns `ENODEV` (confirmed in live `7.3.1-1-cachyos` `asus-armoury.ko.zst` — `ASUS TUF A-series` is absent from its DMI table), `PPT limits` displays `-- (BIOS limits unavailable)` and both TUI (`PW_PPT_LIMITS`) and CLI (`--ppt off` / `--dry-run`) refuse instead of writing guessed `90/120/120 W`; `--doctor` / `--doctor --json` report `ppt limits` status.
   - Cleared `ctl_mode_pick` on revert, added `fmt_val_ppt()` showing `(set)` / `-- → N W ●`, fixed `PPT limits` `on → off → on` restoring baseline watts when BIOS limits exist, fixed missing `pw_recompute_dirty()` in `editor_corefreq_key()` (`Enter` exact and `a`/`A`), and added `lt_eff = 0` + `hw_refresh_live` + toast/log to `3 Display & Light` `r`.
 - **Same-boot memory & `Boot snapshot` (`hw.h`, `control.c`, `settings.{h,c}`, `profile.{h,c}`, `panel_settings.c`, `ui.c`, `main.c`, `contrib/`):**
   - Added `hw->ppt_set_{valid,spl,sppt,fppt,off}` and `hw->gpu_clock_from_mem` on `hw_state_t` (updated only on `rc == 0` in `control.c` — zero worker/UI data race, never wiped by `hw_refresh_live()`, and never fabricating live `hw->ppt_spl` in `--status --json`).
@@ -699,7 +713,7 @@ Signed: **Antigravity** — `v0.13.0` release (Power `r` revert, honest PPT limi
 
 ## Previous session — 2026-11-25 (Fan curve subsystem overhaul & Saved Fan Curves in `4 Snapshots`)
 
-**Antigravity / Kerempkl / FA608PP** — audited the entire fan curve subsystem end-to-end against live FA608PP hardware (`/etc/asusd/fan_curves.ron` + `asus_custom_fan_curve` `hwmon11`), fixed 9 root-cause reliability/UX bugs, and added first-class **Saved Fan Curves** (`~/.config/ctron/fan_curves/*.fc`) with a split `4 Snapshots` workspace:
+**Antigravity / ASUS TUF A-series** — audited the entire fan curve subsystem end-to-end against live ASUS TUF A-series hardware (`/etc/asusd/fan_curves.ron` + `asus_custom_fan_curve` `hwmon11`), fixed 9 root-cause reliability/UX bugs, and added first-class **Saved Fan Curves** (`~/.config/ctron/fan_curves/*.fc`) with a split `4 Snapshots` workspace:
 
 - **Live diagnosis & fan curve fixes (`fan.{h,c}`, `control.c`, `hw.c`, `editor_fan.c`):**
   - Live read of the host showed the `Performance` GPU curve stuck at `temp: 61..68`, `pwm: 53..53` (~20% / 2800 RPM) from cascading editor + `asusctl` bugs:
@@ -719,7 +733,7 @@ Signed: **Antigravity** — fan curve subsystem overhaul & Saved Fan Curves.
 
 ## Previous session — 2026-11-25 (Snapshot Editor: PPT row edits watts by hand)
 
-**GLM 5.4 / Kerempkl / FA608PP** — user follow-up on the widened snapshot
+**GLM 5.4 / ASUS TUF A-series** — user follow-up on the widened snapshot
 scope: the `PPT (SPL/SPPT/FPPT)` row stepped only through the
 Q45/B60/P80/off presets, so hand-entered watts were one `h`/`l` away from
 being replaced wholesale (a typed `50,60,70` snapped to B60/P80).
@@ -745,7 +759,7 @@ Signed: **GLM 5.4** — snapshot PPT row manual watt stepping.
 
 ## Previous session — 2026-11-24 (Snapshot scope: keyboard colour, asusd profiles, per-core grid)
 
-**GLM 5.4 / Kerempkl / FA608PP** — user asked to widen what `4 Snapshots`
+**GLM 5.4 / ASUS TUF A-series** — user asked to widen what `4 Snapshots`
 can carry ("keyboard light modes, colours, per-core frequency limits, and
 the like"). Three things landed, all on existing write doors (no new
 privilege):
@@ -835,7 +849,7 @@ Signed: **GLM 5.4** — snapshot scope widening, aura read layer + verified writ
 
 ## Previous session — 2026-11-24 (GitHub visual refresh: README screenshots for Konsept C)
 
-**GLM / Kerempkl / FA608PP** — the GitHub page still carried the pre-v0.12.0
+**GLM / ASUS TUF A-series** — the GitHub page still carried the pre-v0.12.0
 Bento screenshots (`docs/tui-*.png` dated 2026-11-19) even though `origin/main`
 was current through `d4fc51e`. Re-shot every README image against the shipped
 Konsept C TUI:
@@ -851,9 +865,9 @@ Konsept C TUI:
   prepared config dir instead of an empty throwaway.
 - **README:** embedded the snapshot image in the view-`4` paragraph and fixed
   `u u` → `uu` (matches code/CHANGELOG wording).
-- **Follow-up (same session): duplicated device name fixed.** The FA608PP
+- **Follow-up (same session): duplicated device name fixed.** The ASUS TUF A-series
   firmware repeats the board name in DMI `product_name`
-  (`ASUS TUF Gaming A16 FA608PP_FA608PP`), which ctron copied verbatim into
+  (`ASUS TUF Gaming A-series MODEL_MODEL`), which ctron copied verbatim into
   the TUI header, `--status`/`--doctor`/`--json`, and `.ctr` `# device:`
   headers. New pure `hw_sanitize_model()` (`hw.c`/`hw.h`, declared next to
   `hw_cpu_list_parse`) collapses the repeated word-bounded trailing token;
@@ -862,7 +876,7 @@ Konsept C TUI:
   config so the `gaming` example snapshot is technically sane (user caught
   the old one: 80 W CPU PPT **and** a GPU clock clamp is contradictory) —
   now `ppt = 45,55,65`, no `gpu-clock` lock, note "GPU left at stock clocks".
-  All 4 PNGs re-shot again and re-verified visually (single `FA608PP`
+  All 4 PNGs re-shot again and re-verified visually (single `ASUS TUF A-series`
   everywhere, `1 Power` inline CORE LIMITS, 8-section Telemetry, Snapshots
   PPT 45/55/65 with no GPU lock row).
 - **Verified:** real `--help` byte-identical to the README flag block,
@@ -870,7 +884,7 @@ Konsept C TUI:
   visually inspected (Konsept C rail + workspace confirmed), script
   `py_compile` OK, `make test` green (including the new model-sanitize
   cases), `make` 0 warnings, live `--status`/`--doctor` show the single
-  `FA608PP`.
+  `ASUS TUF A-series`.
 - **Field note:** tags `v0.10.0`, `v0.11.0`, `v0.12.0` are still local-only —
   GitHub releases lag until they are pushed (user's call).
 
@@ -880,7 +894,7 @@ Signed: **GLM 5.3** — README + screenshot refresh for v0.12.0.
 
 ## Previous session — 2026-11-24 (Snapshot backend audit & two-pane interactive Snapshot Editor)
 
-**Antigravity / Kerempkl / FA608PP** — audited the entire `.ctr` snapshot
+**Antigravity / ASUS TUF A-series** — audited the entire `.ctr` snapshot
 pipeline (`src/profile.{h,c}`, `src/main.c`, `src/ui/ui.c`,
 `src/ui/panel_profiles.c`), fixed 6 backend bugs, and replaced the black-box
 Snapshot list with a two-pane Konsept C **Snapshot List + Live Inspector &
@@ -932,7 +946,7 @@ Signed: **Antigravity** — Snapshot backend fixes & interactive Snapshot Editor
 
 ## Previous session — 2026-11-24 (`v0.12.0` Konsept C TUI redesign & unified keymap)
 
-**Antigravity / Kerempkl / FA608PP** — dropped the `v1.0` milestone (`dde0ceb`),
+**Antigravity / ASUS TUF A-series** — dropped the `v1.0` milestone (`dde0ceb`),
 designed interactive TUI concepts with the user, and implemented, verified, and
 released **`v0.12.0`** (`REVIEW.md §3.6`) with **Konsept C (Left Rail + Full
 Workspace)**, `5 Telemetry` as a first-class view, and configurable
@@ -991,7 +1005,7 @@ Signed: **Antigravity** — `v0.12.0` Konsept C TUI redesign & release.
 
 ## Previous session — 2026-11-24 (`v0.11.0` UX, CLI & zero-shell release)
 
-**Antigravity / Kerempkl / FA608PP** — implemented, verified, and released
+**Antigravity / ASUS TUF A-series** — implemented, verified, and released
 **`v0.11.0`** covering `REVIEW.md §2.1` and `§3.1–3.5` across 3 focused
 commits plus release bump:
 
@@ -1043,7 +1057,7 @@ Signed: **Antigravity** — `v0.11.0` UX, CLI & zero-shell release.
 
 ## Previous session — 2026-11-23 (`v0.10.0` P0 accuracy & honesty release)
 
-**Antigravity / Kerempkl / FA608PP** — committed the 2026-11-23 documentation
+**Antigravity / ASUS TUF A-series** — committed the 2026-11-23 documentation
 streamlining (`9072975`), then implemented, verified, and released **`v0.10.0`**
 closing all 11 P0 findings from `REVIEW.md §1` plus `cpufreq_write_all`
 direct-first across 4 focused commits:
@@ -1082,7 +1096,7 @@ direct-first across 4 focused commits:
   clean, `clang --analyze` 0 findings on all modified units, `--doctor` &
   `--status` live-verified, `make tuitest` 12/13 flows pass in sandbox (only
   `mode_drift` needs host D-Bus/asusctl). All `AUDIT.md` A–L items except `I2`
-  (Arcioth field) are `[x]`.
+  (Hyprland tester field) are `[x]`.
 - **Release:** bumped `VERSION` (`src/main.c`, `README.md`, `flake.nix`) to
   `0.10.0`, updated `CHANGELOG.md`/`NEXT.md`/`REVIEW.md`, tagged `v0.10.0`
   (local commits & tag ready for user to push).
@@ -1096,7 +1110,7 @@ Signed: **Antigravity** — `v0.10.0` P0 closure & release.
 
 ## 2026-11-23 — `REVIEW.md` verification + full documentation audit & streamlining
 
-**Antigravity / Kerempkl / FA608PP** — user asked to verify the newly
+**Antigravity / ASUS TUF A-series** — user asked to verify the newly
 created `REVIEW.md` against the real codebase, then update `REVIEW.md`,
 check all docs for accuracy, and simplify/streamline them. Docs-only
 session; zero source files modified.
@@ -1154,7 +1168,7 @@ Signed: **Antigravity** — `REVIEW.md` verification & full doc audit/streamlini
 
 ## 2026-11-20 — full codebase read + professionalization critique (`REVIEW.md`)
 
-**Antigravity / Kerempkl / FA608PP** — full codebase read and initial
+**Antigravity / ASUS TUF A-series** — full codebase read and initial
 creation of `REVIEW.md` covering 10 code-verified P0 bugs, P1/P2
 architecture/UX/packaging roadmap (`v0.10.0` → `v1.0.0`). Docs-only.
 
@@ -1164,7 +1178,7 @@ Signed: **Antigravity** — full codebase read, initial `REVIEW.md`.
 
 ## 2026-11-19 — file audit + README renewal
 
-**GLM / Kerempkl / FA608PP** — verified zero empty files; verified every
+**GLM / ASUS TUF A-series** — verified zero empty files; verified every
 `README.md` claim against code/binary; updated kernel support claim to
 `7.2–7.3` (live re-verified on `7.3.1-cachyos`: 0 warnings, `make test`,
 `make tuitest`, `--status`, `--doctor`; synced `HARDWARE.md` EN+TR);
@@ -1176,8 +1190,8 @@ Signed: **GLM 5.3** — file audit, README/HARDWARE renewal, screenshots.
 
 ## 2026-11-17 — audit rounds A1–L3 (`AUDIT.md` born & processed)
 
-**GLM / Kerempkl / FA608PP** — created `AUDIT.md` (categories A–L, ~50
-items) and audited every category except `I2` (Arcioth field items):
+**GLM / ASUS TUF A-series** — created `AUDIT.md` (categories A–L, ~50
+items) and audited every category except `I2` (Hyprland tester field items):
 
 - **Fixes landed (7):** `ut_fgets_full()` whole-line config parsing (A5);
   `profile_set_note` refuses non-round-trip rewrites (A5); `db_reload`

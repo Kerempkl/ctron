@@ -9,7 +9,7 @@
 # Log out and back in for the group to apply.
 #
 # Why a rule at all: the ASUS nodes do not exist when
-# systemd-tmpfiles-setup.service runs at boot. Measured on an FA608PP
+# systemd-tmpfiles-setup.service runs at boot. Measured on an ASUS TUF A-series
 # (kernel 7.3.1, systemd 262): tmpfiles had finished at 2.2 s, asus_wmi
 # initialised at 5.1 s and created its nodes after that. So this rule
 # waits for the devices and acts when they appear.

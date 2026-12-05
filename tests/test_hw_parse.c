@@ -64,7 +64,7 @@ static void check_topology_group(void){
     bool odd;
     int n;
 
-    /* SMT pairs across two L3 domains (the FA608PP shape, shrunk) */
+    /* SMT pairs across two L3 domains (dual-CCD TUF A-series shape, shrunk) */
     {
         int ids[] = {0, 1, 2, 3};
         const char *sib[] = {"0,2", "1,3", "0,2", "1,3"};
@@ -121,17 +121,17 @@ static void check_model_sanitize(void)
 {
     char m[64];
 
-    hw_sanitize_model("ASUS TUF Gaming A16 FA608PP_FA608PP", m, sizeof(m));
-    CHECK(!strcmp(m, "ASUS TUF Gaming A16 FA608PP"), "model dedupe space-bound");
+    hw_sanitize_model("ASUS TUF Gaming A-series TUF001_TUF001", m, sizeof(m));
+    CHECK(!strcmp(m, "ASUS TUF Gaming A-series TUF001"), "model dedupe space-bound");
 
     hw_sanitize_model("GA402X_GA402X", m, sizeof(m));
     CHECK(!strcmp(m, "GA402X"), "model dedupe whole-string");
 
-    hw_sanitize_model("TUF_A16_A16", m, sizeof(m));
-    CHECK(!strcmp(m, "TUF_A16"), "model dedupe underscore-bound");
+    hw_sanitize_model("TUF_MODEL_MODEL", m, sizeof(m));
+    CHECK(!strcmp(m, "TUF_MODEL"), "model dedupe underscore-bound");
 
-    hw_sanitize_model("FA507NVR", m, sizeof(m));
-    CHECK(!strcmp(m, "FA507NVR"), "model no underscore unchanged");
+    hw_sanitize_model("TUF002", m, sizeof(m));
+    CHECK(!strcmp(m, "TUF002"), "model no underscore unchanged");
 
     hw_sanitize_model("Zenbook_Duo", m, sizeof(m));
     CHECK(!strcmp(m, "Zenbook_Duo"), "model distinct tokens unchanged");

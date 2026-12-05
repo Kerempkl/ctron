@@ -57,27 +57,27 @@ kimliği v2 tamamlandı):
 
 ## Açık saha ve aday maddeler
 
-1. **`flake.nix` doğrulaması (FA507NVR / Arcioth):** Bu makinede nix yok →
+1. **`flake.nix` doğrulaması (ASUS TUF A-series (NixOS/Hyprland)):** Bu makinede nix yok →
    `nix build`, `nix develop` içinde `make`, ilk koşuda `flake.lock` üretilip
    commit edilmeli (`AUDIT.md` I2).
-2. **FA507NVR canlı testleri (Arcioth):**
+2. **ASUS TUF A-series (Hyprland) canlı testleri (NixOS/Hyprland):**
    - `pwmN_enable=1` yazımı (custom mod canlı), asılı daeboard soketi
      (`SO_RCVTIMEO` canlı), `--gpu-clock` canlı, çok monitör canlı kanıtı
      (HDMI-A-1 + panel).
    - `security.sudo.extraRules` + `ryzenadj` `secure_path` doğrulaması.
-   - **Rembrandt-R (7435HS) sensör-fark kontrolü:** (a) `ryzenadj -i` canlı PPT
+   - **Rembrandt-R (Rembrandt) sensör-fark kontrolü:** (a) `ryzenadj -i` canlı PPT
      okuma denemesi (Dragon Range'de NO-GO, Rembrandt'ta çalışabilir);
      (b) k10temp tek-CCD (`Tccd1` var, `Tccd2` yok — label-doğrulamalı okuma
      sorunsuz küçülmeli); (c) `/sys/class/hwmon` içinde `amd_energy` varlığı.
-3. **FA507NVR / Hyprland'de TUI mouse:** Bilinen açık (v1 edge-tab geçmişi;
+3. **ASUS TUF A-series (Hyprland) / Hyprland'de TUI mouse:** Bilinen açık (v1 edge-tab geçmişi;
    `README.md` Display backends → Hyprland handoff state).
-4. **FA608PP kalan saha testleri:** Post-OCCT `2401 MHz` kernel clamp'i
+4. **ASUS TUF A-series kalan saha testleri:** Post-OCCT `2401 MHz` kernel clamp'i
    artık reboot'sız açılıyor (12-03 düzeltmesi canlı kanıtlı:
    `./build/ctron --freq 5386` stale `cur_state=0` QoS kilidini temizledi);
    kalan: fırsat çıkarsa harici monitör takılıyken KDE çok-ekran listesi.
-5. **FA507NVR aura doğrulaması (Arcioth):** TUF aura arayüzü asusctl 6.x
+5. **ASUS TUF A-series (Hyprland) aura doğrulaması (NixOS/Hyprland):** TUF aura arayüzü asusctl 6.x
    şemasıyla okunuyor (`/xyz/ljones/aura/tuf`, D-Bus; yedek
-   `/etc/asusd/aura_tuf.ron` — NixOS'ta yol aynı mı?). `aura_support.ron` FA507
+   `/etc/asusd/aura_tuf.ron` — NixOS'ta yol aynı mı?). `aura_support.ron` ASUS TUF A-series (Hyprland)
    için 5 efekt listeliyor: `ctron --doctor` → `aura effects`, çok-efektli
    klavyede `--aura breathe red` geri okuması ve daeboard açıkken aura'nın
    `--` kalması canlı görülmedi.
@@ -107,7 +107,7 @@ kimliği v2 tamamlandı):
    içinde yeşil, paketlenmiş ikili `0.15.1`, 11 düz metin dosyası + açılmış
    man sayfası tag'li ağaçla bayt bayt aynı, birimler `/usr/bin/ctron`.
    Kalan: `namcap` kurulu değil — paket lint edilmedi.
-10. **Nix tarafı (Arcioth):** `flake.nix` bu turda yalnız yorumla değişti;
+10. **Nix tarafı (NixOS/Hyprland):** `flake.nix` bu turda yalnız yorumla değişti;
      `version` satırı artık `make check-version`'da doğrulanıyor (VERSION
      dosyasını doğrudan okuyan biçim, `nix build` doğrulanmadan denenmedi).
      Aday: tamamlamaların flake'e bağlanması (`installShellFiles`) ve 4.6'nın
@@ -127,7 +127,7 @@ kimliği v2 tamamlandı):
 - Per-key klavye rengi (bu klavye tek bölgeli)
 - Snapshot'ta static DIŞI AURA efektlerini yeniden oynatma (asusd mod
   numaralarını belgelemiyor; yalnız `static = 0` kanıtlı — bugün yalnız renk
-  ve static yazılıyor; FA608PP'de zaten tek efekt var)
+  ve static yazılıyor; ASUS TUF A-series'te zaten tek efekt var)
 - AURA güç durumları (açılış/uyku/kapanış LED animasyonları —
   `asusctl aura power-tuf`)
 - `daeboard` daemon-taraflı işler (soket efekt komutları, NixOS unit, AUR) —
@@ -174,7 +174,7 @@ kimliği v2 tamamlandı):
 - PTY smoke testlerinde terminal yanıtlayıcısını ~1 s sonra sustur (geç yanıt
   ESC olarak ayrışır).
 - `asusctl aura effect <desteklenmeyen efekt>` `NotSupported` basıp **0 ile
-  çıkar** (6.5.0, FA608PP): aura yazması yalnız geri okumayla "ok" olur.
+  çıkar** (6.5.0, ASUS TUF A-series): aura yazması yalnız geri okumayla "ok" olur.
 - AURA mod indeksi→ad eşlemesi yalnız `0 = static` için kanıtlı (dosya adı +
   D-Bus aynı anda); diğer indeksleri `AURA_EFFECTS` sırasıyla eşleme.
 - Snapshot ve POWER çekirdek ızgaraları ayrı havuz kullanır
@@ -186,7 +186,7 @@ kimliği v2 tamamlandı):
 - udev `GROUP=`/`MODE=` yalnız `/dev` düğümüne uygulanır, sysfs öznitelikleri
   `root:root` kalır (systemd 262'de ölçüldü: `/dev/rtc0` root:clock 0660 ↔
   `/sys/class/rtc/rtc0/*` root:root). Sysfs izni = `RUN` ile `chgrp`/`chmod`
-  ya da tmpfiles `z`. FA608PP'te `systemd-tmpfiles-setup` 2.2 sn'de biter,
+  ya da tmpfiles `z`. ASUS TUF A-series'te `systemd-tmpfiles-setup` 2.2 sn'de biter,
   `asus_wmi` 5.1 sn'de başlar → ASUS düğümleri udev olayını ister; sürücü
   bazı dosyaları "add" olayından *sonra* oluşturur (asus-armoury
   öznitelikleri, ASUS pil eklentisinin `charge_control_end_threshold`'u) →

@@ -293,14 +293,14 @@ the literal path there — it does not search `PATH`). Install it with
 sudo install -o root -g root -m 0755 contrib/ctron-ppt /usr/local/bin/ctron-ppt
 ```
 
-### 4.4 NixOS (FA507NVR)
+### 4.4 NixOS (ASUS TUF A-series / Hyprland)
 
 Store paths change per generation, so a literal sudoers path goes
 stale at the next `nixos-rebuild`. Prefer `security.sudo.extraRules`
 with the generation-independent spelling
 (`/run/current-system/sw/bin/...`), or package the §4.3 wrapper and
 allow only that. This half is unverified on the NixOS machine (roadmap
-FAZ 2, Arcioth); until it is, treat any NixOS host's sudoers state as
+FAZ 2, NixOS); until it is, treat any NixOS host's sudoers state as
 machine-local and re-check the rule spelling after each rebuild. The
 same goes for §4.6: there is no `/etc/udev/rules.d` or `/etc/tmpfiles.d`
 to drop a file into, so the node list of `contrib/ctron.tmpfiles.conf`
@@ -354,7 +354,7 @@ directories (`gpu_mux_mode`, `driver_override`, cpu `online`, …) keep
 their kernel permissions.
 
 **Why two files.** `systemd-tmpfiles-setup.service` runs once, early.
-Measured on an FA608PP (kernel 7.3.1, systemd 262): it had finished at
+Measured on an ASUS TUF A-series (kernel 7.3.1, systemd 262): it had finished at
 2.2 s while `asus_wmi` only initialised at 5.1 s and created its nodes
 after that. The cpufreq and boost nodes exist from the first moment of
 boot, so tmpfiles handles them. The ASUS nodes are handled by the udev
@@ -377,7 +377,7 @@ feature. `nvidia-smi`, `ryzenadj` and `ctron-ppt` are programs, not
 nodes.
 
 **Verification status.** The tmpfiles lines were dry-run against the
-live FA608PP tree and applied on a scratch root with the real
+live ASUS TUF A-series tree and applied on a scratch root with the real
 `systemd-tmpfiles`, including the `--prefix=` calls the rule makes; the
 rule passes `udevadm verify`, and its `find` expression matches exactly
 the 34 fan-curve files of the device and nothing beside them. What has

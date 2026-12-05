@@ -92,7 +92,7 @@ Missing file or unknown name falls back to `none` and logs one line.
 daemon-side work (socket effect commands, NixOS unit, AUR) and lives in
 the daemon repo, not here. daeboard is a separate root daemon
 (`~/Documents/daeboard`, socket `/run/daeboard/daeboard.sock`). While it
-is running it owns the FA507NVR keyboard color. ctron must not also call
+is running it owns ASUS TUF A-series (Hyprland) keyboard color. ctron must not also call
 `asusctl aura` or write `kbd_rgb_mode` in that same action.
 
 The socket is `AF_UNIX` `SOCK_SEQPACKET`, mode `0660`, group `wheel`.

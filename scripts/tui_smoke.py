@@ -47,7 +47,7 @@ def sys_path(p):
 
 
 class MockSysfsRoot:
-    """Context manager creating a self-contained FA608PP-like /sys + /proc +
+    """Context manager creating a self-contained ASUS TUF A-series-like /sys + /proc +
     /etc/asusd tree for --offline smoke runs (zero real hardware touched)."""
 
     def __init__(self):
@@ -71,10 +71,10 @@ class MockSysfsRoot:
         self.old_root = os.environ.get("CTRON_SYSFS_ROOT")
 
         self._w("/sys/devices/virtual/dmi/id/sys_vendor", "ASUSTeK COMPUTER INC.\n")
-        self._w("/sys/devices/virtual/dmi/id/product_name", "ASUS TUF Gaming A16 FA608PP_FA608PP\n")
+        self._w("/sys/devices/virtual/dmi/id/product_name", "ASUS TUF Gaming A-series TUF001_TUF001\n")
         self._w("/proc/cpuinfo",
                 "processor\t: 0\n"
-                "model name\t: AMD Ryzen 9 8940HX with Radeon Graphics\n")
+                "model name\t: AMD Ryzen Mobile Processor with Radeon Graphics\n")
         self._w("/proc/sys/kernel/random/boot_id", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
         self._w("/proc/loadavg", "0.85 0.72 0.64 1/350 1000\n")
         self._w("/proc/meminfo",

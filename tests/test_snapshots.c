@@ -381,7 +381,7 @@ static void check_snapshots(void)
 
 /* Snapshot scope: keyboard colour (asusd's TUF aura interface), asusd
  * AC/battery profiles and CPU-ceiling rules. The parser inputs are the
- * exact shapes asusctl 6.5.0 produced on the FA608PP. Nothing here
+ * exact shapes asusctl 6.5.0 produced on ASUS TUF A-series. Nothing here
  * writes hardware: ctrl_set_aura_ex() is never called (it would reach a
  * running daeboard), only its pure verdict ctrl_aura_supported(). */
 static void check_snapshot_scope(void)
@@ -750,7 +750,7 @@ static void make_synth_topo(hw_state_t *hw, int c0, int c1,
                             bool smt, bool adj_smt)
 {
     memset(hw, 0, sizeof(*hw));
-    snprintf(hw->model, sizeof(hw->model), "ASUS TUF Gaming A16 FA608PP");
+    snprintf(hw->model, sizeof(hw->model), "ASUS TUF Gaming A-series");
     hw->cpu_mhz_min = 400;
     hw->cpu_mhz_max = 5386;
     hw->cpu_mhz_limit = 5386;

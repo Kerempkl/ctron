@@ -36,7 +36,7 @@ Denetimde bulunan 4 somut açık:
    sessizce atlar → elle yazılmış ccd kuralı edit+save'de kaybolur.
    (`src/profile.c:1036-1043`)
 4. **Şişkinlik:** Export, istisna verdiği her fiziksel çekirdeği SMT
-   kardeşiyle birlikte **iki satıra** yazar. Gerçek örnek (FA608PP, 32T/16C/2CCD):
+   kardeşiyle birlikte **iki satıra** yazar. Gerçek örnek (ASUS TUF A-series, 32T/16C/2CCD):
 
    | Dosya | Bugünkü içerik | Niyet |
    |---|---|---|

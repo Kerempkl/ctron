@@ -4,191 +4,349 @@
 
 **Lightweight ASUS laptop control center for Linux.**
 
-One C binary. One dependency ([notcurses](https://github.com/dankamongmen/notcurses)). No daemon.
+*One C11 binary · One dependency ([notcurses](https://github.com/dankamongmen/notcurses)) · No background daemon · Fullscreen TUI & headless CLI*
 
-![version](https://img.shields.io/badge/version-v0.15.2-0072c6)
-![license](https://img.shields.io/badge/license-MIT-0072c6)
-![language](https://img.shields.io/badge/language-C-659ad2)
-![deps](https://img.shields.io/badge/dependency-notcurses%20only-2ea043)
-![platform](https://img.shields.io/badge/platform-Linux%20%C2%B7%20ASUS%20TUF-555)
+<p>
+  <img alt="version" src="https://img.shields.io/badge/version-v0.15.2-0072c6?style=flat-square">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-0072c6?style=flat-square">
+  <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
+  <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">
+  <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20ASUS%20TUF-555?style=flat-square">
+</p>
+
+<p>
+  <a href="#features">Features</a> ·
+  <a href="#the-tui">TUI Tour</a> ·
+  <a href="#build--install">Build &amp; Install</a> ·
+  <a href="#cli-reference">CLI &amp; Automation</a> ·
+  <a href="#privilege-model--hardware-notes">Privilege Model</a> ·
+  <a href="#compatibility">Compatibility</a> ·
+  <a href="#documentation">Docs</a>
+</p>
 
 </div>
 
-**No arguments** → fullscreen TUI in your current terminal. **Any
-argument** → headless CLI: does the job, exits. Script/ssh friendly —
-piped output never opens the TUI.
+---
 
-![ctron TUI — fan curve editor and live telemetry](docs/tui-fan.png)
+**No arguments** opens the fullscreen terminal interface in your current terminal. **Any argument** runs headless: applies the command, verifies the result, prints output, and exits. Script- and SSH-friendly — piped output never opens the TUI.
 
-## What it does
+<p align="center">
+  <img src="docs/tui-fan.png" alt="ctron TUI — interactive 8-point fan curve editor and live summary rail">
+  <br>
+  <sub><b>2 Fans</b> — dual 8-point CPU/GPU curve editor with live temperature cursor, monotonic normalization, and EC read-back verification.</sub>
+</p>
 
-| Area | What you get |
+## Why ctron?
+
+Most laptop control centers run a persistent GUI/daemon stack or wrap shell pipelines around hardware tools. `ctron` is built around four strict invariants, enforced in code:
+
+| Principle | How it is enforced |
 | --- | --- |
-| **Fans** | Dual 8-point CPU/GPU curves with a live `%`/PWM graph editor, monotonic curve normalization, uncorrupted OEM Quiet / Balanced / Performance presets, reusable **saved fan curves** (`~/.config/ctron/fan_curves/*.fc`), per-fan on/off, EC write with full hwmon read-back verification |
-| **Power** | Platform profiles, EPP, PPT watt limits & CPU thermal ceiling (`--cpu-temp` via `asus-armoury`, native `ryzen_smu` MP1 mailbox, or `ryzenadj`), per-core / per-CCD / all-thread frequency ceilings, GPU core-clock lock, NVIDIA dynamic boost & temp target, asusd AC/battery profile takeover |
-| **Battery** | Charge limit (20–100 %), one-shot charge-to-full |
-| **Display** | Refresh-rate control via compositor backends (KDE, Hyprland), panel overdrive |
-| **Lighting** | Keyboard backlight, keyboard colour and the effects the keyboard actually offers (read from asusd — the FA608PP has `static` only), optional daeboard LED daemon control + binds editor |
-| **Automation** | Shortcut modes (`modes.ini`), hardware snapshots (`profiles/*.ctr`) and saved fan curves (`fan_curves/*.fc`) — save / rename / note / apply / diff / export, with saved fan curves selectable directly inside Snapshots, `2 Fans` presets, and CLI |
-| **Telemetry** | Temps, fan RPM, frequencies, watts, per-core load, memory/IO pressure (PSI), network rx/tx + wifi signal, battery — live in the TUI, one line under `--watch`, CSV log under `--csv` |
+| **Zero background writes** | Nothing is ever written on startup or from a poll loop. Every mutation is an explicit user action — in the TUI, values are staged first and only hit hardware on `w` / `Enter`. |
+| **Verify by reading back** | Tools like `kscreen-doctor`, Hyprland's `keyword monitor`, `asusctl aura`, and EC fan writes can exit `0` without applying. `ctron` confirms writes against live hardware state. |
+| **Honest telemetry** | Unavailable sensors or stale kernel caches (such as PPT returning `0` or `5`) render as `--`, never guessed or fabricated fallback numbers. |
+| **Zero shell execution** | Zero `system()`, zero `popen()`, zero `/bin/sh -c`. Every external helper runs through direct `fork` + `execvp` `argv` vectors with hard timeouts. |
 
-Working principles, enforced in code:
+---
 
-- Every write is a **user action** — nothing is ever written from the poll loop.
-- Writes are **verified by reading back** (kscreen-doctor and Hyprland both exit 0 without applying).
-- Unknown reads print `--`, never fabricated fallback data.
+## Features
 
-Verified on an **ASUS TUF Gaming A16 FA608PP** (Ryzen 9 8940HX + RTX 5070
-Max-Q, CachyOS, KDE Plasma Wayland, kernels 7.2–7.3) and a **TUF A15
-FA507NVR** (Ryzen 7 7435HS + RTX 4060, NixOS, Hyprland 0.55) — same
-picture with two kernel-related exceptions. Support beyond these
-machines depends on the ASUS WMI stack, CPU vendor, NVIDIA driver and
-compositor; the row-by-row breakdown lives in
-[HARDWARE.md](HARDWARE.md) (English + Türkçe).
+| Area | Capabilities |
+| --- | --- |
+| **Power & Clocks** | Platform profiles (`quiet` / `balanced` / `performance`), `asusd` AC & battery auto-profile takeover, CPU EPP (with automatic `amd-pstate-epp` governor unlock), CPU PPT watt limits (`Q45` / `B60` / `P80` or custom `SPL,SPPT,FPPT`), CPU thermal ceiling (`--cpu-temp`, `60–95 °C` `Tctl`) via `asus-armoury`, native `ryzen_smu` MP1 mailbox (with live `pm_table` read-back), or `ryzenadj` fallback; global & per-CPU boost (including stale kernel `processor_thermal` `FREQ_QOS_MAX` latch recovery); all-thread, per-CCD, and per-physical-core (`+SMT`) frequency ceilings; NVIDIA core-clock lock (`--gpu-clock`), dynamic boost (`--nv-boost`), and temp target (`--nv-temp`). |
+| **Fans** | Interactive dual 8-point CPU/GPU fan curve graph (`%` and raw `0–255` PWM), live temperature indicator, automatic monotonic curve normalization, uncorrupted OEM Quiet / Balanced / Performance presets, reusable saved fan curves (`fan_curves/*.fc`), per-fan custom on/off toggle, EC write with full `hwmon` read-back verification. |
+| **Display & Battery** | Compositor refresh-rate switching (`KDE Plasma Wayland` & `Hyprland`, read-back verified), panel overdrive (`panel_od`), battery charge limit (`20–100%`), one-shot charge-to-100% (`--battery-oneshot`). |
+| **Lighting** | Keyboard backlight (`off` / `low` / `med` / `high`), single-zone AURA effects, preset colors and custom 6-digit hex codes (strictly filtered to effects the keyboard actually advertises via `asusd`), optional `daeboard` LED daemon start/stop/reload and interactive key-binds editor (`b`). |
+| **Snapshots & Modes** | Hardware snapshots (`profiles/*.ctr`), saved fan curves (`fan_curves/*.fc`), and shortcut bundles (`modes.ini`). Supports `group/name` folders, `# note:` annotations, `# topo:` CPU topology fingerprints, partial/selective fields (`— (skip)`), live diff badges (`≡ live` / `Δ N`), strict pre-apply validation before touching hardware, `--dry-run` preview, and an optional **Boot snapshot** (`--apply-startup`). |
+| **Telemetry** | Read-only 8-section live dashboard (CPU, GPU, iGPU, RAM, Storage, Network, Fans, Power) with zone coloring, per-section detail pages (`now / min / avg / max` over rolling 60 s or since-reset, per-physical-core live util% & clock grid, PSI stalls, VRAM/pstate/throttle info, NVMe & RAM module temps, Wi-Fi signal, USB-C PD draw), plus headless `--status [--json]`, `--watch`, `--csv`, and `--doctor [--json]`. |
+| **Terminal UX** | Responsive layout with a slim 22-col left navigation + live summary rail (auto-collapsing to inline top tabs below 96 columns), 5 themes (`Native` preserving terminal transparency, `Slate`, `Gruvbox`, `Mono`, `Light`), configurable startup view, mouse click support, instant flicker-free live resize, single-instance lock, and a 24-entry in-TUI Event Log (`L`). |
 
-## Build & install
-
-```bash
-# Arch          sudo pacman -S base-devel notcurses
-# Fedora        sudo dnf install gcc make pkgconf notcurses-devel
-# Debian/Ubuntu sudo apt install build-essential pkg-config libnotcurses-dev
-# Nix           nix-shell -p gcc pkg-config notcurses gnumake
-make
-./build/ctron --status
-make install
-```
-
-`make install` puts `ctron` and the `ctron-toggle` helper (see
-[the M4 key section](#kde-armoury-crate-m4-key)) in `~/.local/bin`, the
-man page (`man ctron`) in `~/.local/share/man`, and the bash, zsh and
-fish completions under `~/.local/share` — zsh needs
-`~/.local/share/zsh/site-functions` in its `fpath` before `compinit`,
-which the install prints. `make uninstall` removes exactly those files.
-
-Packagers get the usual variables:
-
-```bash
-make install PREFIX=/usr DESTDIR=$PWD/pkg STRIP=0   # staged tree, symbols left in
-```
-
-`contrib/PKGBUILD` builds the Arch package from a release tag (unit
-tests as `check()`; the launcher entry and the two optional systemd
-units are included), `flake.nix` builds the same Makefile under Nix.
-`contrib/ctron.desktop` is a ready launcher entry for the application
-menu; `make install` deliberately does not place one, so that a
-hand-edited `~/.local/share/applications/ctron.desktop` is never
-overwritten.
-
-Runtime tools are probed, never linked: `asusctl`, `nvidia-smi`,
-`ryzenadj`, `kscreen-doctor` / `hyprctl`. Missing ones simply grey out
-their rows.
-
-## Quick start (Türkçe)
-
-```bash
-ctron                    # tam ekran arayüz (TUI)
-ctron --status           # tüm donanım durumunu yaz, çık
-ctron --watch            # canlı tek satır telemetri (Ctrl-C durdurur)
-ctron --csv log.csv      # telemetriyi CSV'e kaydet (dışarıda grafikle)
-ctron --doctor           # neler destekleniyor raporu
-ctron --mode turbo       # hazır ayar paketi uygula
-ctron mode list          # paketleri listele (modes.ini)
-ctron --profile quiet    # tekil komutlar da çalışır
-ctron --battery 80
-```
+---
 
 ## The TUI
 
-| Key | Action |
+Launch `ctron` with no arguments to open the fullscreen interface. The top bar keeps live thermals, clocks, RPM, refresh rate, and battery visible at all times; the left rail switches between the five views (`1`–`5` or `Tab`) and tracks whether staged edits are `synced` or pending; the bottom bar shows contextual key hints and the latest action log.
+
+### 1 · Power & Core Limits
+
+Stage platform profile, `asusd` AC/battery auto-profiles, EPP preference, Quick mode, PPT presets/watt ceilings (`SPL`/`SPPT`/`FPPT`), GPU clock lock, CPU boost, aggregate CPU clock limit, and CPU `Tctl` thermal limit. Press `c` (or click a core) to focus the side-by-side **CORE LIMITS** grid — physical cores grouped by CCD (editing one cell stages both SMT threads together, or select a CCD header to cap the whole CCD at once). Nothing writes until you press `w` or `Enter`; `r` reverts all staged changes to live hardware.
+
+<p align="center">
+  <img src="docs/tui-power.png" alt="ctron TUI — 1 Power view with inline CCD/per-core frequency limits grid">
+  <br>
+  <sub><b>1 Power</b> — staged power/clock controls alongside the inline CCD &amp; per-core frequency ceiling grid.</sub>
+</p>
+
+### 2 · Fans
+
+Full-height interactive 8-point graph for both CPU and GPU curves (`c`/`g`). Step between points (`<`/`>`), nudge temperature/PWM (`h`/`l`/`j`/`k`, `J`/`K` for ±5%), type exact temperature or PWM/% (`e`/`p`), add or delete points (`+`/`-`), or click directly on the graph canvas. Press `m` for the **Fan Presets** modal (OEM factory Quiet/Balanced/Performance references, live EC curve, and all saved `.fc` curves), `s` to save the current curve as a reusable `.fc` preset, `o` to toggle custom mode on/off, and `w` to write and verify against `hwmon`.
+
+### 3 · Display & Light
+
+Brings display, battery, keyboard lighting, and optional LED-daemon controls into one staged view — nothing writes until you press `w` or `Enter`, and `r` reverts pending edits:
+
+- **Display:** Switch panel refresh rate (`h`/`l` cycles the modes reported by KDE Plasma / Hyprland, verified by reading back) and toggle **Panel overdrive** (`panel_od`).
+- **Battery:** Step the charge ceiling (`20–100%` in 5% steps or exact `e` input) and trigger a **one-shot charge to 100%** directly with `Enter` (`asusctl battery oneshot`).
+- **Lighting:** Adjust keyboard backlight (`off` / `low` / `med` / `high`), select single-zone **AURA** effects strictly filtered to what your keyboard actually advertises via `asusd`, cycle preset colors, or type any 6-digit **Custom hex** color (`e`) with a live RGB swatch preview.
+- **daeboard (LED daemon):** Optional integration to start/stop the daemon (`Enter`), reload `~/.config/ctron/daeboard.binds`, or press `b` to open the interactive **daeboard key-binds editor**.
+
+<p align="center">
+  <img src="docs/tui-display.png" alt="ctron TUI — 3 Display & Light view with refresh rate, battery limit, AURA hex swatch, and daeboard controls">
+  <br>
+  <sub><b>3 Display &amp; Light</b> — compositor refresh rate, panel overdrive, battery ceiling &amp; one-shot, keyboard AURA with live hex preview swatch, and optional <code>daeboard</code> daemon controls.</sub>
+</p>
+
+### 4 · Snapshots & Saved Fan Curves
+
+Splits the left pane into **Snapshots** (`profiles/*.ctr`) on top and **Saved Fan Curves** (`fan_curves/*.fc`) on the bottom (`f` or click switches lists; both support `group/name` folders and live diff badges `≡ live` / `Δ N`), paired with a live **Inspector & Interactive Editor** on the right.
+
+- `Enter` applies immediately · `s`/`n` saves from live hardware · `uu` updates from live while keeping `# note:` · `r` renames · `c` edits the note · `dd` deletes.
+- Press `e` to edit fields directly without touching live hardware: `h`/`l` steps values (on `CPU fan curve` / `GPU fan curve`, cycles OEM presets and every saved `.fc` curve; `a` copies to both fans), `e` enters exact values (`SPL,SPPT,FPPT` or `off` on PPT; comma-joined ceiling rules like `3500, ccd 1 2800, core 8 3000` on CPU ceiling), `x` toggles `— (skip)` for partial snapshots, `f` captures live state, and `w`/`Enter` saves.
+- On `CPU ceiling`, pressing `c` opens the **per-core grid in snapshot mode** — editing only what the `.ctr` file will replay, preserving `# topo:` and any foreign/unmapped rules (`✗`) unless explicitly dropped with `x`.
+- Pressing `o` on a saved fan curve opens it directly in `2 Fans`.
+
+<p align="center">
+  <img src="docs/tui-snap.png" alt="ctron TUI — 4 Snapshots inspector and live diff badges">
+  <br>
+  <sub><b>4 Snapshots</b> — live diff badges (<code>≡ live</code> / <code>Δ N</code>), metadata notes, selective <code>— (skip)</code> fields, and interactive field editing.</sub>
+</p>
+
+### 5 · Telemetry (`t`)
+
+Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-section read-only telemetry dashboard**: `CPU`, `GPU`, `iGPU`, `RAM`, `STORAGE`, `NET`, `FAN`, and `POWER`, all zone-colored in real time.
+
+- Walk the grid with `h`/`j`/`k`/`l` and press `Enter` to open a section's **detail page** (`1`–`8` jump directly between sections, `h`/`l` step prev/next, `Esc` returns to the grid).
+- Detail pages show `now / min / avg / max` tables alongside fresh hardware context (PPT/EPP, per-core ceilings, GPU pstate/VRAM/throttle reasons, battery health, load 1/5/15 min, mount usage, Wi-Fi signal). The CPU detail page includes a live per-physical-core utilization & clock grid (SMT merged) plus `busiest` and `avg` series.
+- Press `s` to toggle `MIN/AVG/MAX` between the rolling **60 s window** and **since last reset**; press `r` (or click `[r] reset stats`) to clear all counters.
+
+<p align="center">
+  <img src="docs/tui-telem.png" alt="ctron TUI — 5 Telemetry 8-section live hardware dashboard">
+  <br>
+  <sub><b>5 Telemetry</b> — read-only 8-section live overview with rolling stats, PSI pressure, iGPU/dGPU/NVMe/RAM sensors, and per-section detail pages.</sub>
+</p>
+
+### Keymap
+
+| Scope | Keys | Action |
+| --- | --- | --- |
+| **Global** | `1`–`5` / `Tab` | Switch view (`Power` · `Fans` · `Display & Light` · `Snapshots` · `Telemetry`) |
+| | `t` | Toggle Telemetry view (returns to previous view on second press) |
+| | `,` | Open **Preferences & CLI Shortcuts** (`modes.ini`, startup view, Boot snapshot, theme, poll rate, write order) |
+| | `L` / `?` | Open Event Log (last 24 entries; or click bottom log) · Keymap Help overlay |
+| | `Esc` | Strictly back / cancel / close overlay (never opens a menu or quits) |
+| | `q` | Quit (asks twice when staged edits are pending) |
+| **Power & Display/Light** | `j` / `k` · `h` / `l` | Select row · stage stepped value (nothing writes yet) |
+| | `e` | Type exact value (watts, MHz, °C, battery %, 6-digit hex color) |
+| | `w` / `Enter` · `r` | Apply all staged edits · revert staged edits to live hardware |
+| | `c` / `b` | Focus inline **Core Limits** grid (`1 Power`) · **daeboard** binds editor (`3 Display & Light`) |
+| **Core Limits** | `h`/`l` · `e` · `a`/`A` · `o` · `r` | Step ±100 MHz · exact MHz · apply to CCD / all cores · reset to max · undo |
+| **Fans** | `c` / `g` · `<` / `>` | Switch CPU / GPU curve · select curve point |
+| | `h`/`l`/`j`/`k` (`J`/`K`) | Nudge selected point Temp / PWM (`J`/`K` ±5%) |
+| | `e` / `p` · `+` / `-` · `i` | Exact Temp / PWM (or %) · add/remove point · toggle grid guides |
+| | `m` · `s` · `o` · `w` · `r` | Presets modal · save `.fc` curve · custom on/off · write to EC · revert |
+| **Snapshots & Curves** | `f` · `Enter` · `e` | Toggle Snapshots / Saved Fan Curves list · apply · focus right-hand editor |
+| | `s`/`n` · `uu` · `r` · `c` · `dd` | Save from live · overwrite keeping note · rename · edit note · delete |
+| | `x` · `f` · `a` · `c` · `o` | *(In editor)* skip field · capture live · copy fan curve to both · snapshot Core Limits · open `.fc` in `2 Fans` |
+| **Telemetry** | `h`/`j`/`k`/`l` · `Enter` | Navigate 8-section grid · open section detail (`1`–`8` jump inside detail) |
+| | `s` · `r` | Flip 60 s rolling window vs since-reset · reset all stats |
+
+> [!TIP]
+> **Terminal-native themes & preferences (`,`):** The default `Native` theme leaves your terminal's own background and transparency intact. `Slate`, `Gruvbox`, `Mono`, and `Light` are available under `,` Preferences alongside your preferred **Startup view**, optional **Boot snapshot**, poll rate, write method (`asusctl first` / `sysfs first` / `no sudo`), and the inline `modes.ini` shortcut editor. Mouse clicking is supported across views (mouse under Hyprland is a known open item — see [Display backends](#display-backends-compositor-refresh-rate-control)).
+
+---
+
+## Build & install
+
+### Build from source
+
+Only a C11 compiler, GNU `make`, `pkg-config`, and `notcurses` are required:
+
+```bash
+# Arch / CachyOS
+sudo pacman -S base-devel notcurses
+
+# Fedora
+sudo dnf install gcc make pkgconf notcurses-devel
+
+# Debian / Ubuntu
+sudo apt install build-essential pkg-config libnotcurses-dev
+
+# Nix
+nix-shell -p gcc pkg-config notcurses gnumake
+```
+
+Compile, test locally, and install to `~/.local`:
+
+```bash
+make
+./build/ctron --doctor      # check what your machine supports
+./build/ctron --status      # live hardware snapshot
+make install
+```
+
+`make install` installs:
+- `ctron` and `ctron-toggle` (see [KDE Armoury Crate M4 key](#kde-armoury-crate-m4-key)) → `~/.local/bin`
+- `man ctron` (`ctron.1`) → `~/.local/share/man/man1`
+- Shell completions for **bash**, **zsh**, and **fish** → `~/.local/share` *(zsh users need `~/.local/share/zsh/site-functions` in `fpath` before `compinit`)*
+
+`make uninstall` removes exactly those files.
+
+> [!NOTE]
+> `make install` deliberately does **not** install a `.desktop` file so a hand-edited `~/.local/share/applications/ctron.desktop` is never overwritten. Copy `contrib/ctron.desktop` manually if you want an application-menu launcher.
+
+### Packaging & hardened builds
+
+```bash
+# Distro packaging (staged tree, unstripped symbols for debug split)
+make install PREFIX=/usr DESTDIR="$PWD/pkg" STRIP=0
+
+# Hardened + LTO build (pass custom CFLAGS via environment, not make arguments)
+make HARDEN=1 LTO=1
+```
+
+- **Arch Linux:** `contrib/PKGBUILD` builds from a release tag, runs `make test` in `check()`, and packages `ctron`, `ctron-toggle`, man page, completions, desktop entry, optional systemd units, and privilege helper templates under `/usr/share/doc/ctron/contrib`.
+- **Nix / NixOS:** `flake.nix` builds the same `Makefile` (`nix build` / `nix develop`).
+
+### Optional runtime helpers
+
+External tools are **probed on `PATH`, never linked**. If one is absent, its rows simply disable cleanly without errors or side effects:
+
+| Helper / Module | Used for |
 | --- | --- |
-| `1`–`5` / `Tab` | switch view — `1 Power` · `2 Fans` · `3 Display & Light` · `4 Snapshots` · `5 Telemetry` |
-| `t` | jump directly to Telemetry (press again to return to previous view) |
-| `j` / `k` | select row · `h` / `l` step / stage value |
-| `e` | edit exact numeric or hex value (cursor-aware) |
-| `w` / `r` | apply all staged edits · revert staged edits to live |
-| `Enter` | apply / open detail (`c` Core Limits in Power, `b` daeboard in Display & Light) |
-| `,` | Preferences & CLI shortcuts (`modes.ini`, startup view, optional **Boot snapshot**, terminal-native themes) |
-| `L` / `?` | Event Log overlay (last 24 entries; or click bottom log) · Keymap Help overlay |
-| `Esc` | strictly back / cancel / close modal (never opens a menu) |
-| `q` | quit (asks twice when staged edits are pending) |
+| `asusctl` / `asusd` | Rootless platform profiles, AC/battery auto-profiles, battery oneshot, keyboard backlight & AURA |
+| `ryzen_smu` *(kernel module)* | Native CPU PPT watt limits (`SPL`/`SPPT`/`FPPT`) & `--cpu-temp` (`Tctl`) via MP1 mailbox + live `pm_table` read-back |
+| `ryzenadj` | Optional fallback for locked-PPT AMD laptops when `ryzen_smu` is not loaded |
+| `nvidia-smi` | NVIDIA dGPU telemetry (temp, power, clock, util, VRAM, pstate) and `--gpu-clock` lock |
+| `kscreen-doctor` / `hyprctl` | Display refresh-rate control on KDE Plasma Wayland / Hyprland |
+| `daeboard` | Optional AF_UNIX LED daemon & key-binds integration |
 
-Layout uses a thin top status bar, a slim left navigation + live summary rail
-(auto-collapsing to inline top tabs below 96 columns), a full-height workspace,
-and a unified bottom status + contextual keybar. Default theme (`Native`)
-preserves your terminal's own background/transparency (`Slate`, `Gruvbox`,
-`Mono`, and `Light` are selectable under `,` Preferences, along with your
-preferred **startup view**). Rows are clickable (mouse is a known gap under
-Hyprland — see the [handoff notes](#display-backends-compositor-refresh-rate-control)).
+### Optional boot & resume snapshot automation
 
-View `4` (`Snapshots`) splits its left pane into **Snapshots** (`profiles/*.ctr`)
-on top and **Saved Fan Curves** (`fan_curves/*.fc`) on the bottom (`f` or click
-switches between the two lists; both support `group/name` subdirectories and
-live diff badges `≡ live` / `Δ N`), paired with a context-aware right-hand
-**Inspector & Interactive Editor**: `Enter` applies, `s`/`n` saves from live
-(or press `s` directly inside `2 Fans`), `r` renames, `c` edits `# note:`, `uu`
-overwrites from live while preserving notes, `dd` deletes, and `e` focuses the
-right-hand editor (`h`/`l` step, `e` exact value, `x` toggle `— (skip)` for
-selective/partial files, `f` capture live, `w`/`Enter` save; `o` on a saved fan
-curve opens it directly in the `2 Fans` graph). On the Snapshot Editor's
-`CPU fan curve` and `GPU fan curve` rows, `h`/`l` cycles through OEM presets and
-all saved fan curves (`a` copies the chosen curve to both CPU and GPU; `e`
-accepts a saved curve name or raw CSV). On the `PPT` row, `h`/`l` step
-the three watt limits in 5 W increments (the same windows and ordering as
-the Power view) and `e` takes `SPL,SPPT,FPPT`, a single value for all
-three, or `off` — never a preset snap. A snapshot carries platform
-profile, EPP, CPU boost, the all-core and per-core CPU ceilings, PPT, GPU clock
-lock, the asusd AC/battery profiles, refresh rate, panel overdrive, charge
-limit, keyboard backlight and colour, and both fan curves.
+`ctron` has no background daemon. If you want a **Boot snapshot** applied automatically on login or re-applied after suspend (helpful on laptops whose SMU watt limits or GPU clock locks reset on reboot/sleep):
 
-![ctron TUI — Snapshots inspector & field editor](docs/tui-snap.png)
+1. Pick your snapshot under **`,` Preferences → Boot snapshot** (off by default).
+2. Enable the optional oneshot units:
 
-On the `CPU ceiling` row, `c` opens the **per-core grid in snapshot mode**:
-the same cells and keys as Power's `CORE LIMITS` (`h`/`l` ±100, `e` exact,
-`a`/`A` a CCD / every core, `o` max, `r` undo), but it only edits what the
-`.ctr` will replay — nothing is written to hardware until the snapshot is
-applied. `e` on that row also takes rules joined by commas, validated as a
-whole: `3500`, `core 8 3000` (the SMT sibling too), `ccd 1 2800`, `max`,
-`clear`.
+```bash
+# Login / session start (user oneshot)
+mkdir -p ~/.config/systemd/user
+cp contrib/ctron-startup.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now ctron-startup.service
 
-View `5` (`Telemetry`, or press `t` from anywhere) hosts the **8-section
-read-only telemetry workspace** (CPU / GPU / iGPU / RAM / storage / network /
-fans / power), each showing live numbers with zone colouring — CPU & GPU
-temperatures, clocks, load, mean + busiest core utilisation,
-CPU/memory/IO pressure (PSI stall %), APU package power, fan RPMs,
-dGPU power/utilisation/VRAM, iGPU temp/clock/power/activity,
-RAM use + swap + module temps, NVMe temps + disk I/O, per-mount
-disk usage, per-interface network rx/tx, wifi signal quality,
-battery draw/charge.
-`h`/`j`/`k`/`l` walk the section grid and `Enter` opens a section's **detail
-page** (inside a detail page `1`–`8` jump directly between sections and
-`h`/`l` flip prev/next): a numeric now/min/avg/max table over the
-~60 s window plus info lines from a fresh live snapshot (PPT/EPP,
-per-core ceilings, GPU pstate & throttle reasons, VRAM/clock lock,
-battery health, load 1/5/15 min …); the CPU page adds a per-core
-`now` grid (util% + live clock per physical core, SMT merged) plus
-`busiest`/`avg` series; `Esc` backs out to the grid, `r` (or `[r] reset stats`)
-clears every window and the lifetime stats, and `s` flips the MIN/AVG/MAX
-columns between the rolling 60 s window and everything since the last reset.
-Unknown sensors stay `--`; Telemetry never writes hardware.
+# Post-suspend / resume (optional system oneshot — replace <user>)
+sudo cp contrib/ctron-resume@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable ctron-resume@<user>.service
+```
 
-![ctron TUI — POWER view](docs/tui-power.png)
-![ctron TUI — fullscreen telemetry](docs/tui-telem.png)
+---
 
 ## CLI reference
 
-The everyday surface:
+Every hardware flag can be combined on a single command line (applied in order), tested safely with `--dry-run`, or saved into `modes.ini` and `.ctr` snapshots.
+
+### Everyday examples
 
 ```bash
-ctron --hz 165                    # display refresh
-ctron --fan-curve cpu 40,60,80 80,140,220
-ctron --fan cpu on                # custom curve on that fan
-ctron --ppt Q45                   # quick presets, or B60 / P80
-ctron --ppt 45,35,54              # explicit SPL,SPPT,FPPT (W)
-ctron --cpu-temp 85               # CPU thermal ceiling (60..95 °C, or off = 95)
-ctron --gpu-clock 1400            # NVIDIA core-clock lock
-ctron --freq ccd 1 3500           # per-CCD ceiling (or: core 4 5386)
-ctron --battery-oneshot           # charge to full once
+# Diagnostics & live monitoring
+ctron --doctor                     # capability & backend report (--json supported)
+ctron --status                     # full live snapshot (--json supported)
+ctron --watch                      # rolling one-line telemetry (Ctrl-C stops)
+ctron --csv session.csv            # append telemetry rows to CSV (Ctrl-C stops)
+
+# Power, thermal & clocks
+ctron --profile balanced --epp balance_performance
+ctron --ppt Q45                    # quick presets: Q45 (45/55/55), B60 (60/75/75), P80 (80/80/80)
+ctron --ppt 45,55,65 --dry-run     # validate custom SPL,SPPT,FPPT (W) without writing
+ctron --cpu-temp 85                # CPU thermal ceiling (60..95 °C, or off = 95 °C)
+ctron --freq ccd 1 3500            # cap an entire CCD (or: --freq core 4 5386)
+ctron --gpu-clock 1400             # lock NVIDIA core clock (or: reset)
+
+# Fans, display, battery & lighting
+ctron --fan-curve cpu 40,60,80 80,140,220 --fan-write
+ctron --fan cpu on                 # enable custom curve on CPU fan (or: stock/silent/cool/full)
+ctron --hz 165                     # switch refresh rate (or: max)
+ctron --battery 80                 # 20..100 % charge ceiling
+ctron --battery-oneshot            # charge to 100 % once
+ctron --kbd med --aura static ffa500
+
+# Modes, snapshots & saved fan curves
+ctron --mode turbo                 # apply a shortcut bundle from modes.ini
+ctron snapshot export gaming       # capture current live state into profiles/gaming.ctr
+ctron snapshot diff gaming         # compare snapshot against live hardware
+ctron snapshot apply gaming --dry-run
+ctron fancurve list                # list reusable saved curves (fan_curves/*.fc)
 ```
+
+### Quick start (Türkçe)
+
+```bash
+ctron                    # tam ekran arayüz (TUI)
+ctron --status           # tüm donanım durumunu yaz, çık (--json destekli)
+ctron --watch            # canlı tek satır telemetri (Ctrl-C durdurur)
+ctron --csv log.csv      # telemetriyi CSV'ye kaydet (dışarıda grafikle)
+ctron --doctor           # bu makinede neler destekleniyor raporu
+ctron --mode turbo       # hazır ayar paketi uygula (modes.ini)
+ctron mode list          # paketleri listele
+ctron snapshot list      # kayıtlı donanım anlık görüntülerini (.ctr) listele
+ctron --profile quiet    # tekil komutlar da doğrudan çalışır
+ctron --battery 80       # pil şarj sınırını %80 yap
+```
+
+### Config files & formats (`~/.config/ctron/`)
+
+| Path | Purpose |
+| --- | --- |
+| `settings.ini` | TUI preferences (`startup_view`, `startup_snapshot`, `theme`, `poll_ms`, `write_pref`) and same-boot (`boot_id`) remembered hardware state |
+| `modes.ini` | Named CLI shortcut bundles (editable in TUI via **`,` → CLI SHORTCUTS** or `ctron mode add`) |
+| `profiles/*.ctr` | Hardware snapshots (supports 1-level `group/name` subdirectories) |
+| `fan_curves/*.fc` | Reusable saved CPU/GPU fan curves |
+| `daeboard.binds` | Key bindings for the optional `daeboard` LED daemon |
+
+<table>
+<tr>
+<th><code>modes.ini</code></th>
+<th><code>profiles/gaming.ctr</code></th>
+</tr>
+<tr>
+<td valign="top">
+
+```ini
+[turbo]
+steps = profile performance, ppt P80, fan cool, hz max
+
+[silent]
+steps = profile quiet, ppt Q45, fan silent, hz 60
+```
+
+</td>
+<td valign="top">
+
+```ini
+# ctron snapshot
+# saved: 2026-12-04 22:10
+# topo: 32t/16c/8+8
+# note: quiet gaming ceiling on CCD 1
+[perf]
+profile = performance
+epp = balance_performance
+cpu-boost = on
+freq = 5000
+freq = ccd 1 3600
+[power]
+ppt = 60,75,75
+cpu-temp = 85
+hz = 165
+battery = 80
+[light]
+kbd = med
+aura = static 00ffff
+```
+
+</td>
+</tr>
+</table>
 
 <details>
 <summary><b>Full flag list</b> (<code>ctron --help</code>)</summary>
@@ -249,53 +407,75 @@ Exit codes: 0 ok · 1 runtime/verify error · 2 usage error · 3 permission/sudo
 
 </details>
 
-Modes ("CLI shortcuts") live in `~/.config/ctron/modes.ini` and can be
-edited from the TUI (**`,` → CLI SHORTCUTS**) or with `ctron mode add`:
+<details>
+<summary><b>Exit codes &amp; environment variables</b></summary>
 
-```ini
-[turbo]
-steps = profile performance, ppt P80, fan cool, hz max
+**Exit codes**
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | Runtime or read-back verification error (unknown name, rejected value, or failed write) |
+| `2` | Usage error (unknown flag, missing value, or TUI started without a terminal) |
+| `3` | Permission / `sudo -n` denied (no passwordless rule, or `no sudo` preference enabled) |
+
+**Environment variables**
+
+| Variable | Effect |
+| --- | --- |
+| `CTRON_CONFIG` | Override config directory (also lifts the TUI single-instance lock for side-by-side testing) |
+| `CTRON_SYSFS_ROOT` | Absolute path to a mock `/sys`+`/proc`+`/etc/asusd` tree for hermetic offline testing (hard-disables `sudo -n`, evdev capture, and host daemons) |
+| `DISPLAY_BACKEND` | Force a display backend (`kde` or `hyprland`) |
+| `TERMINAL` | Terminal emulator used by `ctron-toggle` (default: `konsole`) |
+| `DAEBOARD_BIN` / `DAEBOARD_SRC` | Override `daeboard` binary or installer source path |
+
+</details>
+
+---
+
+## Privilege model & hardware notes
+
+Every hardware write flows through one deterministic fallback chain — **never interactive, never blocking**:
+
+```text
+User action (TUI / CLI / mode / snapshot)
+  └─▶ 1. asusctl        when installed & supported (no root needed)
+  └─▶ 2. direct sysfs   when the node is writable by your user/group
+  └─▶ 3. sudo -n        non-interactive passwordless sudo only (clean error on denial, never prompts)
 ```
 
-PPT & Tctl notes: on locked-PPT laptops (`asus-armoury` returning
-`ENODEV`), `ctron` writes SMU watt limits and `--cpu-temp` directly
-through the `ryzen_smu` kernel module's MP1 mailbox (with live
-`pm_table` read-back verification) when loaded, falling back to
-`ryzenadj` only when `ryzen_smu` is absent. SMU limits are **volatile** —
-re-apply after reboot / profile changes. Within the same boot (`boot_id`),
-`ctron` remembers the last applied PPT, Tctl limit and GPU clock lock and
-displays them as `(set)` when kernel read-back is unavailable; to apply a
-snapshot automatically at login or resume, select a **Boot snapshot** in
-`,` Preferences (off by default) and enable the optional oneshot unit
-`contrib/ctron-startup.service` (or `contrib/ctron-resume@.service`).
-`--gpu-clock` similarly needs sudoers for `nvidia-smi`. See
-[SECURITY.md](SECURITY.md) for the privilege model and recommended
-sudoers rules.
+### Least-privilege setup (recommended)
 
-## Writing to hardware — the privilege model
+Instead of broad `sudo` rules, [SECURITY.md §4.6](SECURITY.md) provides a two-file group-permission setup (`contrib/ctron.tmpfiles.conf` + `contrib/99-ctron.rules`) that grants write access to **only** the sysfs nodes `ctron` touches, leaving `sudo -n` strictly for CPU watt/Tctl limits (`contrib/ctron-ppt`) and NVIDIA GPU clock locks (`nvidia-smi -lgc`). Ready-to-review templates live in `contrib/sudoers.ctron.example`.
 
-Every write is a user action (nothing is written from the poll loop)
-and goes through one chain:
+### PPT, `ryzen_smu`, and volatile limits
 
-1. **asusctl** when installed (no root needed),
-2. else a **direct sysfs write** (works where the node is writable),
-3. else `sudo -n` — passwordless sudo only; without it you get a clean
-   error in the log, never a password prompt or a hang.
+- **Firmware-exposed PPT (`asus-armoury`):** Min/max windows are read directly from `asus-armoury` firmware attributes when exposed.
+- **Locked-PPT AMD laptops (`asus-armoury` returning `ENODEV`):** `ctron` steps inside built-in safe windows (**SPL 15–120 W**, **SPPT 35–135 W**, **FPPT 35–150 W**) and refuses `--ppt off` (`-- (BIOS limits unavailable)` since lifting limits requires BIOS maxima). Writes go **natively** through `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` with live `pm_table` read-back verification (`±1 W` / `±1 °C`) when `ryzen_smu` is loaded, falling back to `ryzenadj` only when `ryzen_smu` is absent.
+- **Same-boot memory:** SMU limits and GPU clock locks are volatile across reboots, suspends, and platform profile switches. Within the same `boot_id`, `ctron` remembers the last applied PPT, `Tctl`, and GPU clock lock and marks them `(set)` when live kernel read-back is unavailable.
+- **Kernel cpufreq & EPP resilience:** `ctron` automatically unlocks `scaling_governor` from `performance` to `powersave` on `amd-pstate-epp` / `intel_pstate` before writing non-`performance` EPP values, reconciles global and per-policy `boost`, and clears stale kernel `processor_thermal` `FREQ_QOS_MAX` latches without overriding active passive throttling.
 
-The `sudo -n` step is only needed because sysfs nodes belong to root.
-[SECURITY.md §4.6](SECURITY.md) shows how to give one group write
-access to exactly the nodes ctron writes instead
-(`contrib/ctron.tmpfiles.conf` + `contrib/99-ctron.rules`), which
-leaves sudo for the CPU watt limits and the GPU clock lock only.
-`man ctron` documents every flag; the full flag list is above.
+---
 
-PPT limits come from the `asus-armoury` firmware-attribute `min_value`/`max_value`
-files when the firmware exposes them. When it does not (the FA608PP
-answers `ENODEV`), ctron steps and clamps inside built-in windows
-(SPL 15–120 W, SPPT 35–135 W, FPPT 35–150 W) and refuses `--ppt off`, since
-lifting the limits needs the BIOS maxima — `1 Power` then says
-`-- (BIOS limits unavailable)`. Values reported as `0`/`5` by the stale
-kernel cache are printed as `--` (unknown), never faked.
+## Compatibility
+
+Support is **row-by-row, not all-or-nothing** — missing interfaces disable cleanly or display `--` without breaking the rest of the app.
+
+<sub>🟢 Verified / full support &nbsp;·&nbsp; 🟡 Partial / expected support &nbsp;·&nbsp; 🔴 Unsupported / unavailable</sub>
+
+| Layer | 🟢 Supported / Verified | 🟡 Partial / Expected | 🔴 Unsupported |
+| --- | --- | --- | --- |
+| **Laptop** | ASUS TUF A-series *(AMD + NVIDIA)* | ASUS ROG / Zephyrus *(untested)* · Vivobook / Zenbook *(subset)* | Non-ASUS laptops *(no ASUS WMI stack)* |
+| **OS / Kernel** | Linux — Arch / CachyOS, NixOS *(kernels `6.18-lts`, `7.2–7.3`)* | Fedora, Debian / Ubuntu, other Linux *(kernel ≥ 6.2)* | Windows · macOS · Linux ≲ 6.1 *(missing WMI/EPP nodes)* |
+| **CPU** | AMD Ryzen *(`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `ryzenadj`)* | Intel Core *(EPP & freq limits only; no `k10temp` / AMD PPT)* | Non-x86 / ARM *(no ASUS WMI or SMU)* |
+| **GPU** | NVIDIA dGPU *(`nvidia-smi` + clock lock)* · AMD iGPU *(`amdgpu`)* | iGPU-only *(NVIDIA rows greyed out cleanly)* | AMD / Intel dGPU clock & boost control |
+| **Desktop / Hz** | KDE Plasma Wayland · Hyprland `0.55+` | GNOME · Sway / wlroots · X11 *(everything except Hz)* | GNOME / X11 / `wlr-randr` Hz switching |
+
+For the full machine-by-machine matrix, kernel quirks, and sensor map, see [HARDWARE.md](HARDWARE.md) *(English + Türkçe)*.
+
+---
+
+## Integrations & internals
 
 <a id="display-backends-compositor-refresh-rate-control"></a>
 <details>
@@ -311,21 +491,16 @@ typedef struct display_ops {
 } display_ops_t;
 ```
 
-- `display_kde.c` — **complete**, verified on KDE Plasma (kscreen-doctor).
-- `display_hypr.c` — **Hyprland handoff** (see below).
-- Adding one = a new file implementing the struct + one line in
-  `display.c`'s registry. `DISPLAY_BACKEND=<name>` forces a backend.
+- `display_kde.c` — **complete**, verified on KDE Plasma (`kscreen-doctor`, integer `@Hz` with read-back).
+- `display_hypr.c` — **Hyprland handoff** (see checklist below).
+- Adding a backend = one file implementing `display_ops_t` + one entry in `src/display/display.c`. Force a backend with `DISPLAY_BACKEND=<name>`.
 
 Hyprland handoff state:
 
 - [x] detect via `HYPRLAND_INSTANCE_SIGNATURE` + `hyprctl monitors -j`
-- [x] JSON is a **raw array** (no `"monitors"` wrapper, no `currentMode`);
-      parse top-level `name` / `width` / `height` / `refreshRate` on the
-      focused output. Verified Hyprland **0.55.4** on FA507NVR (NixOS).
+- [x] JSON is a **raw array** (no `"monitors"` wrapper, no `currentMode`); parse top-level `name` / `width` / `height` / `refreshRate` on the focused output. Verified on Hyprland **0.55.4** (NixOS, ASUS TUF A-series).
 - [x] `availableModes` (`60` / `144` on the TUF panel)
-- [x] `set_hz` via `hyprctl eval 'hl.monitor({...})'` (0.55 Lua parser;
-      `keyword monitor` is a no-op). Position and scale copied from JSON.
-      Fallback: legacy `hyprctl keyword monitor`.
+- [x] `set_hz` via `hyprctl eval 'hl.monitor({...})'` (0.55 Lua parser; `keyword monitor` is a no-op). Position and scale copied from JSON. Fallback: legacy `hyprctl keyword monitor`.
 - [ ] HDMI-A-1 / multi-monitor: only the focused output is changed.
 - [ ] TUI mouse under Hyprland (v1 edge-tab history).
 
@@ -335,94 +510,103 @@ Hyprland handoff state:
 <details>
 <summary><b>KDE: Armoury Crate (M4) key</b></summary>
 
-The TUF's M4 key emits `KEY_PROG3` → XKB `XF86Launch3`; KDE's shortcut
-picker shows it as **"Launch (3)"**. Bind ctron to it under
-**System Settings → Keyboard → Shortcuts → Add New → Command or
-Script**:
+The TUF's M4 key emits `KEY_PROG3` → XKB `XF86Launch3`; KDE's shortcut picker shows it as **"Launch (3)"**. Bind `ctron` under **System Settings → Keyboard → Shortcuts → Add New → Command or Script**:
 
-```
+```text
 Name:    ctron
 Command: ctron-toggle           # installed by `make install`
 ```
 
-`ctron-toggle` gives the key open/close behaviour: a running ctron is
-closed (the `konsole -e` window ends with it), none running means one
-opens. Without it every key press would spawn another window — a
-desktop shortcut only spawns, it has no toggle sense. The script
-honours `$TERMINAL` and falls back to `konsole`; point a `.desktop`
-`Exec` at it just the same. **A service shortcut launches the command
-kglobalaccel cached at session start — changing the `.desktop` `Exec`
-takes effect only after the next re-login.** Independently of the
-launcher, the fullscreen TUI is single-instance: a second ctron bows
-out with "already running" instead of stacking windows.
+`ctron-toggle` gives the key clean open/close behaviour: pressing M4 while `ctron` is open closes it (along with its terminal window); pressing it when closed opens a new instance. It honours `$TERMINAL` and falls back to `konsole`, and works identically in a `.desktop` `Exec` line.
 
-If the capture dialog refuses the key, read its real code with
-`sudo evtest /dev/input/event11` ("Asus WMI hotkeys"; XKB keycodes are
-the Linux input code + 8). The binding lives entirely in KDE — ctron
-itself never listens for the key (it is a TUI/CLI, not a daemon).
+> [!IMPORTANT]
+> KDE's `kglobalaccel` caches service shortcut commands at session start — changes to a `.desktop` `Exec` take effect after re-login. Independently of the toggle script, the fullscreen TUI enforces a single-instance pidfile lock so a second launch exits cleanly instead of stacking windows.
+
+If the capture dialog ignores the key, inspect its raw code with `sudo evtest /dev/input/event11` ("Asus WMI hotkeys"; XKB keycodes are Linux input code `+ 8`). The binding lives completely in KDE — `ctron` never runs a background listener.
 
 </details>
 
 <details>
-<summary><b>Layout of the code</b></summary>
+<summary><b>Architecture &amp; repository layout</b></summary>
 
-```
+```text
 src/
-  main.c        CLI parsing; no args = TUI, any arg = headless
-  util.c        sysfs/exec/log helpers (single place for privilege writes)
-  hw.c          read layer: init, full snapshot, device paths, topology
-  hw_parse.c    pure parsers, classifiers and topology helpers (unit-tested)
-  hw_sensors.c  fast poll, GPU/SMU/procfs telemetry extras
-  hw_asusd.c    asusd D-Bus/RON readers (TUF keyboard AURA & auto-profile)
-  control.c     write layer: profile/EPP/PPT/battery/fan/kbd/Hz
-  cmds.c        key/value command table shared by CLI, modes and profiles
-  fan.c         8-point fan curve model (pure, unit-tested)
-  modes.c       user shortcut bundles (modes.ini)
-  profile.c     snapshots (.ctr files, free-form names)
-  settings.c    prefs + hardware persistence
-  telem.c       sample rings + stats for the 't' screen (pure, unit-tested)
+  main.c        CLI parser & dispatch; no args = TUI, any arg = headless
+  util.c        sysfs/exec/log/atomic-write helpers, CTRON_SYSFS_ROOT mock shield, argv write doors
+  hw.c          read layer: init, live refresh, device path cache, topology, cpufreq, fans
+  hw_parse.c    pure parsers, classifiers & topology math (zero I/O, unit-tested)
+  hw_sensors.c  fast poll, GPU runtime PM / nvidia-smi cache, SMU & procfs telemetry
+  hw_asusd.c    asusd D-Bus & RON readers (TUF AURA & AC/battery auto-profiles)
+  control.c     write layer (asusctl -> direct sysfs -> sudo -n) with read-back verification
+  cmds.c        shared key/value command table powering CLI flags, modes.ini & .ctr snapshots
+  fan.c         8-point fan curve model & asusd RON preset parser (pure, unit-tested)
+  modes.c       shortcut bundles (~/.config/ctron/modes.ini)
+  profile.c     snapshots (.ctr) & saved fan curves (.fc) with # topo: validation & live diff
+  settings.c    preferences & boot_id-scoped hardware state persistence
+  telem.c       sample rings & rolling/since-reset statistics (pure, unit-tested)
   tinput.c      cursor-aware single-line text input (pure, unit-tested)
   daeboard.c    optional LED daemon client (AF_UNIX seqpacket socket)
-  ui/           fullscreen TUI: layout engine + independent panels
-  display/      compositor backends (see above)
-VERSION         the version, read by the Makefile (make check-version)
-tests/          unit & mock-sysfs tests (make test, six topic suites)
-man/            manual page (man ctron after make install)
-completions/    bash, zsh and fish completions (make comptest)
-contrib/        PKGBUILD, launcher entry, privilege helpers (SECURITY.md 4.6)
-scripts/        TUI smoke (make tuitest / tuitest-offline), screenshots, checks
+  ui/           Konsept C layout engine, 5 workspace views, core-limits/fan/daeboard editors
+  display/      compositor backends (display_kde.c, display_hypr.c)
+VERSION         single source of truth for version (make check-version)
+tests/          6 topic-based unit & mock-sysfs suites (make test)
+man/            ctron(1) manual page
+completions/    bash, zsh & fish completions (never invoke ctron on Tab)
+contrib/        PKGBUILD, desktop entry, systemd oneshot units, tmpfiles/udev/ctron-ppt/sudoers
+scripts/        live & offline PTY TUI smoke harness, completion tests, consistency checks
 ```
 
 </details>
 
+<details>
+<summary><b>Testing &amp; verification</b></summary>
+
+```bash
+make                  # zero-warning build (-Wall -Wextra)
+make test             # 6 unit & end-to-end mock-sysfs test suites (no hardware needed)
+make tuitest-offline  # hermetic offline TUI PTY smoke test (18 flows / 76 checks, mock sysfs)
+make tuitest          # live-machine TUI PTY smoke test
+make comptest         # bash, zsh & fish completion regression suite
+make check-version    # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
+make check-help       # README flag block == ctron --help (byte-for-byte)
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for `HARDEN=1 LTO=1`, `CC=clang`, UBSan/LSan, and `clang --analyze` checks.
+
+</details>
+
+---
+
 ## Roadmap (parked)
 
-Open work is tracked in [NEXT.md](NEXT.md) and [REVIEW.md](REVIEW.md).
-Intentionally parked: Waybar color sync · MUX / dGPU switch (needs a
-reboot flow) · `throttle_thermal_policy` (overlaps platform profiles) ·
-wlr-randr / xrandr backends · UI language table (EN/TR) · polkit helper
-(SECURITY.md Phase 3) · per-key keyboard color (single-zone keyboard) ·
-replaying non-static AURA effects in snapshots (asusd does not document
-their mode numbers) · AURA boot/sleep LED power states ·
-daeboard daemon-side work (lives in the daeboard repo).
+Active engineering work is tracked in [NEXT.md](NEXT.md) and [REVIEW.md](REVIEW.md). Intentionally parked / out of scope:
+
+- Waybar color sync *(use `--status --json` for external bars)*
+- MUX / dGPU switch (`gpu_mux_mode`, `dgpu_disable` — requires reboot flow)
+- `throttle_thermal_policy` *(overlaps platform profiles)*
+- `wlr-randr` / `xrandr` display backends
+- UI language table (EN/TR)
+- Polkit helper (`SECURITY.md` Phase 3)
+- Per-key keyboard color *(target TUF keyboards are single-zone)*
+- Replaying non-static AURA effects in snapshots *(asusd does not document mode IDs beyond `static`)*
+- AURA boot/sleep LED power states
+- `daeboard` daemon-side work *(tracked in the `daeboard` repository)*
+
+---
 
 ## Documentation
 
-| Doc | What's in it |
+| Document | Contents |
 | --- | --- |
-| [HARDWARE.md](HARDWARE.md) | row-by-row support matrix & sensor map (English + Türkçe) |
-| [SECURITY.md](SECURITY.md) | privilege model, sudoers rules, hardening roadmap |
-| [CHANGELOG.md](CHANGELOG.md) | release-level changelog (detailed log in `docs/history/`) |
-| [NEXT.md](NEXT.md) | open field work, version policy, parked list |
-| [REVIEW.md](REVIEW.md) | code-verified critique & `0.x` engineering roadmap |
-| [AUDIT.md](AUDIT.md) | A–L error-class audit checklist |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | build, verify, commit and release conventions |
-| [HANDOFF.md](HANDOFF.md) / [AGENTS.md](AGENTS.md) | recent session handoffs & agent guidelines |
-| `docs/history/` | archived plans (`PLAN.md`, `PLANS.md`) & older session/change logs |
+| [HARDWARE.md](HARDWARE.md) | Row-by-row support matrix, kernel quirks & sensor map *(English + Türkçe)* |
+| [SECURITY.md](SECURITY.md) | Privilege model, attack-surface audit, least-privilege sysfs & `ctron-ppt` setup |
+| [CHANGELOG.md](CHANGELOG.md) | Release-level changelog *(full archive in `docs/history/`)* |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Build, verification, sanitizer & release conventions |
+| [NEXT.md](NEXT.md) · [REVIEW.md](REVIEW.md) | Open field work, version policy & `0.x` engineering roadmap |
+| [AUDIT.md](AUDIT.md) | Error-class security & reliability audit checklist |
+| [HANDOFF.md](HANDOFF.md) · [AGENTS.md](AGENTS.md) | Session handoffs & agent/contributor guardrails |
+| `man ctron` | Complete CLI, config, exit-code & environment manual page |
 
-Config lives in `~/.config/ctron/` (`settings.ini`, `modes.ini`,
-`profiles/*.ctr` snapshots, `fan_curves/*.fc` saved fan curves); the TUI
-keeps a ring buffer of the last 24 actions (press `L` or click the LIVE
-log line to inspect). `man ctron` documents every flag, the exit codes
-and the environment variables; the issue tracker has a hardware-report
-form for anything that behaves differently on your machine.
+<p align="center">
+  <sub>MIT License · Built for Linux laptops that deserve a fast, honest, daemon-free control center.</sub>
+</p>

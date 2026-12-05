@@ -63,7 +63,7 @@ static bool use_asusctl_first(void)
 
 /* amd-pstate gives every CPU its own cpufreq policy (related_cpus holds a
  * single member each), so a limit must be written to all of them. Writing
- * cpu0 alone left 31 cores clamped at base on the FA608PP.
+ * cpu0 alone left the remaining cores clamped at base on dual-CCD Ryzen.
  *
  * All policies take the SAME value here, so a single `sudo -n tee`
  * with every path as an argument replaces N sequential sudo
@@ -305,8 +305,8 @@ static int read_cooling_cur_state_exact(int cpu_id)
  * latches `&pr->thermal_req` (`FREQ_QOS_MAX`) to `(policy->cpuinfo.max_freq *
  * 100) / 100` when passive cooling returns to `cur_state = 0`. If that ran
  * while `cpuinfo.max_freq` was at base clock (`Quiet` / resume under
- * `power-saver`), `&pr->thermal_req` stays pinned at nominal (`2401 MHz` on
- * FA608PP) even after `cpuinfo_max_freq` returns to boost max (`5386 MHz`).
+ * `power-saver`), `&pr->thermal_req` stays pinned at nominal (e.g. `2401 MHz`
+ * on Dragon Range) even after `cpuinfo_max_freq` returns to boost max (`5386 MHz`).
  * Re-writing `"0"` to `thermal_cooling/cur_state` ONLY when `cur_state` is
  * ALREADY `0` (never overriding active passive throttling `cur_state > 0`)
  * refreshes `&pr->thermal_req` to the live `cpuinfo_max_freq`.
@@ -1283,7 +1283,7 @@ bool ctrl_ppt_limits(const hw_state_t *hw,
 {
     (void)hw;
     /* Try firmware-attributes limits first; generic fallback maxima cover
-     * Dragon Range stock Performance limits (100/115/135 W on FA608PP). */
+     * Dragon Range stock Performance limits (100/115/135 W on ASUS TUF A-series). */
     struct { const char *attr; int *min, *max; int dmin, dmax; } req[] = {
         { "ppt_pl1_spl",  spl_min,  spl_max,  15, 120 },
         { "ppt_pl2_sppt", sppt_min, sppt_max, 35, 135 },
