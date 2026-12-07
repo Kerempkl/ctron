@@ -374,6 +374,8 @@ static void check_telem(void)
           "telem gpu_dec_util key");
     CHECK(telem_key(TS_GPU_VRAM) && !strcmp(telem_key(TS_GPU_VRAM), "gpu_vram_mb"),
           "telem gpu_vram_mb key");
+    CHECK(telem_key(TS_ACPI_TEMP) && !strcmp(telem_key(TS_ACPI_TEMP), "acpi_temp"),
+          "telem acpi_temp key");
     CHECK(telem_key(TS_CPU_SOC_MW) && !strcmp(telem_key(TS_CPU_SOC_MW), "cpu_soc_mw"),
           "telem cpu_soc_mw key");
     telem_push(TS_CPU_CCD1, 82.5);
@@ -547,6 +549,43 @@ static void check_telem_hw(void)
                   gs.vram_total == -1,
               "gpu sample csv out-of-range values stay -1");
     }
+
+    /* Bracket token parser (zram comp_algorithm / block scheduler) */
+    {
+        char tok[16];
+        CHECK(hw_parse_bracket_token("lzo-rle lzo [zstd] deflate\n", tok, sizeof tok) == 0 &&
+                  !strcmp(tok, "zstd"),
+              "bracket token extracts active zram algo");
+        CHECK(hw_parse_bracket_token("none mq-deadline [kyber] bfq", tok, sizeof tok) == 0 &&
+                  !strcmp(tok, "kyber"),
+              "bracket token extracts active io scheduler");
+        CHECK(hw_parse_bracket_token("  none \n", tok, sizeof tok) == 0 &&
+                  !strcmp(tok, "none"),
+              "bracket token falls back to single word");
+        CHECK(hw_parse_bracket_token("   ", tok, sizeof tok) == -1 && tok[0] == '\0',
+              "bracket token empty fails cleanly");
+    }
+
+    /* zram mm_stat parser */
+    {
+        unsigned long long ob = 0, cb = 0;
+        CHECK(hw_parse_zram_mm_stat(" 2703360   625256  1740800 0 4050944\n",
+                                    &ob, &cb) == 0 &&
+                  ob == 2703360ULL && cb == 625256ULL,
+              "zram mm_stat parses orig and compr bytes");
+        CHECK(hw_parse_zram_mm_stat("garbage", &ob, &cb) == -1,
+              "zram mm_stat rejects garbage");
+    }
+
+    /* Battery ETA helper */
+    CHECK(hw_bat_eta_min(45000, 90000, 15000, 80) == 180,
+          "bat eta discharging 45 Wh / 15 W = 180 min");
+    CHECK(hw_bat_eta_min(45000, 90000, -30000, 80) == 54,
+          "bat eta charging to 80% limit (72-45=27 Wh / 30 W = 54 min)");
+    CHECK(hw_bat_eta_min(75000, 90000, -30000, 80) == -1,
+          "bat eta already above charge limit -> -1");
+    CHECK(hw_bat_eta_min(45000, 90000, 50, 80) == -1,
+          "bat eta idle draw <200 mW -> -1");
 
     CHECK(!hw_net_if_whole("lo") && !hw_net_if_whole("veth0") &&
               !hw_net_if_whole("docker0") && !hw_net_if_whole("br-a1b2c3") &&

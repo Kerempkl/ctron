@@ -344,15 +344,15 @@ int hw_parse_gpu_info_csv(const char *line, hw_gpu_info_t *out)
         any = true;
     }
     if (csv_next(&p, tok, sizeof tok, false) && !csv_is_na(tok)) {
-        snprintf(out->driver, sizeof out->driver, "%s", tok);
+        snprintf(out->driver, sizeof out->driver, "%.31s", tok);
         any = true;
     }
     if (csv_next(&p, tok, sizeof tok, false) && !csv_is_na(tok)) {
-        snprintf(out->vbios, sizeof out->vbios, "%s", tok);
+        snprintf(out->vbios, sizeof out->vbios, "%.31s", tok);
         any = true;
     }
     if (csv_next(&p, tok, sizeof tok, true) && !csv_is_na(tok)) {
-        snprintf(out->name, sizeof out->name, "%s", tok);
+        snprintf(out->name, sizeof out->name, "%.63s", tok);
         any = true;
     }
     return any ? 0 : -1;
@@ -404,7 +404,7 @@ int hw_parse_gpu_sample_csv(const char *line, int tier, hw_gpu_sample_t *out)
     /* 6: pstate */
     if (csv_next(&p, tok, sizeof tok, false) &&
         tok[0] == 'P' && tok[1] >= '0' && tok[1] <= '9')
-        snprintf(out->pstate, sizeof out->pstate, "%s", tok);
+        snprintf(out->pstate, sizeof out->pstate, "%.7s", tok);
 
     /* 7..16: clocks_event_reasons (10 flags) */
     for (int r = 0; r < HW_GPU_REASON_N; r++) {
@@ -654,6 +654,81 @@ int hw_parse_loadavg(const char *s, double *l1, double *l5, double *l15)
     if (n >= 3 && c >= 0 && l15)
         *l15 = c;
     return 0;
+}
+
+int hw_parse_bracket_token(const char *s, char *out, size_t n)
+{
+    if (out && n)
+        out[0] = '\0';
+    if (!s || !out || n < 2)
+        return -1;
+    const char *lb = strchr(s, '[');
+    if (lb) {
+        const char *rb = strchr(lb + 1, ']');
+        if (rb && rb > lb + 1) {
+            size_t len = (size_t)(rb - (lb + 1));
+            if (len >= n)
+                len = n - 1;
+            memcpy(out, lb + 1, len);
+            out[len] = '\0';
+            return 0;
+        }
+    }
+    /* Fallback: single whitespace-trimmed token (e.g. "none") */
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    if (!*s)
+        return -1;
+    const char *e = s;
+    while (*e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n')
+        e++;
+    size_t len = (size_t)(e - s);
+    if (len >= n)
+        len = n - 1;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return 0;
+}
+
+int hw_parse_zram_mm_stat(const char *s, unsigned long long *orig_b,
+                          unsigned long long *compr_b)
+{
+    if (orig_b)
+        *orig_b = 0;
+    if (compr_b)
+        *compr_b = 0;
+    if (!s)
+        return -1;
+    unsigned long long a = 0, b = 0;
+    if (sscanf(s, " %llu %llu", &a, &b) != 2)
+        return -1;
+    if (orig_b)
+        *orig_b = a;
+    if (compr_b)
+        *compr_b = b;
+    return 0;
+}
+
+int hw_bat_eta_min(int bat_now_mwh, int bat_full_mwh, int bat_mw,
+                   int bat_limit_pct)
+{
+    if (bat_mw >= 200) {
+        if (bat_now_mwh <= 0)
+            return -1;
+        return (int)(((long long)bat_now_mwh * 60LL + bat_mw / 2) / bat_mw);
+    }
+    if (bat_mw <= -200) {
+        if (bat_now_mwh < 0 || bat_full_mwh <= 0)
+            return -1;
+        int pct = (bat_limit_pct >= 20 && bat_limit_pct <= 100)
+                      ? bat_limit_pct : 100;
+        long long target = (long long)bat_full_mwh * pct / 100LL;
+        if (target <= bat_now_mwh)
+            return -1;
+        int rate = -bat_mw;
+        return (int)(((target - bat_now_mwh) * 60LL + rate / 2) / rate);
+    }
+    return -1;
 }
 
 /* /proc/stat per-cpu jiffies: "cpuN user nice system idle iowait irq

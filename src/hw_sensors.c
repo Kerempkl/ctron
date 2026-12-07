@@ -138,7 +138,7 @@ static void gpu_query_cached(hw_state_t *hw)
     hw->gpu_rt_state[0] = '\0';
     if (gpu_runtime_status(hw, runtime, sizeof(runtime)) == 0) {
         st = runtime;
-        snprintf(hw->gpu_rt_state, sizeof hw->gpu_rt_state, "%s", runtime);
+        snprintf(hw->gpu_rt_state, sizeof hw->gpu_rt_state, "%.15s", runtime);
     }
     if (!hw_gpu_temp_allowed(g_prefs.gpu_temp, st)) {
         gpu_cache_clear(c);
@@ -269,12 +269,18 @@ static int hwmon_read_int(const char *base, const char *leaf, long *out)
 }
 
 /* USB-C PD source ports (ucsi power supplies, type "USB"): the
- * voltage/current contract each port reports — the input watts when
- * a PD adapter feeds the machine, 0 when nothing is attached. */
+ * voltage/current contract each port reports — only online ports count
+ * toward pd_in_mw so an unplugged port carrying a stale 5V/3A descriptor
+ * (online=0) never shows phantom input watts. */
 static void read_pd_ports(hw_state_t *hw)
 {
     hw->pd_n = 0;
     hw->pd_in_mw = 0;
+    for (int i = 0; i < 4; i++) {
+        hw->pd_online[i] = false;
+        hw->pd_mw[i] = hw->pd_mv[i] = hw->pd_ma[i] = -1;
+        hw->pd_status[i][0] = '\0';
+    }
     char pat[640];
     const char *gp = ut_sys_path("/sys/class/power_supply/*", pat, sizeof pat);
     glob_t g;
@@ -288,14 +294,30 @@ static void read_pd_ports(hw_state_t *hw)
         if (ut_read_file(p, tbuf, sizeof tbuf) != 0 ||
             strncmp(tbuf, "USB", 3) != 0)
             continue;
-        hw->pd_n++;
+        int idx = hw->pd_n++;
+        int on = 1;
+        if (ut_path_join(p, sizeof p, canon, "online") == 0) {
+            int ov = ut_read_int(p);
+            if (ov >= 0)
+                on = ov;
+        }
+        hw->pd_online[idx] = (on != 0);
+        if (ut_path_join(p, sizeof p, canon, "status") == 0)
+            ut_read_file(p, hw->pd_status[idx], sizeof hw->pd_status[idx]);
         int v = -1, a = -1;
         if (ut_path_join(p, sizeof p, canon, "voltage_now") == 0)
             v = ut_read_int(p);
         if (ut_path_join(p, sizeof p, canon, "current_now") == 0)
             a = ut_read_int(p);
-        if (v > 0 && a > 0) /* µV * µA = 1e-12 W -> mW */
-            hw->pd_in_mw += (int)((long long)v * a / 1000000000LL);
+        if (v > 0)
+            hw->pd_mv[idx] = v / 1000;
+        if (a >= 0)
+            hw->pd_ma[idx] = a / 1000;
+        if (on && v > 0 && a > 0) { /* µV * µA = 1e-12 W -> mW */
+            int mw = (int)((long long)v * a / 1000000000LL);
+            hw->pd_mw[idx] = mw;
+            hw->pd_in_mw += mw;
+        }
     }
     globfree(&g);
 }
@@ -356,13 +378,46 @@ static void read_net_ifs(hw_state_t *hw)
             t = strtoll(buf, NULL, 10);
         if (r < 0 || t < 0)
             continue;
-        snprintf(hw->net_if[hw->net_n], sizeof hw->net_if[0], "%s", name);
-        hw->net_up[hw->net_n] = false;
+        int idx = hw->net_n;
+        snprintf(hw->net_if[idx], sizeof hw->net_if[0], "%s", name);
+        hw->net_up[idx] = false;
         if (ut_path_join(p, sizeof p, canon, "operstate") == 0 &&
             ut_read_file(p, buf, sizeof buf) == 0)
-            hw->net_up[hw->net_n] = !strncmp(buf, "up", 2);
-        hw->net_rx[hw->net_n] = r;
-        hw->net_tx[hw->net_n] = t;
+            hw->net_up[idx] = !strncmp(buf, "up", 2);
+        hw->net_is_wifi[idx] =
+            (ut_path_join(p, sizeof p, canon, "wireless") == 0 &&
+             ut_path_exists(p)) ||
+            (ut_path_join(p, sizeof p, canon, "phy80211") == 0 &&
+             ut_path_exists(p)) ||
+            strncmp(name, "wl", 2) == 0;
+        hw->net_mtu[idx] = -1;
+        if (ut_path_join(p, sizeof p, canon, "mtu") == 0) {
+            int mv = ut_read_int(p);
+            if (mv > 0)
+                hw->net_mtu[idx] = mv;
+        }
+        hw->net_speed[idx] = -1;
+        if (hw->net_up[idx] && ut_path_join(p, sizeof p, canon, "speed") == 0) {
+            int sv = ut_read_int(p);
+            if (sv > 0)
+                hw->net_speed[idx] = sv;
+        }
+        hw->net_rx_err[idx] = hw->net_tx_err[idx] = -1;
+        hw->net_rx_drop[idx] = hw->net_tx_drop[idx] = -1;
+        if (ut_path_join(p, sizeof p, canon, "statistics/rx_errors") == 0 &&
+            ut_read_file(p, buf, sizeof buf) == 0)
+            hw->net_rx_err[idx] = strtoll(buf, NULL, 10);
+        if (ut_path_join(p, sizeof p, canon, "statistics/tx_errors") == 0 &&
+            ut_read_file(p, buf, sizeof buf) == 0)
+            hw->net_tx_err[idx] = strtoll(buf, NULL, 10);
+        if (ut_path_join(p, sizeof p, canon, "statistics/rx_dropped") == 0 &&
+            ut_read_file(p, buf, sizeof buf) == 0)
+            hw->net_rx_drop[idx] = strtoll(buf, NULL, 10);
+        if (ut_path_join(p, sizeof p, canon, "statistics/tx_dropped") == 0 &&
+            ut_read_file(p, buf, sizeof buf) == 0)
+            hw->net_tx_drop[idx] = strtoll(buf, NULL, 10);
+        hw->net_rx[idx] = r;
+        hw->net_tx[idx] = t;
         rx += r;
         tx += t;
         hw->net_n++;
@@ -666,6 +721,8 @@ static void read_telem_extras(hw_state_t *hw)
     }
 
     hw->mem_total_mb = hw->mem_avail_mb = hw->mem_used_mb = -1;
+    hw->mem_cached_mb = hw->mem_buffers_mb = -1;
+    hw->mem_slab_mb = hw->mem_shmem_mb = hw->mem_dirty_kb = -1;
     hw->swap_total_mb = hw->swap_used_mb = -1;
     if (ut_read_file_all("/proc/meminfo", buf, sizeof buf) == 0) {
         long kb;
@@ -675,11 +732,40 @@ static void read_telem_extras(hw_state_t *hw)
             hw->mem_avail_mb = (int)(kb / 1024);
         if (hw->mem_total_mb > 0 && hw->mem_avail_mb >= 0)
             hw->mem_used_mb = hw->mem_total_mb - hw->mem_avail_mb;
+        if (hw_parse_meminfo_kb(buf, "Cached", &kb) == 0)
+            hw->mem_cached_mb = (int)(kb / 1024);
+        if (hw_parse_meminfo_kb(buf, "Buffers", &kb) == 0)
+            hw->mem_buffers_mb = (int)(kb / 1024);
+        if (hw_parse_meminfo_kb(buf, "Slab", &kb) == 0)
+            hw->mem_slab_mb = (int)(kb / 1024);
+        if (hw_parse_meminfo_kb(buf, "Shmem", &kb) == 0)
+            hw->mem_shmem_mb = (int)(kb / 1024);
+        if (hw_parse_meminfo_kb(buf, "Dirty", &kb) == 0 && kb >= 0)
+            hw->mem_dirty_kb = (int)kb;
         if (hw_parse_meminfo_kb(buf, "SwapTotal", &kb) == 0)
             hw->swap_total_mb = (int)(kb / 1024);
         if (hw_parse_meminfo_kb(buf, "SwapFree", &kb) == 0 &&
             hw->swap_total_mb >= 0)
             hw->swap_used_mb = hw->swap_total_mb - (int)(kb / 1024);
+    }
+
+    hw->zram_orig_mb = hw->zram_compr_mb = hw->zram_total_mb = -1;
+    hw->zram_algo[0] = '\0';
+    {
+        char zb[192];
+        uint64_t zds = 0;
+        if (ut_read_u64("/sys/block/zram0/disksize", &zds) == 0 && zds > 0) {
+            hw->zram_total_mb = (int)(zds / (1024ULL * 1024ULL));
+            if (ut_read_file("/sys/block/zram0/mm_stat", zb, sizeof zb) == 0) {
+                unsigned long long ob = 0, cb = 0;
+                if (hw_parse_zram_mm_stat(zb, &ob, &cb) == 0) {
+                    hw->zram_orig_mb = (int)((ob + 524288ULL) / (1024ULL * 1024ULL));
+                    hw->zram_compr_mb = (int)((cb + 524288ULL) / (1024ULL * 1024ULL));
+                }
+            }
+            if (ut_read_file("/sys/block/zram0/comp_algorithm", zb, sizeof zb) == 0)
+                hw_parse_bracket_token(zb, hw->zram_algo, sizeof hw->zram_algo);
+        }
     }
 
     hw->igpu_temp = hw->igpu_mhz = hw->igpu_mw = -1;
@@ -814,14 +900,17 @@ static void read_telem_extras(hw_state_t *hw)
     }
 
     hw->ram_temp_n = 0;
+    hw->ram_temp_mc[0] = hw->ram_temp_mc[1] = -1;
     hw->ram_thresh_max = hw->ram_thresh_crit = -1;
     hw->ram_alarm = 0;
     for (int i = 0; i < 2; i++) {
         char *cache = i == 0 ? hw->paths.ram0 : hw->paths.ram1;
         if (hw_cached_hwmon_nth(cache, "spd5118", i, base, sizeof base) == 0) {
-            if (hwmon_read_int(base, "temp1_input", &v) == 0 && v > 0 && v < 150000)
-                hw->ram_temp[hw->ram_temp_n++] = (int)(v / 1000);
-            else {
+            if (hwmon_read_int(base, "temp1_input", &v) == 0 && v > 0 && v < 150000) {
+                hw->ram_temp[hw->ram_temp_n] = (int)(v / 1000);
+                hw->ram_temp_mc[hw->ram_temp_n] = (int)v;
+                hw->ram_temp_n++;
+            } else {
                 cache[0] = '\0';
                 continue;
             }
@@ -838,29 +927,77 @@ static void read_telem_extras(hw_state_t *hw)
     }
 
     hw->nvme_temp_n = 0;
-    hw->nvme_sensor_max[0] = hw->nvme_sensor_max[1] = -1;
+    for (int i = 0; i < 2; i++) {
+        hw->nvme_temp_mc[i] = hw->nvme_sensor_max[i] = -1;
+        hw->nvme_s1[i] = hw->nvme_s2[i] = -1;
+        hw->nvme_max_c[i] = hw->nvme_crit_c[i] = -1;
+        hw->nvme_size_gb[i] = -1;
+        hw->nvme_model[i][0] = '\0';
+        hw->nvme_sched[i][0] = '\0';
+    }
     for (int i = 0; i < 2; i++) {
         char *cache = i == 0 ? hw->paths.nvme0 : hw->paths.nvme1;
         if (hw_cached_hwmon_nth(cache, "nvme", i, base, sizeof base) == 0) {
-            if (hwmon_read_int(base, "temp1_input", &v) == 0 && v > 0 && v < 150000)
-                hw->nvme_temp[hw->nvme_temp_n++] = (int)(v / 1000);
-            else {
+            if (hwmon_read_int(base, "temp1_input", &v) == 0 && v > 0 && v < 150000) {
+                int di = hw->nvme_temp_n++;
+                hw->nvme_temp[di] = (int)(v / 1000);
+                hw->nvme_temp_mc[di] = (int)v;
+                int mx = -1;
+                if (hwmon_read_int(base, "temp2_input", &v) == 0 && v > 0 && v < 150000) {
+                    hw->nvme_s1[di] = (int)(v / 1000);
+                    mx = hw->nvme_s1[di];
+                }
+                if (hwmon_read_int(base, "temp3_input", &v) == 0 && v > 0 && v < 150000) {
+                    hw->nvme_s2[di] = (int)(v / 1000);
+                    if (hw->nvme_s2[di] > mx)
+                        mx = hw->nvme_s2[di];
+                }
+                hw->nvme_sensor_max[di] = mx;
+                if (hwmon_read_int(base, "temp1_max", &v) == 0 && v > 0 && v < 150000)
+                    hw->nvme_max_c[di] = (int)((v + 500) / 1000);
+                if (hwmon_read_int(base, "temp1_crit", &v) == 0 && v > 0 && v < 150000)
+                    hw->nvme_crit_c[di] = (int)((v + 500) / 1000);
+                char mp[340], mb[64];
+                if (ut_path_join(mp, sizeof mp, base, "device/model") == 0 &&
+                    ut_read_file(mp, mb, sizeof mb) == 0 && mb[0]) {
+                    size_t ml = strlen(mb);
+                    while (ml > 0 && (mb[ml - 1] == ' ' || mb[ml - 1] == '\t'))
+                        mb[--ml] = '\0';
+                    snprintf(hw->nvme_model[di], sizeof hw->nvme_model[di], "%s", mb);
+                }
+                char npat[360], gpat[640];
+                if (ut_path_join(npat, sizeof npat, base, "device/nvme*n*") == 0) {
+                    const char *gp = ut_sys_path(npat, gpat, sizeof gpat);
+                    glob_t ng;
+                    if (gp && glob(gp, GLOB_NOSORT, NULL, &ng) == 0) {
+                        if (ng.gl_pathc > 0) {
+                            const char *ns = ut_sys_unroot(ng.gl_pathv[0]);
+                            uint64_t secs = 0;
+                            if (ut_path_join(mp, sizeof mp, ns, "size") == 0 &&
+                                ut_read_u64(mp, &secs) == 0 && secs > 0)
+                                hw->nvme_size_gb[di] = (int)(secs / 2097152ULL);
+                            if (ut_path_join(mp, sizeof mp, ns, "queue/scheduler") == 0 &&
+                                ut_read_file(mp, mb, sizeof mb) == 0)
+                                hw_parse_bracket_token(mb, hw->nvme_sched[di],
+                                                       sizeof hw->nvme_sched[di]);
+                        }
+                        globfree(&ng);
+                    }
+                }
+            } else {
                 cache[0] = '\0';
                 continue;
             }
-            /* Sensor 1/2 (temp2/temp3): the components can run hotter
-             * than the composite — keep the hottest for the detail */
-            int mx = -1;
-            if (hwmon_read_int(base, "temp2_input", &v) == 0 && v > 0 && v < 150000)
-                mx = (int)(v / 1000);
-            if (hwmon_read_int(base, "temp3_input", &v) == 0 && v > 0 && v < 150000) {
-                int t3 = (int)(v / 1000);
-                if (t3 > mx)
-                    mx = t3;
-            }
-            hw->nvme_sensor_max[hw->nvme_temp_n - 1] = mx;
         } else
             cache[0] = '\0';
+    }
+
+    hw->acpi_temp_mc = -1;
+    if (hw_cached_hwmon(hw->paths.acpitz, "acpitz", base, sizeof base) == 0) {
+        if (hwmon_read_int(base, "temp1_input", &v) == 0 && v > 0 && v < 150000)
+            hw->acpi_temp_mc = (int)v;
+        else
+            hw->paths.acpitz[0] = '\0';
     }
 
     hw->disk_rd_sectors = hw->disk_wr_sectors = -1;
@@ -970,8 +1107,24 @@ void hw_refresh_fast(hw_state_t *hw)
         }
         if (ut_path_join(p, sizeof(p), bat, "current_now") == 0) {
             int ua = ut_read_int(p);
-            if (ua > 0)
+            if (ua >= 0)
                 hw->bat_a_ma = ua / 1000;
+        }
+        if (ut_path_join(p, sizeof(p), bat, "energy_now") == 0) {
+            int en = ut_read_int(p);
+            if (en >= 0)
+                hw->bat_now_mwh = en / 1000;
+        } else if (ut_path_join(p, sizeof(p), bat, "charge_now") == 0) {
+            int cn = ut_read_int(p);
+            if (cn >= 0) {
+                int vn = -1;
+                if (ut_path_join(q, sizeof(q), bat, "voltage_min_design") == 0)
+                    vn = ut_read_int(q);
+                if (vn <= 0 && hw->bat_v_mv > 0)
+                    vn = hw->bat_v_mv * 1000;
+                if (vn > 0)
+                    hw->bat_now_mwh = (int)((long long)cn * (vn / 1000) / 1000000LL);
+            }
         }
         read_bat_power(hw, bat);
     }

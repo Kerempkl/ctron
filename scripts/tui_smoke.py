@@ -824,7 +824,7 @@ def flow_telemetry():
             ok("telemetry", "'t' jumps directly to Telemetry")
             frame = s.bytes_since(m)
             for sec in (b"CPU 1", b"GPU 2", b"iGPU 3", b"RAM 4", b"STORAGE 5",
-                        b"NET 6", b"FAN 7", b"POWER 8"):
+                        b"NET 6", b"THERMAL 7", b"POWER 8"):
                 if sec not in frame:
                     fail("telemetry", f"section {sec!r} missing")
                     return
@@ -863,13 +863,9 @@ def flow_telemetry():
                 fail("telemetry", "Enter did not open RAM detail")
                 return
             ok("telemetry", "spatial grid nav + Enter detail")
-            # 1..8 jumps inside detail page (6 -> NET, then 3 -> iGPU)
-            m3 = s.mark()
-            s.key(b"6")
-            if not s.wait_for(b"NET", since=m3, timeout=6.0):
-                fail("telemetry", "'6' inside detail did not jump to NET")
-                return
-            ok("telemetry", "1-8 jumps directly inside detail page")
+            # 1..8 jumps inside detail page — ordered so consecutive pages
+            # never share row-7 separator prefixes in notcurses diff output:
+            # RAM (4) -> iGPU (3) -> NET (6) -> POWER (8) -> GPU (2) -> THERMAL (7) -> STORAGE (5)
             has_mock_or_live_igpu = any(
                 os.path.exists(os.path.join(sys_path("/sys/class/drm"), e, "device", "mem_info_vram_total"))
                 for e in (os.listdir(sys_path("/sys/class/drm")) if os.path.isdir(sys_path("/sys/class/drm")) else [])
@@ -882,7 +878,7 @@ def flow_telemetry():
                 fail("telemetry", "'3' inside detail did not open grouped iGPU detail")
                 return
             ig_frame = s.bytes_since(m_ig)
-            if (b"thermals & power" not in ig_frame or
+            if (b"thermals" not in ig_frame or
                     b"activity & clocks" not in ig_frame or
                     b"hardware & clocks" not in ig_frame or
                     b"GFX" not in ig_frame):
@@ -895,12 +891,22 @@ def flow_telemetry():
                 fail("telemetry", "iGPU present but memory/VRAM/GTT/VBIOS missing from detail")
                 return
             ok("telemetry", "expanded iGPU detail renders grouped sections + VRAM/GTT/clocks")
-            # jump via NET (6) -> GPU (2) so diff-rendering paints GPU headers fresh
-            m_net2 = s.mark()
+            m3 = s.mark()
             s.key(b"6")
-            if not s.wait_for(b"NET", since=m_net2, timeout=6.0):
-                fail("telemetry", "'6' inside detail did not return to NET")
+            if not s.wait_for(b"interfaces", since=m3, timeout=6.0):
+                fail("telemetry", "'6' inside detail did not jump to NET")
                 return
+            ok("telemetry", "1-8 jumps directly inside detail page (NET)")
+            m_pw = s.mark()
+            s.key(b"8")
+            if not s.wait_for(b"& rails", since=m_pw, timeout=6.0):
+                fail("telemetry", "'8' inside detail did not open POWER detail")
+                return
+            pw_frame = s.bytes_since(m_pw)
+            if b"battery & adapters" not in pw_frame:
+                fail("telemetry", "POWER detail missing battery & adapters section")
+                return
+            ok("telemetry", "expanded POWER detail renders battery & adapters + electrical rails")
             m_gpu = s.mark()
             s.key(b"2")
             gpu_wait = b"unavailable" if os.environ.get("CTRON_SYSFS_ROOT") else b"hardware & status"
@@ -920,6 +926,26 @@ def flow_telemetry():
                 fail("telemetry", "offline GPU detail missing honest no-dGPU status")
                 return
             ok("telemetry", "expanded GPU detail renders grouped sections + status")
+            m_th = s.mark()
+            s.key(b"7")
+            if not s.wait_for(b"curves", since=m_th, timeout=6.0):
+                fail("telemetry", "'7' inside detail did not open THERMAL detail")
+                return
+            th_frame = s.bytes_since(m_th)
+            if b"fans" not in th_frame or b"overview" not in th_frame:
+                fail("telemetry", "THERMAL detail missing fans/thermal overview sections")
+                return
+            ok("telemetry", "expanded THERMAL detail renders fans + thermal overview + curves")
+            m_st = s.mark()
+            s.key(b"5")
+            if not s.wait_for(b"drives", since=m_st, timeout=6.0):
+                fail("telemetry", "'5' inside detail did not open STORAGE detail")
+                return
+            st_frame = s.bytes_since(m_st)
+            if b"throughput" not in st_frame:
+                fail("telemetry", "STORAGE detail missing throughput & pressure section")
+                return
+            ok("telemetry", "expanded STORAGE detail renders throughput + drives + filesystems")
             m4 = s.mark()
             s.key(b"r")
             if not s.wait_for(b"cleared", since=m4, timeout=6.0):

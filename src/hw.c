@@ -514,8 +514,12 @@ void hw_init(hw_state_t *hw)
     hw->rpm_gpu = -1;
     hw->bat_pct = -1;
     hw->bat_health = -1;
+    hw->bat_now_mwh = hw->bat_full_mwh = hw->bat_design_mwh = -1;
+    hw->bat_cycles = -1;
     hw->bat_v_mv = -1;
     hw->bat_a_ma = -1;
+    for (int i = 0; i < 4; i++)
+        hw->pd_mw[i] = hw->pd_mv[i] = hw->pd_ma[i] = -1;
     hw->nv_boost = -1;
     hw->nv_temp = -1;
     hw->cpu_temp_lim = -1;
@@ -526,7 +530,10 @@ void hw_init(hw_state_t *hw)
     hw->load1 = hw->load5 = hw->load15 = -1;
     hw->psi_cpu = hw->psi_mem = hw->psi_io = -1;
     hw->mem_total_mb = hw->mem_avail_mb = hw->mem_used_mb = -1;
+    hw->mem_cached_mb = hw->mem_buffers_mb = -1;
+    hw->mem_slab_mb = hw->mem_shmem_mb = hw->mem_dirty_kb = -1;
     hw->swap_total_mb = hw->swap_used_mb = -1;
+    hw->zram_orig_mb = hw->zram_compr_mb = hw->zram_total_mb = -1;
     hw->wifi_link_pct = -1;
     hw->wifi_level_dbm = 0; /* 0 = unknown; valid dBm values are negative */
     hw->igpu_temp = hw->igpu_mhz = hw->igpu_mw = -1;
@@ -539,8 +546,21 @@ void hw_init(hw_state_t *hw)
     hw->igpu_gtt_used_mb = hw->igpu_gtt_total_mb = -1;
     hw->cpu_temp_ccd1 = hw->cpu_temp_ccd2 = -1;
     hw->cpu_temp_ccd1_mc = hw->cpu_temp_ccd2_mc = -1;
+    hw->ram_temp_mc[0] = hw->ram_temp_mc[1] = -1;
     hw->ram_thresh_max = hw->ram_thresh_crit = -1;
+    hw->nvme_temp_mc[0] = hw->nvme_temp_mc[1] = -1;
     hw->nvme_sensor_max[0] = hw->nvme_sensor_max[1] = -1;
+    hw->nvme_s1[0] = hw->nvme_s1[1] = -1;
+    hw->nvme_s2[0] = hw->nvme_s2[1] = -1;
+    hw->nvme_max_c[0] = hw->nvme_max_c[1] = -1;
+    hw->nvme_crit_c[0] = hw->nvme_crit_c[1] = -1;
+    hw->nvme_size_gb[0] = hw->nvme_size_gb[1] = -1;
+    hw->acpi_temp_mc = -1;
+    for (int i = 0; i < HW_NET_IF_MAX; i++) {
+        hw->net_mtu[i] = hw->net_speed[i] = -1;
+        hw->net_rx_err[i] = hw->net_tx_err[i] = -1;
+        hw->net_rx_drop[i] = hw->net_tx_drop[i] = -1;
+    }
     hw->gpu_mw = hw->gpu_mhz = hw->gpu_util = -1;
     hw->gpu_vram_used_mb = hw->gpu_vram_total_mb = -1;
     hw->gpu_mem_mhz = hw->gpu_vid_mhz = -1;
@@ -744,6 +764,10 @@ void hw_refresh_live(hw_state_t *hw)
 
     char bat[256];
     hw->bat_health = -1;
+    hw->bat_now_mwh = hw->bat_full_mwh = hw->bat_design_mwh = -1;
+    hw->bat_cycles = -1;
+    hw->bat_tech[0] = '\0';
+    hw->bat_model[0] = '\0';
     if (hw_cached_supply(hw->paths.battery, "Battery", bat, sizeof(bat)) == 0) {
         char p[340];
         if (ut_path_join(p, sizeof(p), bat, "charge_control_end_threshold") == 0) {
@@ -751,21 +775,55 @@ void hw_refresh_live(hw_state_t *hw)
             if (lim >= 20 && lim <= 100)
                 hw->bat_limit = lim;
         }
-        /* wear: full charge as a share of design (charge_* for this
-         * battery; energy_* is the same idea for watt-hour packs) */
-        int full = -1, design = -1;
-        if (ut_path_join(p, sizeof(p), bat, "charge_full") == 0)
-            full = ut_read_int(p);
-        if (ut_path_join(p, sizeof(p), bat, "charge_full_design") == 0)
-            design = ut_read_int(p);
-        if (full <= 0 || design <= 0) {
-            if (ut_path_join(p, sizeof(p), bat, "energy_full") == 0)
-                full = ut_read_int(p);
-            if (ut_path_join(p, sizeof(p), bat, "energy_full_design") == 0)
-                design = ut_read_int(p);
+        if (ut_path_join(p, sizeof(p), bat, "cycle_count") == 0) {
+            int cyc = ut_read_int(p);
+            if (cyc >= 0)
+                hw->bat_cycles = cyc;
         }
-        if (full > 0 && design > 0)
-            hw->bat_health = (int)((long long)full * 100 / design);
+        if (ut_path_join(p, sizeof(p), bat, "technology") == 0)
+            ut_read_file(p, hw->bat_tech, sizeof(hw->bat_tech));
+        if (ut_path_join(p, sizeof(p), bat, "model_name") == 0)
+            ut_read_file(p, hw->bat_model, sizeof(hw->bat_model));
+
+        /* Energy capacity in mWh + wear %: prefer native energy_* (µWh),
+         * else convert charge_* (µAh) using voltage_min_design (or voltage_now). */
+        int e_now = -1, e_full = -1, e_des = -1;
+        if (ut_path_join(p, sizeof(p), bat, "energy_now") == 0)
+            e_now = ut_read_int(p);
+        if (ut_path_join(p, sizeof(p), bat, "energy_full") == 0)
+            e_full = ut_read_int(p);
+        if (ut_path_join(p, sizeof(p), bat, "energy_full_design") == 0)
+            e_des = ut_read_int(p);
+        if (e_full > 0 && e_des > 0) {
+            hw->bat_full_mwh = e_full / 1000;
+            hw->bat_design_mwh = e_des / 1000;
+            if (e_now >= 0)
+                hw->bat_now_mwh = e_now / 1000;
+            hw->bat_health = (int)(((long long)e_full * 100LL + e_des / 2) / e_des);
+        } else {
+            int c_now = -1, c_full = -1, c_des = -1, v_nom = -1;
+            if (ut_path_join(p, sizeof(p), bat, "charge_now") == 0)
+                c_now = ut_read_int(p);
+            if (ut_path_join(p, sizeof(p), bat, "charge_full") == 0)
+                c_full = ut_read_int(p);
+            if (ut_path_join(p, sizeof(p), bat, "charge_full_design") == 0)
+                c_des = ut_read_int(p);
+            if (ut_path_join(p, sizeof(p), bat, "voltage_min_design") == 0)
+                v_nom = ut_read_int(p);
+            if (v_nom <= 0 && hw->bat_v_mv > 0)
+                v_nom = hw->bat_v_mv * 1000;
+            if (c_full > 0 && c_des > 0)
+                hw->bat_health = (int)(((long long)c_full * 100LL + c_des / 2) / c_des);
+            if (v_nom > 0) {
+                long long vmv = v_nom / 1000; /* mV */
+                if (c_now >= 0)
+                    hw->bat_now_mwh = (int)((long long)c_now * vmv / 1000000LL);
+                if (c_full > 0)
+                    hw->bat_full_mwh = (int)((long long)c_full * vmv / 1000000LL);
+                if (c_des > 0)
+                    hw->bat_design_mwh = (int)((long long)c_des * vmv / 1000000LL);
+            }
+        }
     }
 
     read_profile(hw);

@@ -45,6 +45,7 @@
     X(TS_IGPU_GTT, "igpu_gtt_mb", TELEM_AUTO, TELEM_AUTO)                  \
     X(TS_FAN_CPU, "fan_cpu_rpm", TELEM_AUTO, TELEM_AUTO)                   \
     X(TS_FAN_GPU, "fan_gpu_rpm", TELEM_AUTO, TELEM_AUTO)                   \
+    X(TS_ACPI_TEMP, "acpi_temp", 0, 100)                                   \
     X(TS_MEM_USED, "mem_used_mb", TELEM_AUTO, TELEM_AUTO)                  \
     X(TS_SWAP_USED, "swap_used_mb", TELEM_AUTO, TELEM_AUTO)                \
     X(TS_RAM_TEMP, "ram_temp", 0, 100)                                     \

@@ -342,12 +342,18 @@ static int cmd_status(hw_state_t *hw)
             printf("\n");
         }
     }
-    if (hw->mem_total_mb > 0)
-        printf("  RAM            : %s/%d MB used · modules %s%s °C%s\n",
-               dash_if(v2, sizeof(v2), hw->mem_used_mb), hw->mem_total_mb,
+    if (hw->mem_total_mb > 0) {
+        printf("  RAM            : %s/%d MB used",
+               dash_if(v2, sizeof(v2), hw->mem_used_mb), hw->mem_total_mb);
+        if (hw->mem_cached_mb > 0)
+            printf(" (cache %.1f GB)", hw->mem_cached_mb / 1024.0);
+        if (hw->zram_total_mb > 0 && hw->zram_algo[0])
+            printf(" · zram %s", hw->zram_algo);
+        printf(" · modules %s%s °C%s\n",
                hw->ram_temp_n > 0 ? dash_if(v1, sizeof(v1), hw->ram_temp[0]) : "--",
                hw->ram_temp_n > 1 ? "/…" : "",
                hw->ram_alarm ? " !over max" : "");
+    }
     if (hw->nvme_temp_n > 0 || hw->fs_total_mb > 0)
         printf("  Storage        : NVMe %s °C%s · / %s/%s MB\n",
                hw->nvme_temp_n > 0 ? dash_if(v2, sizeof(v2), hw->nvme_temp[0]) : "--",
@@ -415,11 +421,17 @@ static int cmd_status(hw_state_t *hw)
     }
     char pwr[24];
     hw_fmt_power(pwr, sizeof(pwr), hw->bat_mw_known, hw->bat_mw);
-    printf("  Battery        : %s%% %s %s%s limit %s%%\n",
+    printf("  Battery        : %s%% %s %s%s limit %s%%",
            dash_if(v1, sizeof(v1), hw->bat_pct),
            hw->bat_status[0] ? hw->bat_status : "--",
            pwr, hw->ac_online ? " (AC)" : "",
            hw->bat_limit > 0 ? dash_if(v2, sizeof(v2), hw->bat_limit) : "--");
+    if (hw->bat_now_mwh >= 0 && hw->bat_full_mwh > 0)
+        printf(" · %.1f/%.1f Wh", hw->bat_now_mwh / 1000.0,
+               hw->bat_full_mwh / 1000.0);
+    if (hw->bat_health >= 0)
+        printf(" (%d%% health)", hw->bat_health);
+    printf("\n");
     printf("  PPT            : %s / %s / %s W (SPL/SPPT/FPPT%s)\n",
            dash_if(v1, sizeof(v1), hw->ppt_spl),
            dash_if(v2, sizeof(v2), hw->ppt_sppt),
@@ -567,25 +579,59 @@ static int cmd_status_json(const hw_state_t *hw)
 
     printf(",\n  \"fans\": {\"cpu_rpm\": "); json_int_min(hw->rpm_cpu, 0);
     printf(", \"gpu_rpm\": "); json_int_min(hw->rpm_gpu, 0);
-    printf(", \"cpu_custom\": %s, \"gpu_custom\": %s}",
+    printf(", \"cpu_custom\": %s, \"gpu_custom\": %s",
            hw->fan_cpu_on ? "true" : "false", hw->fan_gpu_on ? "true" : "false");
+    printf(", \"acpi_temp_c\": ");
+    if (hw->acpi_temp_mc > 0) printf("%.1f", hw->acpi_temp_mc / 1000.0);
+    else fputs("null", stdout);
+    printf("}");
 
     printf(",\n  \"memory\": {\"used_mb\": "); json_int_min(hw->mem_used_mb, 0);
     printf(", \"total_mb\": "); json_int_min(hw->mem_total_mb, 1);
+    printf(", \"cached_mb\": "); json_int_min(hw->mem_cached_mb, 0);
+    printf(", \"buffers_mb\": "); json_int_min(hw->mem_buffers_mb, 0);
+    printf(", \"slab_mb\": "); json_int_min(hw->mem_slab_mb, 0);
+    printf(", \"shmem_mb\": "); json_int_min(hw->mem_shmem_mb, 0);
+    printf(", \"dirty_kb\": "); json_int_min(hw->mem_dirty_kb, 0);
     printf(", \"swap_used_mb\": "); json_int_min(hw->swap_used_mb, 0);
     printf(", \"swap_total_mb\": "); json_int_min(hw->swap_total_mb, 0);
+    printf(", \"zram_algo\": "); json_str(hw->zram_algo[0] ? hw->zram_algo : NULL);
+    printf(", \"zram_orig_mb\": "); json_int_min(hw->zram_orig_mb, 0);
+    printf(", \"zram_compr_mb\": "); json_int_min(hw->zram_compr_mb, 0);
     printf(", \"ram_alarm\": %s}", hw->ram_alarm ? "true" : "false");
 
     printf(",\n  \"storage\": {\"root_used_mb\": "); json_int_min(hw->fs_used_mb, 0);
     printf(", \"root_total_mb\": "); json_int_min(hw->fs_total_mb, 1);
-    printf("}");
+    printf(", \"nvme\": [");
+    for (int i = 0; i < hw->nvme_temp_n; i++) {
+        printf("%s{\"model\": ", i ? ", " : "");
+        json_str(hw->nvme_model[i][0] ? hw->nvme_model[i] : NULL);
+        printf(", \"size_gb\": "); json_int_min(hw->nvme_size_gb[i], 1);
+        printf(", \"scheduler\": "); json_str(hw->nvme_sched[i][0] ? hw->nvme_sched[i] : NULL);
+        printf(", \"temp_c\": ");
+        if (hw->nvme_temp_mc[i] > 0) printf("%.1f", hw->nvme_temp_mc[i] / 1000.0);
+        else printf("%d", hw->nvme_temp[i]);
+        printf(", \"sensor_max_c\": "); json_int_min(hw->nvme_sensor_max[i], 1);
+        printf("}");
+    }
+    printf("]}");
 
     printf(",\n  \"network\": {\"interfaces\": [");
     for (int i = 0; i < hw->net_n; i++) {
         printf("%s{\"name\": ", i ? ", " : "");
         json_str(hw->net_if[i]);
-        printf(", \"up\": %s, \"rx_bytes\": %lld, \"tx_bytes\": %lld}",
-               hw->net_up[i] ? "true" : "false", hw->net_rx[i], hw->net_tx[i]);
+        printf(", \"up\": %s, \"wifi\": %s, \"mtu\": ",
+               hw->net_up[i] ? "true" : "false",
+               hw->net_is_wifi[i] ? "true" : "false");
+        json_int_min(hw->net_mtu[i], 1);
+        printf(", \"speed_mbps\": "); json_int_min(hw->net_speed[i], 1);
+        printf(", \"rx_bytes\": %lld, \"tx_bytes\": %lld, \"rx_err\": ",
+               hw->net_rx[i], hw->net_tx[i]);
+        json_ll(hw->net_rx_err[i]);
+        printf(", \"tx_err\": "); json_ll(hw->net_tx_err[i]);
+        printf(", \"rx_drop\": "); json_ll(hw->net_rx_drop[i]);
+        printf(", \"tx_drop\": "); json_ll(hw->net_tx_drop[i]);
+        printf("}");
     }
     printf("], \"rx_total_bytes\": "); json_ll(hw->net_rx_tot);
     printf(", \"tx_total_bytes\": "); json_ll(hw->net_tx_tot);
@@ -622,6 +668,12 @@ static int cmd_status_json(const hw_state_t *hw)
     printf(", \"ac_online\": %s", hw->ac_online ? "true" : "false");
     printf(", \"power_mw\": ");
     if (hw->bat_mw_known) printf("%d", hw->bat_mw); else fputs("null", stdout);
+    printf(", \"now_mwh\": "); json_int_min(hw->bat_now_mwh, 0);
+    printf(", \"full_mwh\": "); json_int_min(hw->bat_full_mwh, 1);
+    printf(", \"design_mwh\": "); json_int_min(hw->bat_design_mwh, 1);
+    printf(", \"cycles\": "); json_int_min(hw->bat_cycles, 0);
+    printf(", \"technology\": "); json_str(hw->bat_tech[0] ? hw->bat_tech : NULL);
+    printf(", \"model\": "); json_str(hw->bat_model[0] ? hw->bat_model : NULL);
     printf(", \"limit_pct\": "); json_int_min(hw->bat_limit, 1);
     printf(", \"health_pct\": "); json_int_min(hw->bat_health, 0);
     printf(", \"pd_in_mw\": ");

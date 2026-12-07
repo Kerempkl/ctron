@@ -5,7 +5,28 @@
 
 ---
 
-## Latest session — 2026-12-07 (`TELEMETRY · GPU` dGPU overhaul: TGP/VRAM bars, NVENC/NVDEC, mem/video clocks, PCIe & sleep state)
+## Latest session — 2026-12-07 (Complete `5 Telemetry` revamp: `RAM`, `STORAGE`, `NET`, `THERMAL 7` hub & `POWER 8` + USB-C PD phantom-watt fix)
+
+**Antigravity / ASUS TUF A-series** — finished revamping all remaining `5 Telemetry` sections so every one of the 8 detail pages shares one unified, grouped visual hierarchy, repurposed the thin `FAN 7` slot into **`THERMAL 7`** (user-chosen whole-machine Thermal & Cooling Hub), and fixed a live phantom-watt bug in USB-C PD reporting:
+
+- **Hardware & parser layer (`src/hw.{h,c}`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/telem.h`):**
+  - Added pure unit-tested `hw_parse_bracket_token()`, `hw_parse_zram_mm_stat()`, and `hw_bat_eta_min()`.
+  - Extended rootless reads (0 extra forks): `/proc/meminfo` breakdown (`Cached`/`Buffers`/`Slab`/`Shmem`/`Dirty`), `/sys/block/zram0` (`disksize`/`mm_stat`/`comp_algorithm`), `0.1 °C` `spd5118` & NVMe temps + drive `model`/`size`/`scheduler`/`S1`/`S2`/`max`/`crit`, per-interface `mtu`/`speed`/`errors`/`dropped`/wifi flag, `acpitz` platform thermal zone (`TS_ACPI_TEMP`), and battery Wh energy/cycles/chemistry/model + live `bat_now_mwh` fast refresh.
+  - **Bug fix:** `read_pd_ports()` now checks `online` on UCSI `type=USB` supplies so unplugged ports reporting stale `5 V / 3 A` descriptors (`online=0`) no longer emit phantom `15.0 W` input watts; tracks per-port `pd_online[]`, `pd_mw[]`, `pd_mv[]`, `pd_ma[]`.
+  - Eliminated remaining `-Wformat-truncation` and `clang --analyze` dead-store warnings across `hw_parse.c`, `hw_sensors.c`, and `panel_telem_full.c`.
+- **UI & CLI (`src/ui/panel_telem_full.c`, `src/main.c`):**
+  - Redesigned `RAM 4` (capacity/swap bars + zram ratio + mem breakdown + `0.1 °C` DIMMs), `STORAGE 5` (I/O rates + since-boot totals + NVMe drive inventory/temps + aligned filesystem bars), `NET 6` (structured interface table with state/type/link/MTU/totals/err+drop), **`THERMAL 7`** (CPU/GPU fan RPM + whole-machine 0–100 °C thermal bars + read-only 8-point CPU/GPU fan curves highlighting the active temperature bracket), and `POWER 8` (`BAT`/`HLTH` Wh bars + ETA + electricals + total silicon draw `APU + dGPU` + honest per-port USB-C PD); retired the legacy generic `detail_table()` helper.
+  - Enriched `--status` (`RAM` cache/zram, `Battery` Wh/health) and `--status --json` (`memory`, `storage.nvme[]`, `network.interfaces[]`, `fans.acpi_temp_c`, `battery.{now,full,design}_mwh/cycles/technology/model`).
+- **Tests & docs (`tests/test_hw_parse.c`, `tests/test_sysfs_mock.c`, `scripts/tui_smoke.py`, `HARDWARE.md`, `CHANGELOG.md`):**
+  - Added unit tests for `TS_ACPI_TEMP`, `hw_parse_bracket_token()`, `hw_parse_zram_mm_stat()`, `hw_bat_eta_min()`, mock NVMe/zram/acpitz/net/battery-Wh, and offline `ucsi1` (`online=0`) phantom-watt rejection; updated `scripts/tui_smoke.py` for `THERMAL 7` and full 8-page detail checks (`CPU`/`RAM`/`iGPU`/`NET`/`POWER`/`GPU`/`THERMAL`/`STORAGE`).
+- **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, UBSan+LSan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green; `clang --analyze` 0 findings; `nm -u build/ctron` clean; `make check-version`, `make check-help`, `make comptest` (3 × 63/63), live `telemetry` smoke, `make tuitest-offline` (18/18), live `--status` / `--status --json`, and visual `48×140` inspection of all 5 revamped views all PASS.
+- **Next:** compare monolithic APU capture reports (`docs/monolithic-telemetry-test.md`) when returned, or continue `v0.16.0` Phase 2C / `v0.17.0` Phase A.
+
+Signed: **Antigravity** — Complete `5 Telemetry` revamp (`RAM`, `STORAGE`, `NET`, `THERMAL 7`, `POWER 8`) + unplugged USB-C PD fix.
+
+---
+
+## Previous session — 2026-12-07 (`TELEMETRY · GPU` dGPU overhaul: TGP/VRAM bars, NVENC/NVDEC, mem/video clocks, PCIe & sleep state)
 
 **Antigravity / ASUS TUF A-series** — revamped `5 Telemetry` → `GPU` (dGPU overview card, expanded detail page, `--status`, and `--status --json`) to match `TELEMETRY · CPU` and `TELEMETRY · iGPU` with zero extra `nvidia-smi` forks and preserved `D3cold` sleep gating:
 

@@ -617,33 +617,64 @@ static void build_mock_tuf(const char *root, bool with_armoury, bool with_smu)
     mock_write_str(root, "/sys/class/hwmon/hwmon4/temp1_crit", "95000\n");
     mock_write_str(root, "/sys/class/hwmon/hwmon4/temp1_max_alarm", "0\n");
 
-    /* hwmon5: nvme */
+    /* hwmon5: nvme + drive model / namespace / scheduler */
     mock_write_str(root, "/sys/class/hwmon/hwmon5/name", "nvme\n");
-    mock_write_str(root, "/sys/class/hwmon/hwmon5/temp1_input", "45000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/temp1_input", "45500\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/temp1_max", "84850\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/temp1_crit", "84850\n");
     mock_write_str(root, "/sys/class/hwmon/hwmon5/temp2_input", "49000\n");
     mock_write_str(root, "/sys/class/hwmon/hwmon5/temp3_input", "47000\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/device/model", "Mock NVMe SSD 1TB   \n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/device/nvme0n1/size", "1953525168\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon5/device/nvme0n1/queue/scheduler",
+                   "none mq-deadline [kyber] bfq\n");
 
-    /* power_supply: BAT0, ADP0, ucsi0 (USB PD) */
+    /* hwmon6: acpitz */
+    mock_write_str(root, "/sys/class/hwmon/hwmon6/name", "acpitz\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon6/temp1_input", "58000\n");
+
+    /* zram0 */
+    mock_write_str(root, "/sys/block/zram0/disksize", "8589934592\n");
+    mock_write_str(root, "/sys/block/zram0/mm_stat", "4194304 1048576 2097152 0 4194304\n");
+    mock_write_str(root, "/sys/block/zram0/comp_algorithm", "lzo [zstd] lz4\n");
+
+    /* power_supply: BAT0, ADP0, ucsi0 (online 65W), ucsi1 (offline 5V/3A phantom guard) */
     mock_write_str(root, "/sys/class/power_supply/BAT0/type", "Battery\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/capacity", "75\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/status", "Discharging\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/power_now", "18500000\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/voltage_now", "15400000\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/voltage_min_design", "15400000\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/current_now", "1200000\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/charge_now", "3600000\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/charge_full", "4800000\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/charge_full_design", "5000000\n");
     mock_write_str(root, "/sys/class/power_supply/BAT0/charge_control_end_threshold", "80\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/cycle_count", "42\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/technology", "Li-ion\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/model_name", "MOCK-BAT\n");
 
     mock_write_str(root, "/sys/class/power_supply/ADP0/type", "Mains\n");
     mock_write_str(root, "/sys/class/power_supply/ADP0/online", "0\n");
 
     mock_write_str(root, "/sys/class/power_supply/ucsi0/type", "USB\n");
+    mock_write_str(root, "/sys/class/power_supply/ucsi0/online", "1\n");
     mock_write_str(root, "/sys/class/power_supply/ucsi0/voltage_now", "20000000\n");
     mock_write_str(root, "/sys/class/power_supply/ucsi0/current_now", "3250000\n");
+
+    mock_write_str(root, "/sys/class/power_supply/ucsi1/type", "USB\n");
+    mock_write_str(root, "/sys/class/power_supply/ucsi1/online", "0\n");
+    mock_write_str(root, "/sys/class/power_supply/ucsi1/voltage_now", "5000000\n");
+    mock_write_str(root, "/sys/class/power_supply/ucsi1/current_now", "3000000\n");
 
     /* net: wlan0 + lo (lo must be excluded) */
     mock_write_str(root, "/sys/class/net/wlan0/statistics/rx_bytes", "10485760\n");
     mock_write_str(root, "/sys/class/net/wlan0/statistics/tx_bytes", "2097152\n");
+    mock_write_str(root, "/sys/class/net/wlan0/statistics/rx_errors", "1\n");
+    mock_write_str(root, "/sys/class/net/wlan0/statistics/tx_errors", "0\n");
+    mock_write_str(root, "/sys/class/net/wlan0/statistics/rx_dropped", "7\n");
+    mock_write_str(root, "/sys/class/net/wlan0/statistics/tx_dropped", "2\n");
+    mock_write_str(root, "/sys/class/net/wlan0/mtu", "1500\n");
     mock_write_str(root, "/sys/class/net/wlan0/operstate", "up\n");
     mock_write_str(root, "/sys/class/net/lo/statistics/rx_bytes", "99999999\n");
     mock_write_str(root, "/sys/class/net/lo/statistics/tx_bytes", "99999999\n");
@@ -778,17 +809,33 @@ static void check_mock_sysfs_read_and_renumber(void)
           hw.ram_thresh_max == 85 && hw.ram_thresh_crit == 95 && hw.ram_alarm == 0,
           "mock_rd: spd5118 RAM sensors");
     CHECK(hw.nvme_temp_n == 1 && hw.nvme_temp[0] == 45 &&
-          hw.nvme_sensor_max[0] == 49,
-          "mock_rd: NVMe composite + hottest sensor");
+          hw.nvme_temp_mc[0] == 45500 && hw.nvme_sensor_max[0] == 49 &&
+          hw.nvme_s1[0] == 49 && hw.nvme_s2[0] == 47 &&
+          hw.nvme_max_c[0] == 85 && hw.nvme_size_gb[0] == 931 &&
+          strcmp(hw.nvme_model[0], "Mock NVMe SSD 1TB") == 0 &&
+          strcmp(hw.nvme_sched[0], "kyber") == 0,
+          "mock_rd: NVMe temps, model, size, scheduler");
+    CHECK(hw.acpi_temp_mc == 58000, "mock_rd: acpitz thermal zone");
+    CHECK(hw.zram_total_mb == 8192 && hw.zram_orig_mb == 4 &&
+          hw.zram_compr_mb == 1 && strcmp(hw.zram_algo, "zstd") == 0,
+          "mock_rd: zram0 capacity, mm_stat, algorithm");
     CHECK(hw.bat_pct == 75 && !hw.ac_online && hw.bat_mw_known &&
           hw.bat_mw == 18500 && hw.bat_health == 96 && hw.bat_limit == 80 &&
-          hw.bat_v_mv == 15400 && hw.bat_a_ma == 1200,
-          "mock_rd: battery power, health, limit");
-    CHECK(hw.pd_n == 1 && hw.pd_in_mw == 65000, "mock_rd: USB-C PD 65 W");
+          hw.bat_v_mv == 15400 && hw.bat_a_ma == 1200 &&
+          hw.bat_now_mwh == 55440 && hw.bat_full_mwh == 73920 &&
+          hw.bat_design_mwh == 77000 && hw.bat_cycles == 42 &&
+          strcmp(hw.bat_tech, "Li-ion") == 0 &&
+          strcmp(hw.bat_model, "MOCK-BAT") == 0,
+          "mock_rd: battery power, Wh energy, health, cycles, identity");
+    CHECK(hw.pd_n == 2 && hw.pd_in_mw == 65000,
+          "mock_rd: USB-C PD 65 W online only (offline ucsi1 5V/3A excluded)");
     CHECK(hw.net_n == 1 && strcmp(hw.net_if[0], "wlan0") == 0 &&
-          hw.net_up[0] && hw.net_rx_tot == 10485760 && hw.net_tx_tot == 2097152 &&
+          hw.net_up[0] && hw.net_is_wifi[0] && hw.net_mtu[0] == 1500 &&
+          hw.net_rx_err[0] == 1 && hw.net_rx_drop[0] == 7 &&
+          hw.net_tx_drop[0] == 2 &&
+          hw.net_rx_tot == 10485760 && hw.net_tx_tot == 2097152 &&
           hw.wifi_link_pct == 80 && hw.wifi_level_dbm == -58,
-          "mock_rd: network stats + wifi link/dBm (lo excluded)");
+          "mock_rd: network stats, MTU, err/drop + wifi link/dBm (lo excluded)");
     CHECK(hw.mem_total_mb == 32000 && hw.mem_used_mb == 12000 &&
           hw.swap_total_mb == 8000 && hw.swap_used_mb == 1000 &&
           hw.disk_rd_sectors == 4000 && hw.disk_wr_sectors == 8000,
@@ -910,7 +957,7 @@ static void check_sys_path_edges(void)
         CHECK(hw.cpu_temp == 62 && hw.cpu_temp_ccd1 == 58 &&
               hw.bat_pct == 75 && hw.bat_health == 96 &&
               hw.igpu_temp == 52 && hw.igpu_busy == 18 &&
-              hw.pd_n == 1 && hw.pd_in_mw == 65000 &&
+              hw.pd_n == 2 && hw.pd_in_mw == 65000 &&
               hw.net_n == 1 && strcmp(hw.net_if[0], "wlan0") == 0,
               "sys_deep: >270-byte CTRON_SYSFS_ROOT reads all sensors cleanly");
         CHECK(strcmp(hw.paths.k10temp, "/sys/class/hwmon/hwmon0") == 0 &&

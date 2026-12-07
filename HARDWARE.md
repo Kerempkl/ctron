@@ -175,8 +175,12 @@ Notes:
     series is the mean of the same per-core utilisations (unknown
     cores skipped), `busiest` the max — one number each, the
     per-core table stays a now-snapshot.
-  - **Fans**: asus hwmon `fan1/2_input` RPM (0 is honest — the EC
-    stops the GPU fan at idle on many machines).
+  - **Thermal & Cooling (`THERMAL 7`)**: asus hwmon `fan1/2_input` RPM
+    (0 is honest — the EC stops the GPU fan at idle on many machines),
+    `acpitz` platform thermal zone (`temp1_input`), whole-machine thermal
+    bars across CPU/CCD/GPU/iGPU/RAM/NVMe/ACPI, and a read-only preview of
+    the active 8-point CPU/GPU fan curves highlighting the current
+    temperature bracket.
   - **dGPU** (nvidia-smi, one 2 s cached query + one-shot init query):
     fractional core temperature (`0.1 °C`), thermal headroom to target
     (`temperature.gpu.tlimit`), board power draw & enforced TGP cap
@@ -226,31 +230,26 @@ Notes:
     (telemetry + `--csv`) alongside `VDDCR_VDD` (CPU cores),
     `VDDCR_SOC` (SoC + iGPU) and per-core `CORE_POWER` in the expanded
     CPU view.
-  - **RAM**: spd5118 module temps are uncommon hardware — most
-    laptops have none and show `--`. Where present, the limits
-    (`temp1_max`/`temp1_crit`) and the kernel `max_alarm` flag
-    surface too (a module over its limit marks the grid line
-    `!>55`); the temp series charts the **hottest** module, the
-    detail page lists both. Swap used comes from `/proc/meminfo`
-    (`SwapTotal`-`SwapFree`; zram shows as real swap, which it is).
-  - **Storage**: NVMe composite (`temp1`) plus Sensor 1/2
-    (`temp2/3` — the components run hotter than the composite; the
-    temp series charts the hottest sensor across drives),
-    `/` usage via statvfs, per-mount usage from
-    `/proc/self/mounts` (whole-disk mounts only, one row per
-    device — btrfs subvolumes share the device's space and are
-    deduped with a note; the percentage uses the df basis
-    used/(used+bavail) rounded up, matching `df`'s Use%), disk
-    I/O from /proc/diskstats (whole disks only — partitions/loops
-    excluded so bytes are never counted twice).
+  - **RAM**: `/proc/meminfo` capacity & breakdown (active used, page
+    cache, slab, shmem, buffers, dirty), optional `/sys/block/zram0`
+    compression ratio & active `[algo]` (`mm_stat`, `comp_algorithm`,
+    `disksize`), plus `spd5118` module temperatures (`0.1 °C`),
+    `temp1_max`/`temp1_crit` limits, and kernel `max_alarm` flag (modules
+    over limit mark `!>55`; the temp series tracks the hottest module, the
+    detail page lists both). Swap used comes from `SwapTotal`-`SwapFree`.
+  - **Storage**: NVMe composite (`temp1`, `0.1 °C`), Sensor 1/2 (`temp2/3`),
+    thermal limits (`temp1_max`/`temp1_crit`), drive model, capacity, and
+    active block I/O scheduler (`device/model`, `nvme*n*/size`,
+    `queue/scheduler`); `/` usage via statvfs, aligned per-mount usage
+    bars from `/proc/self/mounts` (whole-disk mounts only, btrfs
+    subvolumes deduped with a note, `df`-basis Use%), and whole-disk
+    throughput + cumulative read/write totals from `/proc/diskstats`.
   - **NET**: `/sys/class/net/*/statistics` for physical + wifi
     interfaces only (lo, veth*, docker*, br-*, virbr*, tap*, tun*,
-    wg*, tailscale* excluded — the same double-count guard); rx/tx
-    are byte-counter deltas between ticks, so an interface
-    disappearing reads as one unknown tick, not a spike. Wifi link
-    quality comes from `/proc/net/wireless` (mac80211 0-70 scale,
-    shown as %; the level is dBm only when the driver reports a
-    negative value — other scales stay unknown).
+    wg*, tailscale* excluded) with MTU, ethernet link speed (`speed` Mbps),
+    rx/tx errors & dropped packets, and byte-counter delta rates. Wifi
+    link quality comes from `/proc/net/wireless` (mac80211 0-70 scale,
+    shown as %; negative dBm only).
   - **PSI** (pressure stall info): `/proc/pressure/{cpu,memory,io}`
     — rootless, kernel-computed (needs CONFIG_PSI; absent kernel
     support reads honest `--`). ctron charts the **`some` avg10** of
@@ -260,11 +259,12 @@ Notes:
     tasks starve. Values live below a few % on a healthy machine
     (idle desktop here: CPU/memory 0.00, IO ~3 %); there are no
     invented alarm thresholds — the number itself is the signal.
-  - **Power**: battery %/status/voltage/current, health from
-    `charge_full(_design)` (this pack has no battery temperature
-    sensor and `cycle_count` reports 0 — unsupported, never
-    displayed); USB-C PD input from ucsi `type=USB` supplies (reads
-    0 while the machine runs on barrel AC).
+  - **Power**: battery %/status/voltage/current, Wh energy capacity &
+    health from `energy_*` (or `charge_* × voltage_min_design`), ETA when
+    charging/discharging (`|draw| >= 0.2 W`), whole-system silicon draw
+    (`APU PPT + dGPU`), and per-port USB-C PD from ucsi `type=USB`
+    sources — checking `online` so unplugged ports carrying a stale
+    5 V/3 A descriptor (`online=0`) never report phantom watts.
 
 ## Türkçe
 
@@ -436,8 +436,12 @@ Notlar:
     kullanımların ortalamasıdır (bilinmeyen çekirdek atlanır),
     `busiest` maksimumu — her biri tek sayı, çekirdek tablosu anlık
     kalır.
-  - **Fanlar**: asus hwmon `fan1/2_input` RPM (0 dürüst değerdir —
-    birçok makinede EC, GPU fanını boşta tamamen durdurur).
+  - **Termal & Soğutma (`THERMAL 7`)**: asus hwmon `fan1/2_input` RPM
+    (0 dürüst değerdir — birçok makinede EC, GPU fanını boşta durdurur),
+    `acpitz` platform termal bölgesi (`temp1_input`), tüm makine için
+    sıcaklık çubukları (CPU/CCD/GPU/iGPU/RAM/NVMe/ACPI) ve etkin
+    8 noktalı CPU/GPU fan eğrilerinin salt-okunur önizlemesi (aktif
+    sıcaklık basamağı vurgulanır).
   - **dGPU** (nvidia-smi, 2 sn önbellekli tek sorgu + açılışta tek sabit
     sorgu): ondalıklı çekirdek sıcaklığı (`0.1 °C`), termal tavana kalan
     pay (`temperature.gpu.tlimit`), kart güç tüketimi ve etkin TGP tavanı
@@ -486,32 +490,21 @@ Notlar:
     `--csv`) için 32-bit float `SOCKET_POWER` (`0x068`) değerini kullanır
     ve genişletilmiş CPU ekranında sudo'suz `VDDCR_VDD` (CPU çekirdekleri),
     `VDDCR_SOC` (SoC + iGPU) ile çekirdek başına `CORE_POWER` okur.
-  - **RAM**: spd5118 modül sıcaklıkları nadir donanımdır — çoğu
-    laptop'ta yoktur, `--` görünür. Varsa limitler
-    (`temp1_max`/`temp1_crit`) ve çekirdeğin `max_alarm` bayrağı da
-    yüzeye çıkar (limiti aşan modül grid satırını `!>55` işaretler);
-    sıcaklık serisi **en sıcak** modülü çizer, detay sayfası
-    ikisini listeler. Swap kullanımı `/proc/meminfo`'dan
-    (`SwapTotal`-`SwapFree`; zram gerçek swap olarak görünür —
-    öyledir).
-  - **Depolama**: NVMe bileşik (`temp1`) + Sensor 1/2 (`temp2/3` —
-    bileşenler bileşikten daha sıcak çalışır; sıcaklık serisi
-    sürücüler arasındaki en sıcak sensörü çizer), statvfs ile `/`
-    doluluk, `/proc/self/mounts`'tan mount başına doluluk (yalnız
-    gerçek disk mountları, cihaz başına tek satır — btrfs alt
-    birimleri aynı cihazın alanını paylaşır, notla teklenir; yüzde
-    df tabanıyla used/(used+bavail) tavana yuvarlanır, `df`'in
-    Use%'siyle birebir), /proc/diskstats'tan disk I/O (yalnız
-    bütün diskler — bölüm/loop'lar hariç, baytlar iki kez
-    sayılmaz).
+  - **RAM**: `/proc/meminfo` kapasite ve dökümü (aktif kullanılan, sayfa
+    önbelleği, slab, shmem, buffers, dirty), varsa `/sys/block/zram0`
+    sıkıştırma oranı ve etkin algoritması (`mm_stat`, `comp_algorithm`,
+    `disksize`), ayrıca `spd5118` modül sıcaklıkları (`0.1 °C`),
+    `temp1_max`/`temp1_crit` limitleri ve `max_alarm` bayrağı.
+  - **Depolama**: NVMe bileşik (`temp1`, `0.1 °C`) + Sensor 1/2
+    (`temp2/3`), termal limitler (`temp1_max`/`temp1_crit`), sürücü
+    modeli, kapasitesi ve etkin I/O zamanlayıcısı (`device/model`,
+    `nvme*n*/size`, `queue/scheduler`); statvfs ile `/` ve
+    `/proc/self/mounts` için hizalı doluluk çubukları (`df` tabanlı
+    Use%), `/proc/diskstats` canlı hız + açılıştan beri toplam okuma/yazma.
   - **NET**: `/sys/class/net/*/statistics` yalnız fiziksel + wifi
-    arayüzler için (lo, veth*, docker*, br-*, virbr*, tap*, tun*,
-    wg*, tailscale* hariç — aynı çift-sayım koruması); rx/tx tik
-    arası bayt-sayaç deltalarıdır, arayüz kaybolursa tek bilinmeyen
-    tik okunur, spayk değil. Wifi sinyal kalitesi
-    `/proc/net/wireless`'ten (mac80211 0-70 ölçeği, yüzde
-    gösterilir; seviye yalnız sürücü negatif (dBm) raporlarken
-    okunur — diğer ölçekler bilinmiyor kalır).
+    arayüzler için (`lo`/`veth`/`docker`/`br-`/`vpn` hariç), MTU,
+    ethernet hızı (`speed` Mbps), rx/tx hata ve düşen paket sayaçları,
+    ve `/proc/net/wireless` wifi sinyal kalitesi.
   - **PSI** (pressure stall info): `/proc/pressure/{cpu,memory,io}`
     — sudo'suz, çekirdek hesaplar (CONFIG_PSI gerekir; olmayan
     çekirdekte dürüst `--`). ctron her birinin **`some` avg10**'unu
@@ -521,8 +514,9 @@ Notlar:
     okurken görevler aç kalır. Sağlıklı makinede değerler birkaç
     yüzdenin altındadır (bu boşta masaüstünde: CPU/bellek 0.00,
     IO ~%3); uydurma alarm eşikleri yok — sayının kendisi sinyaldir.
-  - **Güç**: batarya %/durum/gerilim/akım, sağlık
-    `charge_full(_design)`'dan (bu pakette batarya sıcaklık sensörü
-    yok ve `cycle_count` 0 raporlar — desteklenmiyor, asla
-    gösterilmez); USB-C PD girişi ucsi `type=USB` kaynaklarından
-    (fişli-fıçı AC'de 0 okur).
+  - **Güç**: batarya %/durum/gerilim/akım, `energy_*` (veya
+    `charge_* × voltage_min_design`) üzerinden Wh enerji ve sağlık
+    çubukları, şarj/deşarj tahmini kalan süre (`|güç| >= 0.2 W`), toplam
+    silikon tüketimi (`APU PPT + dGPU`) ve ucsi `type=USB` portları —
+    `online` kontrolü sayesinde takılı olmayan (`online=0`) 5V/3A
+    portların hayalet watt üretmesi engellenir.

@@ -105,6 +105,18 @@ int hw_parse_mounts(const char *text, hw_mount_t *out, int max, int *dupes);
 
 /* /proc/loadavg: the 1/5/15-minute averages; missing fields stay -1. */
 int hw_parse_loadavg(const char *s, double *l1, double *l5, double *l15);
+/* Extract active "[token]" from kernel sysfs selector lists (e.g. zram
+ * comp_algorithm "lzo [zstd] lz4" or block scheduler "none [kyber] bfq").
+ * Falls back to sole trimmed token when no brackets exist. Pure, tested. */
+int hw_parse_bracket_token(const char *s, char *out, size_t n);
+/* First two byte counters of /sys/block/zram0/mm_stat: orig_data_size and
+ * compr_data_size. Returns 0 on success, -1 on failure. Pure, tested. */
+int hw_parse_zram_mm_stat(const char *s, unsigned long long *orig_b,
+                          unsigned long long *compr_b);
+/* Estimated battery runtime (discharging) or time to charge limit (charging)
+ * in minutes; returns -1 when idle (|bat_mw| < 200 mW) or energy unknown. */
+int hw_bat_eta_min(int bat_now_mwh, int bat_full_mwh, int bat_mw,
+                   int bat_limit_pct);
 /* /proc/stat per-cpu jiffies (busy = user+nice+system+irq+softirq+steal,
  * total = busy+idle+iowait). Returns highest cpu id seen + 1. Pure. */
 int hw_parse_cpu_stat(const char *s, long long *busy, long long *total,
@@ -191,6 +203,7 @@ typedef struct {
     char amdgpu_dev[256];  /* iGPU DRM device dir (gpu_busy_percent/pp_dpm) */
     char ram0[256], ram1[256];   /* spd5118 RAM module hwmon bases */
     char nvme0[256], nvme1[256]; /* nvme hwmon bases */
+    char acpitz[256];            /* acpitz platform thermal hwmon base */
     char gpu_rt[320];      /* NVIDIA PCI power/runtime_status path */
     bool gpu_rt_looked;    /* true once PCI scan for gpu_rt ran */
 } hw_paths_t;
@@ -376,10 +389,19 @@ typedef struct hw_state {
     int bat_mw;            /* mW, >0 discharging, <0 charging */
     int bat_limit;         /* charge_control_end_threshold, 0 unknown */
     int bat_health;        /* charge_full / design, % (-1 unknown, live-only) */
+    int bat_now_mwh;       /* live remaining energy, mWh (-1 unknown) */
+    int bat_full_mwh;      /* full-charge energy, mWh (-1 unknown) */
+    int bat_design_mwh;    /* design capacity energy, mWh (-1 unknown) */
+    int bat_cycles;        /* cycle_count (-1 unknown) */
+    char bat_tech[16];     /* battery chemistry ("Li-ion", "" unknown) */
+    char bat_model[32];    /* battery model_name ("" unknown) */
     int bat_v_mv;          /* voltage_now, mV (-1 unknown, fast poll) */
     int bat_a_ma;          /* current_now magnitude, mA (-1 unknown) */
     int pd_n;              /* USB-C PD source ports found (0..4) */
-    int pd_in_mw;          /* total PD input power, mW (0 = none attached) */
+    int pd_in_mw;          /* total online PD input power, mW (0 = none attached) */
+    bool pd_online[4];     /* per-port online state */
+    int pd_mw[4], pd_mv[4], pd_ma[4]; /* per-port contract mW/mV/mA (-1 unknown) */
+    char pd_status[4][16]; /* per-port power_supply status */
     int ppt_spl, ppt_sppt, ppt_fppt;   /* W, -1 unknown/stale */
     int ppt_mode;                      /* hw_ppt_mode_t */
     bool ppt_off;                       /* limits removed (platform maxima) */
@@ -404,7 +426,11 @@ typedef struct hw_state {
     double psi_cpu, psi_mem, psi_io;           /* /proc/pressure "some"
                                                   avg10 stall %, -1 unknown */
     int mem_total_mb, mem_avail_mb, mem_used_mb;   /* /proc/meminfo */
+    int mem_cached_mb, mem_buffers_mb;             /* Cached / Buffers, MiB */
+    int mem_slab_mb, mem_shmem_mb, mem_dirty_kb;   /* Slab / Shmem MiB, Dirty KiB */
     int swap_total_mb, swap_used_mb;
+    int zram_orig_mb, zram_compr_mb, zram_total_mb; /* /sys/block/zram0 */
+    char zram_algo[16];                             /* active [algo], e.g. "zstd" */
     char wifi_if[16];                          /* counted wifi iface, "" none */
     int wifi_link_pct;                         /* 0-100, -1 unknown */
     int wifi_level_dbm;                        /* driver level, dBm (0 unknown; valid < 0) */
@@ -428,10 +454,18 @@ typedef struct hw_state {
     int cpu_temp_ccd1, cpu_temp_ccd2;          /* k10temp Tccd1/2, °C */
     int cpu_temp_ccd1_mc, cpu_temp_ccd2_mc;    /* k10temp Tccd1/2, millidegrees °C */
     int ram_temp_n, ram_temp[2];               /* spd5118 modules, °C */
+    int ram_temp_mc[2];                        /* spd5118 modules, millidegrees °C */
     int ram_thresh_max, ram_thresh_crit;       /* spd5118 limits, °C */
     int ram_alarm;                             /* bit i = module i over max */
     int nvme_temp_n, nvme_temp[2];             /* nvme drives, °C */
+    int nvme_temp_mc[2];                       /* nvme composite, millidegrees °C */
     int nvme_sensor_max[2];                    /* hottest Sensor 1/2 per drive */
+    int nvme_s1[2], nvme_s2[2];                /* Sensor 1 / Sensor 2 °C (-1) */
+    int nvme_max_c[2], nvme_crit_c[2];         /* temp1_max / temp1_crit °C (-1) */
+    int nvme_size_gb[2];                       /* drive capacity GiB (-1) */
+    char nvme_model[2][48];                    /* drive model string */
+    char nvme_sched[2][16];                    /* active block I/O scheduler */
+    int acpi_temp_mc;                          /* acpitz platform thermal zone, m°C */
     long long disk_rd_sectors, disk_wr_sectors; /* raw /proc/diskstats */
     int fs_used_mb, fs_total_mb;               /* statvfs of / */
     int fs_avail_mb;                            /* f_bavail of / (df pct) */
@@ -451,7 +485,12 @@ typedef struct hw_state {
     int net_n;                                  /* 0 = none counted */
     char net_if[HW_NET_IF_MAX][16];
     bool net_up[HW_NET_IF_MAX];                 /* operstate == "up" */
+    bool net_is_wifi[HW_NET_IF_MAX];            /* wireless/phy80211 present */
+    int net_mtu[HW_NET_IF_MAX];                 /* MTU bytes (-1 unknown) */
+    int net_speed[HW_NET_IF_MAX];               /* link speed Mbps (-1 unknown) */
     long long net_rx[HW_NET_IF_MAX], net_tx[HW_NET_IF_MAX];
+    long long net_rx_err[HW_NET_IF_MAX], net_tx_err[HW_NET_IF_MAX];
+    long long net_rx_drop[HW_NET_IF_MAX], net_tx_drop[HW_NET_IF_MAX];
     long long net_rx_tot, net_tx_tot;           /* sums, -1 unknown */
 
     bool panel_od;
