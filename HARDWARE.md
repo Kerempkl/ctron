@@ -190,19 +190,27 @@ Notes:
     iGPU-only rail; vddgfx/vddnb millivolts. DRM device adds
     `gpu_busy_percent` (the `util` series — labelled ACTIVITY, per
     the u32@28 lesson) and the active `pp_dpm_sclk` level.
-    `gpu_metrics`: **no live power exists in this blob on Dragon
+    `gpu_metrics`: **no live per-rail power exists in this blob on Dragon
     Range** — the CPU blocks are permanently 0xFF and the u32@28
     field once shipped as "gfx rail watts" is actually gfx
     **ACTIVITY in hundredths of a percent** (disproved live
     2026-10-29: tight-pair sampling against `gpu_busy_percent`
     matched 18/22 exactly, 11/12 within 5 points under load, and
     the "10.00 W ceiling" was 100% utilisation — user caught the
-    0 W-while-working contradiction). So without out-of-tree
-    `ryzen_smu`, `power1_input` is the only stock rootless APU watt
-    (RAPL `energy_uj` is 0400 root-only and the kernel 6.14+ per-core
+    0 W-while-working contradiction). In addition, `amdgpu`
+    `power1_input` reads `CurrentSocketPower` (`gpu_metrics` u16@40)
+    as a **16-bit unsigned milliwatt integer** (`0..65535 mW`), so on
+    Raphael / Dragon Range (`1002:164E`) it wraps modulo `65.536 W`
+    whenever package power exceeds `65.535 W` (verified live
+    2026-12-07: at `75 W` sustained `SOCKET_POWER`, `power1_input`
+    wrapped to `0.28–65.44 W` and capped at `65.53 W` while `VDDCR_VDD`
+    exceeded `65 W`). So without out-of-tree `ryzen_smu`, `power1_input`
+    is the only stock rootless APU watt (accurate below `65.5 W`; RAPL
+    `energy_uj` is 0400 root-only and the kernel 6.14+ per-core
     `power_core` perf PMU sits behind `perf_event_paranoid`); when
-    `ryzen_smu` is loaded on a verified PM table (`0x00540208`), its
-    world-readable `pm_table` provides rootless `VDDCR_VDD` (CPU cores),
+    `ryzen_smu` is loaded on a verified PM table (`0x00540208`), ctron
+    uses its 32-bit float `SOCKET_POWER` (`0x068`) for `APU PPT`
+    (telemetry + `--csv`) alongside `VDDCR_VDD` (CPU cores),
     `VDDCR_SOC` (SoC + iGPU) and per-core `CORE_POWER` in the expanded
     CPU view.
   - **RAM**: spd5118 module temps are uncommon hardware — most
@@ -430,19 +438,27 @@ Notlar:
     vddgfx/vddnb milivoltları. DRM cihazı `gpu_busy_percent` (`util`
     serisi — u32@28 dersine göre AKTİVİTE olarak etiketli) ve etkin
     `pp_dpm_sclk` kademesini ekler. `gpu_metrics`: **bu
-    blob'da Dragon Range'de canlı GÜÇ yoktur** — CPU blokları kalıcı
+    blob'da Dragon Range'de canlı ray bazlı GÜÇ yoktur** — CPU blokları kalıcı
     0xFF ve bir ara "gfx ray watt'ı" olarak gösterilen u32@28 alanı
     aslında yüzde-yüzde-bir biriminde gfx **AKTİVİTESİDİR** (canlı
     çürütme 2026-10-29: `gpu_busy_percent` ile sıkı-eşleşmeli
     örneklemede 22'de 18'i birebir, yük altında 12'de 11'i ≤5 puan;
     "10.00 W tavanı" %100 kullanımmış — çalışırken 0 W çelişkisini
-    kullanıcı yakaladı). Dolayısıyla çekirdek dışı `ryzen_smu` olmadan
-    `power1_input` tek stok sudo'suz APU watt'ıdır (RAPL `energy_uj`
-    0400 root-only; çekirdek başına `power_core` perf PMU, kernel 6.14+,
+    kullanıcı yakaladı). Ayrıca `amdgpu` `power1_input`,
+    `CurrentSocketPower` (`gpu_metrics` u16@40) alanını **16-bit işaretsiz
+    miliwatt tamsayısı** (`0..65535 mW`) olarak okur; bu yüzden Raphael /
+    Dragon Range (`1002:164E`) üzerinde paket gücü `65.535 W`'ı aştığında
+    `65.536 W` modülünde sarar (canlı doğrulama 2026-12-07: `75 W` sürekli
+    `SOCKET_POWER` altında `power1_input` `0.28–65.44 W` arasına sarıp
+    `65.53 W`'ta tavan yaparken `VDDCR_VDD` `65 W`'ı geçti). Dolayısıyla
+    çekirdek dışı `ryzen_smu` olmadan `power1_input` tek stok sudo'suz
+    APU watt'ıdır (`65.5 W` altında doğru; RAPL `energy_uj` 0400
+    root-only; çekirdek başına `power_core` perf PMU, kernel 6.14+,
     `perf_event_paranoid` ardında); doğrulanmış bir PM tablosuyla
-    (`0x00540208`) `ryzen_smu` yüklüyken 0444 `pm_table` üzerinden
-    genişletilmiş CPU ekranında sudo'suz `VDDCR_VDD` (CPU çekirdekleri),
-    `VDDCR_SOC` (SoC + iGPU) ve çekirdek başına `CORE_POWER` okunur.
+    (`0x00540208`) `ryzen_smu` yüklüyken ctron `APU PPT` (telemetri +
+    `--csv`) için 32-bit float `SOCKET_POWER` (`0x068`) değerini kullanır
+    ve genişletilmiş CPU ekranında sudo'suz `VDDCR_VDD` (CPU çekirdekleri),
+    `VDDCR_SOC` (SoC + iGPU) ile çekirdek başına `CORE_POWER` okur.
   - **RAM**: spd5118 modül sıcaklıkları nadir donanımdır — çoğu
     laptop'ta yoktur, `--` görünür. Varsa limitler
     (`temp1_max`/`temp1_crit`) ve çekirdeğin `max_alarm` bayrağı da

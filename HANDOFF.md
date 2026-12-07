@@ -5,7 +5,28 @@
 
 ---
 
-## Latest session — 2026-12-06 (Intel CPU & unified hybrid topology design spec — docs only)
+## Latest session — 2026-12-07 (Fix `APU PPT` 65.535 W `uint16_t` wraparound on Raphael / Dragon Range)
+
+**Antigravity / ASUS TUF A-series** — user reported a contradiction in `5 Telemetry`: `APU PPT` (whole-APU CPU + iGPU package power) maxed out at `~65 W` while `CPU CORES` (`VDDCR_VDD`) reached `100 W`.
+
+- **Root cause (verified live on ASUS TUF A-series, kernel `7.3.7-2-cachyos`, `amdgpu` PCI `1002:164E`, `ryzen_smu` `pm_table` `0x00540208`):**
+  - `amdgpu` hwmon `power1_input` (`gpu_metrics` v2.1 `u16@40` `CurrentSocketPower`) is a **16-bit unsigned milliwatt integer (`0..65535 mW`)** — accurate below `65.535 W`, but wrapping modulo `65.536 W` whenever total APU package power exceeds `65.535 W` (measured live at `75 W` sustained `SOCKET_POWER`: `power1_input` wrapped to `0.28–65.44 W` and could never exceed `65.535 W`, while `ryzen_smu` `pm_table` float32 `SOCKET_POWER` @ `0x068` held `74.7–75.6 W`, `VDDCR_VDD` @ `0x050` held `52.7–54.0 W` matching `0x0bc * 0x0c4` & `0x0c8`, and the rail sum `0x050..0x064` equaled `0x068` to `0.0000 W`).
+  - `telem_poll()` (`TS_IGPU_MW` / `APU PPT`) and `ctron --csv` (`apu_ppt_mw`) always fed `hw->igpu_mw` (`amdgpu power1_input`), ignoring `hw->cpu_pkg_mw` (`ryzen_smu` `SOCKET_POWER`) even though `hw_read_ryzen_smu_core_temps()` already read it every fast poll.
+- **Fix (`src/hw.h`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/ui/panel_telem_full.c`, `src/main.c`, `tests/test_hw_parse.c`, `tests/test_sysfs_mock.c`, `HARDWARE.md`, `CHANGELOG.md`):**
+  - Added pure, unit-tested `hw_apu_ppt_mw(const hw_state_t *hw)`: returns `hw->cpu_pkg_mw` (`ryzen_smu` `SOCKET_POWER`, 32-bit float W) when `>= 0`, falling back honestly to `hw->igpu_mw` (`amdgpu power1_input`) when `ryzen_smu` is absent/unsupported.
+  - Switched `telem_poll()` (`TS_IGPU_MW`, driving `APU PPT` across the CPU/iGPU overview cards and detail pages) and `--csv` (`apu_ppt_mw`) onto `hw_apu_ppt_mw(hw)`, keeping `hw->igpu_mw` and `--status --json` `igpu.power_w` as the honest raw `amdgpu` reading alongside `cpu_smu.pkg_w`.
+  - Updated `detail_cpu` and `detail_igpu` sensor-source notes to honestly reflect `SMU pkg` / `ryzen_smu SOCKET_POWER` when SMU is active, and documented the `65.535 W` `uint16_t` `power1_input` wraparound in `HARDWARE.md` (EN + TR).
+  - Added unit tests in `tests/test_hw_parse.c` (`hw_apu_ppt_mw` NULL/unknown, amdgpu fallback, `>65.535 W` wrapped-amdgpu preference, honest `0 mW`) and `tests/test_sysfs_mock.c`.
+- **Verification:**
+  - Live `--csv` under load at `120/120/120 W` PPT reported `apu_ppt_mw = 113.8–120.0 W` cleanly (no wraparound); `--status` and `--doctor` honest.
+  - `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, and UBSan+LSan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green; `clang --analyze` 0 findings on all 4 modified units; `nm -u build/ctron` zero `popen`/`pclose`/`system`; `make check-version` (`0.15.2`), `make check-help`, `make comptest` (3 × 63/63), `make tuitest-offline` (18/18 flows), and live `make tuitest` (18/18 flows) all PASS.
+- **Next:** continue `v0.16.0` Phase 2C (`.github/workflows/ci.yml`) or begin `v0.17.0` Phase A implementation when ready. (Note: user may run `make install` to update `~/.local/bin/ctron` with this fix.)
+
+Signed: **Antigravity** — `APU PPT` `ryzen_smu` `SOCKET_POWER` preference fix (`amdgpu` 65.535 W `uint16_t` wraparound).
+
+---
+
+## Previous session — 2026-12-06 (Intel CPU & unified hybrid topology design spec — docs only)
 
 **Antigravity / ASUS TUF A-series** — discussed and authored the architecture and phased implementation specification for Intel CPU support and unified hybrid CPU topology (covering both Intel P/E/LP-E and AMD Zen 4/4c + Zen 5/5c):
 

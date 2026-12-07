@@ -659,9 +659,12 @@ static void read_telem_extras(hw_state_t *hw)
              * for a day — disproved live 2026-10-29 evening: the field
              * tracks gpu_busy_percent in hundredths of a percent
              * (tight-pair proof: 18/22 samples equal, load phase 11/12
-             * within 5 points, pinned at 10000 = 100% busy). Dragon
-             * Range reports NO live per-rail power in this blob —
-             * amdgpu power1_input stays the only honest APU watts. */
+             * within 5 points, pinned at 10000 = 100% busy). On
+             * Raphael / Dragon Range (1002:164E), amdgpu power1_input
+             * also reads CurrentSocketPower from a uint16_t mW field
+             * that wraps modulo 65,536 mW (> 65.535 W), so hw_apu_ppt_mw()
+             * prefers ryzen_smu SOCKET_POWER (32-bit float W) whenever
+             * available and uses power1_input only as the stock fallback. */
         }
     }
 

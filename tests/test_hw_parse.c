@@ -935,6 +935,33 @@ static void check_smu_native_cputemp_and_volt(void)
                            out, sizeof out) == 2,
           "contrib/ctron-ppt rejects invalid arguments with exit 2");
 
+    /* 6. hw_apu_ppt_mw: prefer ryzen_smu SOCKET_POWER over 16-bit-wrapping
+     * amdgpu power1_input, falling back honestly when SMU is absent. */
+    {
+        hw_state_t apu;
+        memset(&apu, 0, sizeof apu);
+        apu.cpu_pkg_mw = -1;
+        apu.igpu_mw = -1;
+        CHECK(hw_apu_ppt_mw(NULL) == -1 && hw_apu_ppt_mw(&apu) == -1,
+              "hw_apu_ppt_mw: NULL and unknown return -1");
+
+        apu.igpu_mw = 24500;
+        CHECK(hw_apu_ppt_mw(&apu) == 24500,
+              "hw_apu_ppt_mw: falls back to amdgpu power1_input without SMU");
+
+        /* Simulated >65.535 W load: amdgpu wraps modulo 65,536 mW while SMU
+         * reports true 123.4 W SOCKET_POWER (always >= CPU CORES). */
+        apu.cpu_pkg_mw = 123400;
+        apu.cpu_cores_mw = 98000;
+        apu.igpu_mw = 123400 % 65536;
+        CHECK(hw_apu_ppt_mw(&apu) == 123400,
+              "hw_apu_ppt_mw: prefers ryzen_smu SOCKET_POWER above 65.535 W");
+
+        apu.cpu_pkg_mw = 0;
+        CHECK(hw_apu_ppt_mw(&apu) == 0,
+              "hw_apu_ppt_mw: honest 0 mW from SMU wins over stale igpu_mw");
+    }
+
     profile_delete("cool85");
     char sp[360];
     settings_file(sp, sizeof sp); unlink(sp);

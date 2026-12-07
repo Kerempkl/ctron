@@ -203,7 +203,7 @@ static const chartdef_t CD_CPU_PERF[] = {
     { "clock", U_MHZ, TS_CPU_MHZ,
       "thread-0 live frequency (sampled cpu)", ZN_NONE, -1, NULL },
     { "APU PPT", U_W, TS_IGPU_MW,
-      "whole-APU package power: CPU + iGPU (amdgpu)", ZN_NONE, -1, NULL },
+      "whole-APU package power: CPU + iGPU + SoC", ZN_NONE, -1, NULL },
     { "CPU cores", U_W, TS_CPU_CORES_MW,
       "CPU cores power rail (ryzen_smu VDDCR_VDD)", ZN_NONE, -1, NULL },
     { "Vcore", U_VOLT, TS_CPU_VOLT_MV,
@@ -230,8 +230,10 @@ static const chartdef_t CD_GPU[] = {
 static const chartdef_t CD_IGPU[] = {
     { "temp", U_TEMP, TS_IGPU_TEMP, "iGPU edge temperature",
       ZN_TEMP, -1, NULL },
-    /* amdgpu power1_input is the SoC PPT: the WHOLE APU package
-     * (CPU cores + iGPU + fabric), not the iGPU rail alone */
+    /* Whole-APU package power (CPU cores + iGPU + SoC/fabric), not an
+     * iGPU-only rail. Prefers ryzen_smu SOCKET_POWER (32-bit float W)
+     * when loaded so Raphael/Dragon Range does not hit amdgpu
+     * power1_input's uint16_t mW wraparound at 65.535 W. */
     { "APU PPT", U_W, TS_IGPU_MW,
      "whole-APU package power: CPU + iGPU", ZN_NONE, -1, NULL },
     { "clock", U_MHZ, TS_IGPU_MHZ, "iGPU graphics clock",
@@ -1520,7 +1522,9 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         if (rem >= 1) {
             ui_putln(n, x, y, w,
                      has_smu_pwr
-                         ? " APU PPT = amdgpu pkg · CPU CORES = VDDCR_VDD · SOC+IGPU = VDDCR_SOC · CAP = scaling_max"
+                         ? (hw->cpu_pkg_mw >= 0
+                                ? " APU PPT = SMU pkg · CPU CORES = VDDCR_VDD · SOC+IGPU = VDDCR_SOC · CAP = scaling_max"
+                                : " APU PPT = amdgpu pkg · CPU CORES = VDDCR_VDD · SOC+IGPU = VDDCR_SOC · CAP = scaling_max")
                          : " APU PPT = CPU+iGPU package · PSI = 10 s CPU stall % · CAP = scaling_max",
                      pal->muted, false);
         }
@@ -1577,9 +1581,14 @@ static void detail_igpu(struct ncplane *n, const rect_t *r)
     if (hw->igpu_dpm >= 0 && (size_t)blen < sizeof l1)
         snprintf(l1 + blen, sizeof l1 - blen, " · sclk DPM %d/%d @ %d MHz",
                  hw->igpu_dpm + 1, hw->igpu_dpm_n, hw->igpu_dpm_mhz);
-    snprintf(l2, sizeof l2,
-             " APU PPT = whole-package power (CPU + iGPU) — no honest"
-             " per-side split on this silicon");
+    if (hw->cpu_pkg_mw >= 0)
+        snprintf(l2, sizeof l2,
+                 " APU PPT = whole-package power (ryzen_smu SOCKET_POWER:"
+                 " CPU + iGPU + SoC)");
+    else
+        snprintf(l2, sizeof l2,
+                 " APU PPT = whole-package power (CPU + iGPU) — no honest"
+                 " per-side split on this silicon");
     const char *info[3] = { l0, l1, l2 };
     detail_table(n, r, CD_IGPU, CD_COUNT(CD_IGPU), info, 3);
 }
@@ -2040,7 +2049,7 @@ void telem_poll(hw_state_t *hw, long now_ms)
     telem_push(TS_GPU_UTIL, hw->gpu_util);
     telem_push(TS_IGPU_TEMP, hw->igpu_temp);
     telem_push(TS_IGPU_MHZ, hw->igpu_mhz);
-    telem_push(TS_IGPU_MW, hw->igpu_mw);
+    telem_push(TS_IGPU_MW, hw_apu_ppt_mw(hw));
     telem_push(TS_FAN_CPU, hw->rpm_cpu);
     telem_push(TS_FAN_GPU, hw->rpm_gpu);
     telem_push(TS_MEM_USED, hw->mem_used_mb);

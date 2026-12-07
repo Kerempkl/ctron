@@ -668,7 +668,7 @@ static int cmd_csv(hw_state_t *hw, const char *path)
             l1[0] = '\0';
         csv_val(wl, sizeof wl, hw->wifi_link_pct);
         csv_val(bu, sizeof bu, hw->busiest_util);
-        csv_val(ap, sizeof ap, hw->igpu_mw);
+        csv_val(ap, sizeof ap, hw_apu_ppt_mw(hw));
         csv_val(mu, sizeof mu, hw->mem_used_mb);
         csv_val(su, sizeof su, hw->swap_used_mb);
         csv_dval(rd, sizeof rd, rd_bs);

@@ -744,6 +744,8 @@ static void check_mock_sysfs_read_and_renumber(void)
           hw.igpu_busy == 18 && hw.igpu_dpm == 1 && hw.igpu_dpm_n == 3 &&
           hw.igpu_dpm_mhz == 600,
           "mock_rd: amdgpu hwmon + DRM busy + DPM");
+    CHECK(hw_apu_ppt_mw(&hw) == 42000,
+          "mock_rd: APU PPT prefers ryzen_smu SOCKET_POWER over amdgpu power1_input");
     CHECK(hw.ram_temp_n == 1 && hw.ram_temp[0] == 41 &&
           hw.ram_thresh_max == 85 && hw.ram_thresh_crit == 95 && hw.ram_alarm == 0,
           "mock_rd: spd5118 RAM sensors");

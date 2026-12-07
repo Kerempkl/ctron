@@ -536,6 +536,13 @@ int hw_armoury_read(const char *attr, char *out, size_t n);
 /* hwmon path lookup by name (e.g. "k10temp"). 0 on success. */
 int hw_hwmon_path(const char *name, char *out, size_t n);
 
+/* Effective whole-APU package power (CPU + iGPU + SoC + misc) in mW, or -1
+ * when unknown. Prefers ryzen_smu SOCKET_POWER (hw->cpu_pkg_mw, 32-bit float
+ * watts) over amdgpu hwmon power1_input (hw->igpu_mw), because amdgpu's
+ * yellow_carp/Raphael SMU reports CurrentSocketPower in a uint16_t mW field
+ * that wraps modulo 65,536 mW (hard-capping at 65.535 W). Pure, unit-tested. */
+int hw_apu_ppt_mw(const hw_state_t *hw);
+
 /* "dis 31.6W", "chg 12.0W", "0.0W", or "--" when unknown. */
 void hw_fmt_power(char *out, size_t n, bool known, int mw);
 /* cumulative bytes: "30.2 GB" / "512 MB" / "--" unknown. */

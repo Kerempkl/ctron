@@ -730,6 +730,15 @@ int hw_parse_ryzen_smu_core_temps(unsigned ver, const unsigned char *pm,
     return valid;
 }
 
+int hw_apu_ppt_mw(const hw_state_t *hw)
+{
+    if (!hw)
+        return -1;
+    if (hw->cpu_pkg_mw >= 0)
+        return hw->cpu_pkg_mw;
+    return hw->igpu_mw >= 0 ? hw->igpu_mw : -1;
+}
+
 bool hw_mount_whole(const char *dev, const char *fs)
 {
     if (!dev || !fs || !dev[0] || !fs[0])
