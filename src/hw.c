@@ -151,11 +151,21 @@ void hw_cache_reset(hw_state_t *hw)
     memset(&hw->paths, 0, sizeof(hw->paths));
     memset(&hw->cache, 0, sizeof(hw->cache));
     hw->cache.gpu_temp = -1;
+    hw->cache.gpu_temp_mc = -1;
     hw->cache.gpu_mw = -1;
     hw->cache.gpu_mhz = -1;
     hw->cache.gpu_util = -1;
     hw->cache.gpu_vu = -1;
     hw->cache.gpu_vt = -1;
+    hw->cache.gpu_mem_mhz = -1;
+    hw->cache.gpu_vid_mhz = -1;
+    hw->cache.gpu_mem_util = -1;
+    hw->cache.gpu_enc_util = -1;
+    hw->cache.gpu_dec_util = -1;
+    hw->cache.gpu_pwr_limit_mw = -1;
+    hw->cache.gpu_pcie_gen = -1;
+    hw->cache.gpu_pcie_width = -1;
+    hw->cache.gpu_tlimit_c = -1;
     hw->cache.k10_ccd_ch[0] = -1;
     hw->cache.k10_ccd_ch[1] = -1;
     for (int i = 0; i < HW_CPU_MAX; i++) {
@@ -499,6 +509,7 @@ void hw_init(hw_state_t *hw)
     hw->cpu_temp = -1;
     hw->cpu_temp_mc = -1;
     hw->gpu_temp = -1;
+    hw->gpu_temp_mc = -1;
     hw->rpm_cpu = -1;
     hw->rpm_gpu = -1;
     hw->bat_pct = -1;
@@ -520,14 +531,25 @@ void hw_init(hw_state_t *hw)
     hw->wifi_level_dbm = 0; /* 0 = unknown; valid dBm values are negative */
     hw->igpu_temp = hw->igpu_mhz = hw->igpu_mw = -1;
     hw->igpu_vddgfx_mv = hw->igpu_vddnb_mv = -1;
-    hw->igpu_busy = -1;
+    hw->igpu_busy = hw->igpu_vcn_busy = -1;
     hw->igpu_dpm = hw->igpu_dpm_mhz = -1;
+    hw->igpu_mclk_mhz = hw->igpu_socclk_mhz = -1;
+    hw->igpu_vclk_mhz = hw->igpu_dclk_mhz = -1;
+    hw->igpu_vram_used_mb = hw->igpu_vram_total_mb = -1;
+    hw->igpu_gtt_used_mb = hw->igpu_gtt_total_mb = -1;
     hw->cpu_temp_ccd1 = hw->cpu_temp_ccd2 = -1;
     hw->cpu_temp_ccd1_mc = hw->cpu_temp_ccd2_mc = -1;
     hw->ram_thresh_max = hw->ram_thresh_crit = -1;
     hw->nvme_sensor_max[0] = hw->nvme_sensor_max[1] = -1;
     hw->gpu_mw = hw->gpu_mhz = hw->gpu_util = -1;
     hw->gpu_vram_used_mb = hw->gpu_vram_total_mb = -1;
+    hw->gpu_mem_mhz = hw->gpu_vid_mhz = -1;
+    hw->gpu_mem_util = hw->gpu_enc_util = hw->gpu_dec_util = -1;
+    hw->gpu_pwr_limit_mw = -1;
+    hw->gpu_pcie_gen = hw->gpu_pcie_width = hw->gpu_tlimit_c = -1;
+    hw->gpu_mem_mhz_max = -1;
+    hw->gpu_pwr_default_w = hw->gpu_pwr_max_w = -1;
+    hw->gpu_pcie_gen_max = hw->gpu_pcie_width_max = -1;
     hw->disk_rd_sectors = hw->disk_wr_sectors = -1;
     hw->fs_used_mb = hw->fs_total_mb = hw->fs_avail_mb = -1;
     hw->net_rx_tot = hw->net_tx_tot = -1;
@@ -634,15 +656,41 @@ void hw_init(hw_state_t *hw)
     hw->panel_od = (nbwmi_read("panel_od") == 1);
     hw->cpu_boost = hw_cpu_boost_read_live(hw, NULL);
 
-    /* GPU hardware clock ceiling — read once, it is a fixed property */
+    /* Fixed GPU properties (clock ceilings, TGP limits, PCIe max, driver,
+     * VBIOS, name) — one single nvidia-smi call at init, with 1-field fallback
+     * for older drivers that reject one of the extended static fields. */
     if (hw->has_nvidia_smi) {
-        char out[64] = {0};
-        const char *q[] = { "nvidia-smi", "--query-gpu=clocks.max.graphics",
-                            "--format=csv,noheader,nounits", NULL };
-        if (ut_exec_argv(q, out, sizeof(out)) == 0) {
-            int m = atoi(out);
-            if (m > 0 && m < 8192)
-                hw->gpu_mhz_max = m;
+        char out[256] = {0};
+        const char *q[] = {
+            "nvidia-smi",
+            "--query-gpu=clocks.max.graphics,clocks.max.memory,"
+            "power.default_limit,power.max_limit,"
+            "pcie.link.gen.max,pcie.link.width.max,"
+            "driver_version,vbios_version,name",
+            "--format=csv,noheader,nounits", NULL
+        };
+        hw_gpu_info_t gi;
+        if (ut_exec_argv(q, out, sizeof(out)) == 0 &&
+            hw_parse_gpu_info_csv(out, &gi) == 0) {
+            if (gi.mhz_max > 0)
+                hw->gpu_mhz_max = gi.mhz_max;
+            hw->gpu_mem_mhz_max = gi.mem_mhz_max;
+            hw->gpu_pwr_default_w = gi.pwr_default_w;
+            hw->gpu_pwr_max_w = gi.pwr_max_w;
+            hw->gpu_pcie_gen_max = gi.pcie_gen_max;
+            hw->gpu_pcie_width_max = gi.pcie_width_max;
+            snprintf(hw->gpu_driver, sizeof hw->gpu_driver, "%s", gi.driver);
+            snprintf(hw->gpu_vbios, sizeof hw->gpu_vbios, "%s", gi.vbios);
+            snprintf(hw->gpu_name, sizeof hw->gpu_name, "%s", gi.name);
+        } else {
+            const char *q1[] = { "nvidia-smi", "--query-gpu=clocks.max.graphics",
+                                 "--format=csv,noheader,nounits", NULL };
+            out[0] = '\0';
+            if (ut_exec_argv(q1, out, sizeof(out)) == 0) {
+                int m = atoi(out);
+                if (m > 0 && m < 8192)
+                    hw->gpu_mhz_max = m;
+            }
         }
     }
 

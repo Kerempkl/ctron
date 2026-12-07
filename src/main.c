@@ -205,7 +205,33 @@ static int cmd_status(hw_state_t *hw)
             printf("  CPU SMU        : pkg %s · cpu %s%s%s · SoC %s%s\n",
                    sp, sc, vc, cs, ss, vs);
     }
-    printf("  GPU temp       : %s °C (nvidia-smi)\n", dash_if(v2, sizeof(v2), hw->gpu_temp));
+    if (hw->gpu_name[0]) {
+        printf("  GPU            : %s", hw->gpu_name);
+        if (hw->gpu_driver[0] || hw->gpu_vbios[0]) {
+            printf(" (");
+            if (hw->gpu_driver[0])
+                printf("driver %s", hw->gpu_driver);
+            if (hw->gpu_driver[0] && hw->gpu_vbios[0])
+                printf(" · ");
+            if (hw->gpu_vbios[0])
+                printf("VBIOS %s", hw->gpu_vbios);
+            printf(")");
+        }
+        printf("\n");
+    }
+    if (hw->gpu_temp_mc > 0 && hw->gpu_tlimit_c >= 0)
+        printf("  GPU temp       : %.1f °C (nvidia-smi · headroom %d °C)\n",
+               hw->gpu_temp_mc / 1000.0, hw->gpu_tlimit_c);
+    else if (hw->gpu_temp_mc > 0)
+        printf("  GPU temp       : %.1f °C (nvidia-smi)\n",
+               hw->gpu_temp_mc / 1000.0);
+    else if (hw->gpu_rt_state[0] &&
+             (!strcmp(hw->gpu_rt_state, "suspended") ||
+              !strcmp(hw->gpu_rt_state, "suspending")))
+        printf("  GPU temp       : -- °C (suspended)\n");
+    else
+        printf("  GPU temp       : %s °C (nvidia-smi)\n",
+               dash_if(v2, sizeof(v2), hw->gpu_temp));
     printf("  CPU clock      : %d MHz (limit %d MHz)\n", hw->cpu_mhz_cur, hw->cpu_mhz_limit);
     if (hw->gpu_mhz > 0 || hw->gpu_mw >= 0 || hw->gpu_util >= 0) {
         if (hw->gpu_mw >= 0)
@@ -213,28 +239,108 @@ static int cmd_status(hw_state_t *hw)
                      hw->gpu_mw / 1000, hw->gpu_mw % 1000);
         else
             snprintf(v3, sizeof(v3), "--");
-        printf("  GPU live       : %s MHz · %s W · util %s %% · pstate %s\n",
-               dash_if(v1, sizeof(v1), hw->gpu_mhz), v3,
-               dash_if(v4, sizeof(v4), hw->gpu_util),
-               hw->gpu_pstate[0] ? hw->gpu_pstate : "--");
+        printf("  GPU live       : %s MHz · %s W",
+               dash_if(v1, sizeof(v1), hw->gpu_mhz), v3);
+        if (hw->gpu_pwr_limit_mw > 0)
+            printf(" / %d W", (hw->gpu_pwr_limit_mw + 500) / 1000);
+        printf(" · util %s %%", dash_if(v4, sizeof(v4), hw->gpu_util));
+        if (hw->gpu_mem_util >= 0 || hw->gpu_enc_util >= 0 || hw->gpu_dec_util >= 0) {
+            printf(" (");
+            int s = 0;
+            if (hw->gpu_mem_util >= 0) {
+                printf("mem %d %%", hw->gpu_mem_util);
+                s = 1;
+            }
+            if (hw->gpu_enc_util >= 0) {
+                printf("%senc %d %%", s ? " · " : "", hw->gpu_enc_util);
+                s = 1;
+            }
+            if (hw->gpu_dec_util >= 0)
+                printf("%sdec %d %%", s ? " · " : "", hw->gpu_dec_util);
+            printf(")");
+        }
+        printf(" · pstate %s\n", hw->gpu_pstate[0] ? hw->gpu_pstate : "--");
+    }
+    if (hw->gpu_vram_total_mb > 0 || hw->gpu_mem_mhz > 0 || hw->gpu_pcie_gen > 0) {
+        printf("  GPU mem/bus    :");
+        int s = 0;
+        if (hw->gpu_vram_total_mb > 0) {
+            printf(" VRAM %s/%d MB", dash_if(v1, sizeof(v1), hw->gpu_vram_used_mb),
+                   hw->gpu_vram_total_mb);
+            s = 1;
+        }
+        if (hw->gpu_mem_mhz > 0) {
+            if (hw->gpu_mem_mhz_max > 0)
+                printf("%s mem %d/%d MHz", s ? " ·" : "",
+                       hw->gpu_mem_mhz, hw->gpu_mem_mhz_max);
+            else
+                printf("%s mem %d MHz", s ? " ·" : "", hw->gpu_mem_mhz);
+            s = 1;
+        }
+        if (hw->gpu_vid_mhz > 0) {
+            printf("%s video %d MHz", s ? " ·" : "", hw->gpu_vid_mhz);
+            s = 1;
+        }
+        if (hw->gpu_pcie_gen > 0 && hw->gpu_pcie_width > 0) {
+            if (hw->gpu_pcie_gen_max > 0)
+                printf("%s PCIe Gen%d/%d x%d", s ? " ·" : "",
+                       hw->gpu_pcie_gen, hw->gpu_pcie_gen_max, hw->gpu_pcie_width);
+            else
+                printf("%s PCIe Gen%d x%d", s ? " ·" : "",
+                       hw->gpu_pcie_gen, hw->gpu_pcie_width);
+        }
+        printf("\n");
     }
     if (hw->gpu_pstate[0] && hw->gpu_throttle) {
         char th[128];
         hw_gpu_throttle_str(hw->gpu_throttle, th, sizeof th);
         printf("  GPU throttle   : %s\n", th);
     }
-    if (hw->igpu_temp > 0 || hw->igpu_mhz > 0) {
-        int len = printf("  iGPU           : %s °C · %s MHz (amdgpu)\n",
-                         dash_if(v1, sizeof(v1), hw->igpu_temp),
-                         dash_if(v3, sizeof(v3), hw->igpu_mhz));
-        (void)len;
-        if (hw->igpu_busy >= 0)
-            printf("  iGPU busy      : %d %%", hw->igpu_busy);
-        if (hw->igpu_busy >= 0 && hw->igpu_dpm >= 0)
-            printf(" · sclk DPM %d/%d @ %d MHz", hw->igpu_dpm + 1,
-                   hw->igpu_dpm_n, hw->igpu_dpm_mhz);
-        if (hw->igpu_busy >= 0)
+    if (hw->igpu_temp > 0 || hw->igpu_mhz > 0 || hw->igpu_busy >= 0) {
+        printf("  iGPU           : %s °C · %s MHz (amdgpu",
+               dash_if(v1, sizeof(v1), hw->igpu_temp),
+               dash_if(v3, sizeof(v3), hw->igpu_mhz));
+        if (hw->igpu_pwr_state[0])
+            printf(" · %s", hw->igpu_pwr_state);
+        if (hw->igpu_dpm_level[0])
+            printf(" · DPM %s", hw->igpu_dpm_level);
+        printf(")\n");
+        if (hw->igpu_busy >= 0 || hw->igpu_vram_total_mb > 0) {
+            printf("  iGPU live      : busy %s %%", dash_if(v1, sizeof(v1), hw->igpu_busy));
+            if (hw->igpu_vcn_busy >= 0)
+                printf(" · VCN %d %%", hw->igpu_vcn_busy);
+            if (hw->igpu_vram_total_mb > 0)
+                printf(" · VRAM %s/%d MB", dash_if(v2, sizeof(v2), hw->igpu_vram_used_mb),
+                       hw->igpu_vram_total_mb);
+            if (hw->igpu_gtt_total_mb > 0)
+                printf(" · GTT %s/%d MB", dash_if(v4, sizeof(v4), hw->igpu_gtt_used_mb),
+                       hw->igpu_gtt_total_mb);
             printf("\n");
+        }
+        if (hw->igpu_dpm >= 0 || hw->igpu_mclk_mhz > 0 || hw->igpu_socclk_mhz > 0) {
+            printf("  iGPU clocks    :");
+            int sep = 0;
+            if (hw->igpu_dpm >= 0) {
+                printf(" sclk DPM %d/%d @ %d MHz", hw->igpu_dpm + 1,
+                       hw->igpu_dpm_n, hw->igpu_dpm_mhz);
+                sep = 1;
+            }
+            if (hw->igpu_mclk_mhz > 0) {
+                printf("%s mclk %d MHz", sep ? " ·" : "", hw->igpu_mclk_mhz);
+                sep = 1;
+            }
+            if (hw->igpu_socclk_mhz > 0) {
+                printf("%s socclk %d MHz", sep ? " ·" : "", hw->igpu_socclk_mhz);
+                sep = 1;
+            }
+            if (hw->igpu_vclk_mhz > 0) {
+                printf("%s vclk %d MHz", sep ? " ·" : "", hw->igpu_vclk_mhz);
+                sep = 1;
+            }
+            if (hw->igpu_dclk_mhz > 0)
+                printf("%s dclk %d MHz", sep ? " ·" : "", hw->igpu_dclk_mhz);
+            printf("\n");
+        }
     }
     if (hw->mem_total_mb > 0)
         printf("  RAM            : %s/%d MB used · modules %s%s °C%s\n",
@@ -401,11 +507,34 @@ static int cmd_status_json(const hw_state_t *hw)
     printf(", \"soc_mv\": "); json_int_min(hw->cpu_soc_mv, 1);
     printf("}");
 
-    printf(",\n  \"gpu\": {\"power_w\": ");
+    printf(",\n  \"gpu\": {\"name\": "); json_str(hw->gpu_name[0] ? hw->gpu_name : NULL);
+    printf(", \"driver\": "); json_str(hw->gpu_driver[0] ? hw->gpu_driver : NULL);
+    printf(", \"vbios\": "); json_str(hw->gpu_vbios[0] ? hw->gpu_vbios : NULL);
+    printf(", \"runtime_status\": "); json_str(hw->gpu_rt_state[0] ? hw->gpu_rt_state : NULL);
+    printf(", \"temp_c\": ");
+    if (hw->gpu_temp_mc > 0) printf("%.2f", hw->gpu_temp_mc / 1000.0);
+    else if (hw->gpu_temp >= 0) printf("%d", hw->gpu_temp);
+    else fputs("null", stdout);
+    printf(", \"tlimit_headroom_c\": "); json_int_min(hw->gpu_tlimit_c, 0);
+    printf(", \"power_w\": ");
     if (hw->gpu_mw >= 0) printf("%.3f", hw->gpu_mw / 1000.0); else fputs("null", stdout);
+    printf(", \"power_limit_w\": ");
+    if (hw->gpu_pwr_limit_mw > 0) printf("%.2f", hw->gpu_pwr_limit_mw / 1000.0); else fputs("null", stdout);
+    printf(", \"power_default_w\": "); json_int_min(hw->gpu_pwr_default_w, 1);
+    printf(", \"power_max_w\": "); json_int_min(hw->gpu_pwr_max_w, 1);
     printf(", \"util_pct\": "); json_int_min(hw->gpu_util, 0);
+    printf(", \"mem_util_pct\": "); json_int_min(hw->gpu_mem_util, 0);
+    printf(", \"enc_util_pct\": "); json_int_min(hw->gpu_enc_util, 0);
+    printf(", \"dec_util_pct\": "); json_int_min(hw->gpu_dec_util, 0);
+    printf(", \"mem_mhz\": "); json_int_min(hw->gpu_mem_mhz, 0);
+    printf(", \"mem_max_mhz\": "); json_int_min(hw->gpu_mem_mhz_max, 1);
+    printf(", \"video_mhz\": "); json_int_min(hw->gpu_vid_mhz, 0);
     printf(", \"vram_used_mb\": "); json_int_min(hw->gpu_vram_used_mb, 0);
     printf(", \"vram_total_mb\": "); json_int_min(hw->gpu_vram_total_mb, 1);
+    printf(", \"pcie_gen\": "); json_int_min(hw->gpu_pcie_gen, 1);
+    printf(", \"pcie_gen_max\": "); json_int_min(hw->gpu_pcie_gen_max, 1);
+    printf(", \"pcie_width\": "); json_int_min(hw->gpu_pcie_width, 1);
+    printf(", \"pcie_width_max\": "); json_int_min(hw->gpu_pcie_width_max, 1);
     printf(", \"pstate\": "); json_str(hw->gpu_pstate[0] ? hw->gpu_pstate : NULL);
     printf(", \"throttle\": ");
     if (hw->gpu_pstate[0]) {
@@ -418,10 +547,22 @@ static int cmd_status_json(const hw_state_t *hw)
     printf("}");
 
     printf(",\n  \"igpu\": {\"busy_pct\": "); json_int_min(hw->igpu_busy, 0);
+    printf(", \"vcn_pct\": "); json_int_min(hw->igpu_vcn_busy, 0);
     printf(", \"power_w\": ");
     if (hw->igpu_mw >= 0) printf("%.3f", hw->igpu_mw / 1000.0); else fputs("null", stdout);
     printf(", \"vddgfx_mv\": "); json_int_min(hw->igpu_vddgfx_mv, 1);
     printf(", \"vddnb_mv\": "); json_int_min(hw->igpu_vddnb_mv, 1);
+    printf(", \"vram_used_mb\": "); json_int_min(hw->igpu_vram_used_mb, 0);
+    printf(", \"vram_total_mb\": "); json_int_min(hw->igpu_vram_total_mb, 1);
+    printf(", \"gtt_used_mb\": "); json_int_min(hw->igpu_gtt_used_mb, 0);
+    printf(", \"gtt_total_mb\": "); json_int_min(hw->igpu_gtt_total_mb, 1);
+    printf(", \"mclk_mhz\": "); json_int_min(hw->igpu_mclk_mhz, 1);
+    printf(", \"socclk_mhz\": "); json_int_min(hw->igpu_socclk_mhz, 1);
+    printf(", \"vclk_mhz\": "); json_int_min(hw->igpu_vclk_mhz, 1);
+    printf(", \"dclk_mhz\": "); json_int_min(hw->igpu_dclk_mhz, 1);
+    printf(", \"dpm_level\": "); json_str(hw->igpu_dpm_level[0] ? hw->igpu_dpm_level : NULL);
+    printf(", \"power_state\": "); json_str(hw->igpu_pwr_state[0] ? hw->igpu_pwr_state : NULL);
+    printf(", \"vbios\": "); json_str(hw->igpu_vbios[0] ? hw->igpu_vbios : NULL);
     printf("}");
 
     printf(",\n  \"fans\": {\"cpu_rpm\": "); json_int_min(hw->rpm_cpu, 0);

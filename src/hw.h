@@ -21,6 +21,45 @@ int hw_parse_meminfo_kb(const char *text, const char *key, long *out_kb);
 int hw_parse_gpu_csv(const char *line, int *temp, int *mw, int *mhz,
                      int *util, int *vram_used, int *vram_total,
                      char *pstate, size_t pstate_n, unsigned *reasons);
+/* Static NVIDIA GPU properties (one-shot nvidia-smi query at hw_init). */
+typedef struct {
+    int mhz_max;        /* clocks.max.graphics, MHz (-1 unknown) */
+    int mem_mhz_max;    /* clocks.max.memory, MHz (-1 unknown) */
+    int pwr_default_w;  /* power.default_limit, W (-1 unknown) */
+    int pwr_max_w;      /* power.max_limit, W (-1 unknown) */
+    int pcie_gen_max;   /* pcie.link.gen.max (-1 unknown) */
+    int pcie_width_max; /* pcie.link.width.max (-1 unknown) */
+    char driver[32];    /* driver_version */
+    char vbios[32];     /* vbios_version */
+    char name[64];      /* GPU product name */
+} hw_gpu_info_t;
+int hw_parse_gpu_info_csv(const char *line, hw_gpu_info_t *out);
+
+/* Live extended NVIDIA GPU telemetry sample (2 s cached nvidia-smi query).
+ * tier 0 = full 26-field (incl. enc/dec/tlimit),
+ * tier 1 = compat 23-field (without enc/dec/tlimit),
+ * tier 2 = basic 6-field fallback. Pure, unit-tested. */
+typedef struct {
+    int temp;           /* temperature.gpu rounded °C (-1 unknown) */
+    int temp_mc;        /* temperature.gpu millidegrees °C (-1 unknown) */
+    int mw;             /* power.draw, mW (-1 unknown) */
+    int mhz;            /* clocks.current.graphics, MHz (-1 unknown) */
+    int util;           /* utilization.gpu, % (-1 unknown) */
+    int vram_used;      /* memory.used, MiB (-1 unknown) */
+    int vram_total;     /* memory.total, MiB (-1 unknown) */
+    char pstate[8];     /* "P0".."P12", "" unknown */
+    unsigned reasons;   /* clocks_event_reasons bitmask */
+    int mem_mhz;        /* clocks.current.memory, MHz (-1 unknown) */
+    int vid_mhz;        /* clocks.current.video, MHz (-1 unknown) */
+    int mem_util;       /* utilization.memory, % (-1 unknown) */
+    int enc_util;       /* utilization.encoder, % (-1 unknown) */
+    int dec_util;       /* utilization.decoder, % (-1 unknown) */
+    int pwr_limit_mw;   /* enforced.power.limit, mW (-1 unknown) */
+    int pcie_gen;       /* pcie.link.gen.current (-1 unknown) */
+    int pcie_width;     /* pcie.link.width.current (-1 unknown) */
+    int tlimit_c;       /* temperature.gpu.tlimit headroom °C (-1 unknown) */
+} hw_gpu_sample_t;
+int hw_parse_gpu_sample_csv(const char *line, int tier, hw_gpu_sample_t *out);
 int hw_parse_diskstats(const char *text, long long *rd_sectors,
                        long long *wr_sectors);
 /* amdgpu pp_dpm_sclk lines ("0: 400Mhz\n1: 2000Mhz *\n..."): level
@@ -161,11 +200,16 @@ typedef struct {
  * repeated in-process test runs never leak stale state across instances. */
 typedef struct {
     /* nvidia-smi 2 s cache (gpu_query_cached) */
-    int gpu_temp, gpu_mw, gpu_mhz, gpu_util;
+    int gpu_temp, gpu_temp_mc, gpu_mw, gpu_mhz, gpu_util;
     int gpu_vu, gpu_vt;
+    int gpu_mem_mhz, gpu_vid_mhz;
+    int gpu_mem_util, gpu_enc_util, gpu_dec_util;
+    int gpu_pwr_limit_mw;
+    int gpu_pcie_gen, gpu_pcie_width;
+    int gpu_tlimit_c;
     char gpu_pstate[8];
     unsigned gpu_reasons;
-    bool gpu_ext_bad;      /* driver lacks an ext field: plain 6-field query */
+    int gpu_query_tier;    /* 0 full 26-field -> 1 compat 23 -> 2 basic 6 */
     long gpu_last_ms;
 
     /* k10temp Tccd1/Tccd2 channel indices matched to the current hwmon base */
@@ -277,6 +321,7 @@ typedef struct hw_state {
     int cpu_temp;          /* k10temp Tctl, °C (-1 unknown) */
     int cpu_temp_mc;       /* k10temp Tctl, millidegrees °C (-1 unknown) */
     int gpu_temp;          /* nvidia-smi, °C (-1 unknown) */
+    int gpu_temp_mc;       /* nvidia-smi, millidegrees °C (-1 unknown) */
     int cpu_mhz_cur;
     int cpu_mhz_min;
     int cpu_mhz_max;       /* cpuinfo_max_freq */
@@ -371,7 +416,15 @@ typedef struct hw_state {
     int igpu_temp, igpu_mhz, igpu_mw;          /* amdgpu hwmon */
     int igpu_vddgfx_mv, igpu_vddnb_mv;         /* amdgpu in0/in1_input */
     int igpu_busy;                             /* drm gpu_busy_percent */
+    int igpu_vcn_busy;                         /* drm vcn_busy_percent (-1) */
     int igpu_dpm, igpu_dpm_n, igpu_dpm_mhz;    /* active pp_dpm_sclk level */
+    int igpu_mclk_mhz, igpu_socclk_mhz;        /* active pp_dpm_mclk/socclk */
+    int igpu_vclk_mhz, igpu_dclk_mhz;          /* active pp_dpm_vclk/dclk (-1 idle) */
+    int igpu_vram_used_mb, igpu_vram_total_mb; /* drm mem_info_vram_* (MiB) */
+    int igpu_gtt_used_mb, igpu_gtt_total_mb;   /* drm mem_info_gtt_* (MiB) */
+    char igpu_dpm_level[16];                   /* power_dpm_force_performance_level */
+    char igpu_pwr_state[16];                   /* power_state ("D0", "D3cold") */
+    char igpu_vbios[32];                       /* vbios_version */
     int cpu_temp_ccd1, cpu_temp_ccd2;          /* k10temp Tccd1/2, °C */
     int cpu_temp_ccd1_mc, cpu_temp_ccd2_mc;    /* k10temp Tccd1/2, millidegrees °C */
     int ram_temp_n, ram_temp[2];               /* spd5118 modules, °C */
@@ -384,8 +437,14 @@ typedef struct hw_state {
     int fs_avail_mb;                            /* f_bavail of / (df pct) */
     int gpu_mw, gpu_mhz, gpu_util;             /* extended nvidia-smi */
     int gpu_vram_used_mb, gpu_vram_total_mb;
+    int gpu_mem_mhz, gpu_vid_mhz;              /* live VRAM / video clocks */
+    int gpu_mem_util, gpu_enc_util, gpu_dec_util; /* mem/NVENC/NVDEC util % */
+    int gpu_pwr_limit_mw;                      /* enforced.power.limit, mW */
+    int gpu_pcie_gen, gpu_pcie_width;          /* current PCIe gen / width */
+    int gpu_tlimit_c;                          /* thermal headroom to target, °C */
     char gpu_pstate[8];        /* "P0".."P12", "" unknown (ext query) */
     unsigned gpu_throttle;     /* clocks_event_reasons bits, 0 = none */
+    char gpu_rt_state[16];     /* PCI power/runtime_status ("active"/"suspended") */
 
     /* network (fast poll, hw_net_if_whole-counted interfaces only);
      * counters are cumulative bytes, rates live in the telem sampler */
@@ -416,6 +475,14 @@ typedef struct hw_state {
     int gpu_clock_lock;
     bool gpu_clock_from_mem;
     int gpu_mhz_max;
+    int gpu_mem_mhz_max;       /* clocks.max.memory, MHz (-1 unknown) */
+    int gpu_pwr_default_w;     /* power.default_limit, W (-1 unknown) */
+    int gpu_pwr_max_w;         /* power.max_limit, W (-1 unknown) */
+    int gpu_pcie_gen_max;      /* pcie.link.gen.max (-1 unknown) */
+    int gpu_pcie_width_max;    /* pcie.link.width.max (-1 unknown) */
+    char gpu_driver[32];       /* driver_version */
+    char gpu_vbios[32];        /* vbios_version */
+    char gpu_name[64];         /* GPU product name */
 
     /* asusd power-source profile takeover (from /etc/asusd/asusd.ron):
      * -2 unknown (asusd absent), -1 auto-switching off, else the

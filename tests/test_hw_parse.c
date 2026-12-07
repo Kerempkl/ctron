@@ -358,6 +358,22 @@ static void check_telem(void)
           "telem cpu_cores_mw key");
     CHECK(telem_key(TS_CPU_IOD_MW) && !strcmp(telem_key(TS_CPU_IOD_MW), "cpu_iod_mw"),
           "telem cpu_iod_mw key");
+    CHECK(telem_key(TS_IGPU_VCN) && !strcmp(telem_key(TS_IGPU_VCN), "igpu_vcn"),
+          "telem igpu_vcn key");
+    CHECK(telem_key(TS_IGPU_VRAM) && !strcmp(telem_key(TS_IGPU_VRAM), "igpu_vram_mb"),
+          "telem igpu_vram_mb key");
+    CHECK(telem_key(TS_IGPU_GTT) && !strcmp(telem_key(TS_IGPU_GTT), "igpu_gtt_mb"),
+          "telem igpu_gtt_mb key");
+    CHECK(telem_key(TS_GPU_MEM_MHZ) && !strcmp(telem_key(TS_GPU_MEM_MHZ), "gpu_mem_mhz"),
+          "telem gpu_mem_mhz key");
+    CHECK(telem_key(TS_GPU_MEM_UTIL) && !strcmp(telem_key(TS_GPU_MEM_UTIL), "gpu_mem_util"),
+          "telem gpu_mem_util key");
+    CHECK(telem_key(TS_GPU_ENC) && !strcmp(telem_key(TS_GPU_ENC), "gpu_enc_util"),
+          "telem gpu_enc_util key");
+    CHECK(telem_key(TS_GPU_DEC) && !strcmp(telem_key(TS_GPU_DEC), "gpu_dec_util"),
+          "telem gpu_dec_util key");
+    CHECK(telem_key(TS_GPU_VRAM) && !strcmp(telem_key(TS_GPU_VRAM), "gpu_vram_mb"),
+          "telem gpu_vram_mb key");
     CHECK(telem_key(TS_CPU_SOC_MW) && !strcmp(telem_key(TS_CPU_SOC_MW), "cpu_soc_mw"),
           "telem cpu_soc_mw key");
     telem_push(TS_CPU_CCD1, 82.5);
@@ -443,6 +459,95 @@ static void check_telem_hw(void)
     CHECK(strcmp(th, "hw slowdown, hw thermal") == 0,
           "gpu throttle label join");
 
+    /* Static GPU info CSV parser */
+    {
+        hw_gpu_info_t gi;
+        CHECK(hw_parse_gpu_info_csv(
+                  "3090, 12001, 55.00, 115.00, 5, 8, 620.85.02, 98.06.5E.00.74, "
+                  "NVIDIA GeForce Laptop GPU\n", &gi) == 0 &&
+                  gi.mhz_max == 3090 && gi.mem_mhz_max == 12001 &&
+                  gi.pwr_default_w == 55 && gi.pwr_max_w == 115 &&
+                  gi.pcie_gen_max == 5 && gi.pcie_width_max == 8 &&
+                  !strcmp(gi.driver, "620.85.02") &&
+                  !strcmp(gi.vbios, "98.06.5E.00.74") &&
+                  !strcmp(gi.name, "NVIDIA GeForce Laptop GPU"),
+              "gpu info csv full row");
+        CHECK(hw_parse_gpu_info_csv(
+                  "2400, [N/A], N/A, [Not Supported], 4, 16, 550.90, [N/A], GPU\n",
+                  &gi) == 0 &&
+                  gi.mhz_max == 2400 && gi.mem_mhz_max == -1 &&
+                  gi.pwr_default_w == -1 && gi.pwr_max_w == -1 &&
+                  gi.pcie_gen_max == 4 && gi.pcie_width_max == 16 &&
+                  !strcmp(gi.driver, "550.90") && gi.vbios[0] == '\0' &&
+                  !strcmp(gi.name, "GPU"),
+              "gpu info csv N/A fields honest");
+        CHECK(hw_parse_gpu_info_csv("Failed to initialize NVML", &gi) == -1 &&
+                  gi.mhz_max == -1 && gi.name[0] == '\0',
+              "gpu info csv garbage honest");
+        CHECK(hw_parse_gpu_info_csv(NULL, &gi) == -1, "gpu info csv NULL");
+    }
+
+    /* Extended 3-tier live GPU sample CSV parser */
+    {
+        hw_gpu_sample_t gs;
+        /* Tier 0: full 26-field query with fractional temp + headroom */
+        const char *row0 =
+            "54.66, 19.11, 502, 8, 323, 8151, P5, "
+            "Not Active, Not Active, Not Active, Not Active, Not Active, "
+            "Not Active, Not Active, Not Active, Not Active, Active, "
+            "810, 1305, 1, 12, 4, 115.00, 2, 8, 32\n";
+        CHECK(hw_parse_gpu_sample_csv(row0, 0, &gs) == 0 &&
+                  gs.temp_mc == 54660 && gs.temp == 55 &&
+                  gs.mw == 19110 && gs.mhz == 502 && gs.util == 8 &&
+                  gs.vram_used == 323 && gs.vram_total == 8151 &&
+                  !strcmp(gs.pstate, "P5") && gs.reasons == (1u << 9) &&
+                  gs.mem_mhz == 810 && gs.vid_mhz == 1305 &&
+                  gs.mem_util == 1 && gs.enc_util == 12 && gs.dec_util == 4 &&
+                  gs.pwr_limit_mw == 115000 &&
+                  gs.pcie_gen == 2 && gs.pcie_width == 8 && gs.tlimit_c == 32,
+              "gpu sample csv tier 0 full row");
+
+        /* Tier 0: headroom 0 C is valid (at thermal target), N/A stays -1 */
+        const char *row0_edge =
+            "87.0, 114.5, 2500, 100, 7900, 8151, P0, "
+            "Not Active, Not Active, Active, Not Active, Not Active, "
+            "Not Active, Not Active, Not Active, Not Active, Not Active, "
+            "12001, [N/A], 95, [N/A], N/A, 115.00, 5, 8, 0\n";
+        CHECK(hw_parse_gpu_sample_csv(row0_edge, 0, &gs) == 0 &&
+                  gs.temp == 87 && gs.temp_mc == 87000 &&
+                  gs.reasons == (1u << 2) &&
+                  gs.vid_mhz == -1 && gs.enc_util == -1 && gs.dec_util == -1 &&
+                  gs.tlimit_c == 0 && gs.pcie_gen == 5,
+              "gpu sample csv tier 0 headroom 0 + N/A");
+
+        /* Tier 1: compat 23-field query (no enc/dec/tlimit) */
+        const char *row1 =
+            "61.0, 65.25, 2100, 72, 4096, 8151, P0, "
+            "Not Active, Not Active, Not Active, Not Active, Not Active, "
+            "Not Active, Not Active, Not Active, Not Active, Not Active, "
+            "9000, 1800, 44, 100.00, 4, 8\n";
+        CHECK(hw_parse_gpu_sample_csv(row1, 1, &gs) == 0 &&
+                  gs.temp == 61 && gs.mw == 65250 && gs.mem_mhz == 9000 &&
+                  gs.vid_mhz == 1800 && gs.mem_util == 44 &&
+                  gs.enc_util == -1 && gs.dec_util == -1 && gs.tlimit_c == -1 &&
+                  gs.pwr_limit_mw == 100000 && gs.pcie_gen == 4 &&
+                  gs.pcie_width == 8,
+              "gpu sample csv tier 1 compat row");
+
+        /* Tier 2: basic 6-field fallback */
+        CHECK(hw_parse_gpu_sample_csv("44, 12.55, 210, 0, 1228, 8192", 2, &gs) == 0 &&
+                  gs.temp == 44 && gs.temp_mc == 44000 && gs.mw == 12550 &&
+                  gs.pstate[0] == '\0' && gs.mem_mhz == -1 && gs.pwr_limit_mw == -1,
+              "gpu sample csv tier 2 basic row");
+
+        /* UB & range guards */
+        CHECK(hw_parse_gpu_sample_csv("250, 1e300, 1e300, 105, -5, 1e300", 2, &gs) == 0 &&
+                  gs.temp == -1 && gs.temp_mc == -1 && gs.mw == -1 &&
+                  gs.mhz == -1 && gs.util == -1 && gs.vram_used == -1 &&
+                  gs.vram_total == -1,
+              "gpu sample csv out-of-range values stay -1");
+    }
+
     CHECK(!hw_net_if_whole("lo") && !hw_net_if_whole("veth0") &&
               !hw_net_if_whole("docker0") && !hw_net_if_whole("br-a1b2c3") &&
               !hw_net_if_whole("virbr0") && !hw_net_if_whole("tap0") &&
@@ -516,6 +621,18 @@ static void check_telem_hw(void)
               "psi full-only text rejected");
         CHECK(hw_parse_psi("", &v) == -1 && hw_parse_psi(NULL, &v) == -1,
               "psi empty/null");
+    }
+
+    /* pp_dpm_* with NULL active ptr, multi-active mclk, and idle vclk */
+    {
+        int mhz = -9;
+        CHECK(hw_parse_pp_dpm("0: 1000Mhz\n1: 1600Mhz\n2: 2600Mhz *\n3: 2600Mhz *\n",
+                              NULL, NULL, &mhz) == 0 && mhz == 2600,
+              "pp_dpm_mclk active_mhz works with NULL active pointer");
+        mhz = -9;
+        CHECK(hw_parse_pp_dpm("0: 400Mhz\n1: 1200Mhz\n", NULL, NULL, &mhz) == 0 &&
+              mhz == -1,
+              "pp_dpm_vclk without '*' stays honest -1");
     }
 
     /* mean core utilisation over valid entries only, nearest-% rounding */
@@ -1016,14 +1133,24 @@ static void check_hw_cache_isolation(void)
     snprintf(hw1.paths.gpu_rt, sizeof hw1.paths.gpu_rt, "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status");
     hw1.paths.gpu_rt_looked = true;
     hw1.cache.gpu_temp = 62;
+    hw1.cache.gpu_temp_mc = 62500;
     hw1.cache.gpu_mw = 25000;
     hw1.cache.gpu_mhz = 1800;
     hw1.cache.gpu_util = 45;
     hw1.cache.gpu_vu = 1024;
     hw1.cache.gpu_vt = 8192;
+    hw1.cache.gpu_mem_mhz = 9000;
+    hw1.cache.gpu_vid_mhz = 1500;
+    hw1.cache.gpu_mem_util = 22;
+    hw1.cache.gpu_enc_util = 5;
+    hw1.cache.gpu_dec_util = 10;
+    hw1.cache.gpu_pwr_limit_mw = 115000;
+    hw1.cache.gpu_pcie_gen = 4;
+    hw1.cache.gpu_pcie_width = 8;
+    hw1.cache.gpu_tlimit_c = 25;
     snprintf(hw1.cache.gpu_pstate, sizeof hw1.cache.gpu_pstate, "P2");
     hw1.cache.gpu_reasons = 0x3u;
-    hw1.cache.gpu_ext_bad = true;
+    hw1.cache.gpu_query_tier = 2;
     hw1.cache.gpu_last_ms = 123456;
     hw1.cache.k10_ccd_ch[0] = 3;
     hw1.cache.k10_ccd_ch[1] = 4;
@@ -1048,11 +1175,17 @@ static void check_hw_cache_isolation(void)
     CHECK(hw1.paths.k10temp[0] == '\0' && hw1.paths.amdgpu_dev[0] == '\0' &&
           hw1.paths.gpu_rt[0] == '\0' && !hw1.paths.gpu_rt_looked,
           "hw_cache_reset: clears all cached device paths");
-    CHECK(hw1.cache.gpu_temp == -1 && hw1.cache.gpu_mw == -1 &&
+    CHECK(hw1.cache.gpu_temp == -1 && hw1.cache.gpu_temp_mc == -1 &&
+          hw1.cache.gpu_mw == -1 &&
           hw1.cache.gpu_mhz == -1 && hw1.cache.gpu_util == -1 &&
           hw1.cache.gpu_vu == -1 && hw1.cache.gpu_vt == -1 &&
+          hw1.cache.gpu_mem_mhz == -1 && hw1.cache.gpu_vid_mhz == -1 &&
+          hw1.cache.gpu_mem_util == -1 && hw1.cache.gpu_enc_util == -1 &&
+          hw1.cache.gpu_dec_util == -1 && hw1.cache.gpu_pwr_limit_mw == -1 &&
+          hw1.cache.gpu_pcie_gen == -1 && hw1.cache.gpu_pcie_width == -1 &&
+          hw1.cache.gpu_tlimit_c == -1 &&
           hw1.cache.gpu_pstate[0] == '\0' && hw1.cache.gpu_reasons == 0 &&
-          !hw1.cache.gpu_ext_bad && hw1.cache.gpu_last_ms == 0,
+          hw1.cache.gpu_query_tier == 0 && hw1.cache.gpu_last_ms == 0,
           "hw_cache_reset: resets GPU query cache to sentinels");
     CHECK(hw1.cache.k10_ccd_ch[0] == -1 && hw1.cache.k10_ccd_ch[1] == -1 &&
           hw1.cache.k10_ccd_base[0] == '\0' &&

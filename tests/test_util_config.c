@@ -1148,6 +1148,33 @@ static void check_boot_memory_and_startup_snap(void)
     rmdir(tmp);
 }
 
+static void check_read_u64(void)
+{
+    char p[] = "/tmp/ctron-u64-XXXXXX";
+    int fd = mkstemp(p);
+    CHECK(fd >= 0, "u64 mkstemp");
+    if (fd < 0)
+        return;
+    close(fd);
+
+    uint64_t v = 0;
+    CHECK(ut_write_file(p, "16402460672\n") == 0 &&
+          ut_read_u64(p, &v) == 0 && v == 16402460672ULL,
+          "ut_read_u64 parses >4 GiB byte counter cleanly");
+    CHECK(ut_write_file(p, "0\n") == 0 &&
+          ut_read_u64(p, &v) == 0 && v == 0ULL,
+          "ut_read_u64 parses honest 0");
+    CHECK(ut_write_file(p, "-5\n") == 0 && ut_read_u64(p, &v) == -1,
+          "ut_read_u64 rejects negative numbers");
+    CHECK(ut_write_file(p, "123abc\n") == 0 && ut_read_u64(p, &v) == -1,
+          "ut_read_u64 rejects trailing garbage");
+    CHECK(ut_write_file(p, "") == 0 && ut_read_u64(p, &v) == -1,
+          "ut_read_u64 rejects empty file");
+    unlink(p);
+    CHECK(ut_read_u64(p, &v) == -1 && ut_read_u64(NULL, &v) == -1,
+          "ut_read_u64 rejects missing/NULL path");
+}
+
 void test_util_config_run(void)
 {
     check_fgets_full();
@@ -1170,4 +1197,5 @@ void test_util_config_run(void)
     check_ts_add_ms();
     check_tinput();
     check_boot_memory_and_startup_snap();
+    check_read_u64();
 }

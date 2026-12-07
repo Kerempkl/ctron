@@ -163,7 +163,17 @@ class MockSysfsRoot:
         self._w("/sys/class/hwmon/hwmon3/in0_input", "780\n")
         self._w("/sys/class/hwmon/hwmon3/in1_input", "940\n")
         self._w("/sys/class/drm/card1/device/gpu_busy_percent", "12\n")
+        self._w("/sys/class/drm/card1/device/vcn_busy_percent", "0\n")
         self._w("/sys/class/drm/card1/device/pp_dpm_sclk", "0: 400Mhz\n1: 600Mhz *\n2: 2200Mhz\n")
+        self._w("/sys/class/drm/card1/device/pp_dpm_mclk", "0: 1000Mhz\n1: 2600Mhz *\n")
+        self._w("/sys/class/drm/card1/device/pp_dpm_socclk", "0: 400Mhz\n1: 1200Mhz *\n")
+        self._w("/sys/class/drm/card1/device/mem_info_vram_used", "310378496\n")
+        self._w("/sys/class/drm/card1/device/mem_info_vram_total", "536870912\n")
+        self._w("/sys/class/drm/card1/device/mem_info_gtt_used", "1320157184\n")
+        self._w("/sys/class/drm/card1/device/mem_info_gtt_total", "16402460672\n")
+        self._w("/sys/class/drm/card1/device/power_dpm_force_performance_level", "auto\n")
+        self._w("/sys/class/drm/card1/device/power_state", "D0\n")
+        self._w("/sys/class/drm/card1/device/vbios_version", "102-MOCK-001\n")
 
         # hwmon4: spd5118, hwmon5: nvme
         self._w("/sys/class/hwmon/hwmon4/name", "spd5118\n")
@@ -853,13 +863,63 @@ def flow_telemetry():
                 fail("telemetry", "Enter did not open RAM detail")
                 return
             ok("telemetry", "spatial grid nav + Enter detail")
-            # 1..8 jumps inside detail page (6 -> NET)
+            # 1..8 jumps inside detail page (6 -> NET, then 3 -> iGPU)
             m3 = s.mark()
             s.key(b"6")
             if not s.wait_for(b"NET", since=m3, timeout=6.0):
                 fail("telemetry", "'6' inside detail did not jump to NET")
                 return
             ok("telemetry", "1-8 jumps directly inside detail page")
+            has_mock_or_live_igpu = any(
+                os.path.exists(os.path.join(sys_path("/sys/class/drm"), e, "device", "mem_info_vram_total"))
+                for e in (os.listdir(sys_path("/sys/class/drm")) if os.path.isdir(sys_path("/sys/class/drm")) else [])
+                if e.startswith("card") and "-" not in e
+            )
+            m_ig = s.mark()
+            s.key(b"3")
+            wait_needle = b"VBIOS" if has_mock_or_live_igpu else b"hardware & clocks"
+            if not s.wait_for(wait_needle, since=m_ig, timeout=6.0):
+                fail("telemetry", "'3' inside detail did not open grouped iGPU detail")
+                return
+            ig_frame = s.bytes_since(m_ig)
+            if (b"thermals & power" not in ig_frame or
+                    b"activity & clocks" not in ig_frame or
+                    b"hardware & clocks" not in ig_frame or
+                    b"GFX" not in ig_frame):
+                fail("telemetry", "expanded iGPU detail missing grouped sections")
+                return
+            if has_mock_or_live_igpu and (
+                b"memory" not in ig_frame or b"VRAM" not in ig_frame or
+                b"GTT" not in ig_frame or b"VBIOS" not in ig_frame
+            ):
+                fail("telemetry", "iGPU present but memory/VRAM/GTT/VBIOS missing from detail")
+                return
+            ok("telemetry", "expanded iGPU detail renders grouped sections + VRAM/GTT/clocks")
+            # jump via NET (6) -> GPU (2) so diff-rendering paints GPU headers fresh
+            m_net2 = s.mark()
+            s.key(b"6")
+            if not s.wait_for(b"NET", since=m_net2, timeout=6.0):
+                fail("telemetry", "'6' inside detail did not return to NET")
+                return
+            m_gpu = s.mark()
+            s.key(b"2")
+            gpu_wait = b"unavailable" if os.environ.get("CTRON_SYSFS_ROOT") else b"hardware & status"
+            if not s.wait_for(gpu_wait, since=m_gpu, timeout=6.0):
+                fail("telemetry", "'2' inside detail did not open grouped GPU detail")
+                return
+            gpu_frame = s.bytes_since(m_gpu)
+            if (b"thermals & power" not in gpu_frame or
+                    b"activity & clocks" not in gpu_frame or
+                    b"hardware & status" not in gpu_frame or
+                    b"GPU" not in gpu_frame):
+                fail("telemetry", "expanded GPU detail missing grouped sections")
+                return
+            if os.environ.get("CTRON_SYSFS_ROOT") and (
+                b"NVIDIA" not in gpu_frame or b"unavailable" not in gpu_frame
+            ):
+                fail("telemetry", "offline GPU detail missing honest no-dGPU status")
+                return
+            ok("telemetry", "expanded GPU detail renders grouped sections + status")
             m4 = s.mark()
             s.key(b"r")
             if not s.wait_for(b"cleared", since=m4, timeout=6.0):

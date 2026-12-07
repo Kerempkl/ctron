@@ -197,6 +197,31 @@ int ut_read_int(const char *path)
     return (int)v;
 }
 
+int ut_read_u64(const char *path, uint64_t *out)
+{
+    if (!path || !out)
+        return -1;
+    char buf[64];
+    if (ut_read_file(path, buf, sizeof(buf)) != 0)
+        return -1;
+    const char *p = buf;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '\0' || *p == '-')
+        return -1;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long v = strtoull(p, &end, 10);
+    if (end == p || errno == ERANGE)
+        return -1;
+    while (*end == ' ' || *end == '\t')
+        end++;
+    if (*end != '\0')
+        return -1;
+    *out = (uint64_t)v;
+    return 0;
+}
+
 int ut_write_file(const char *path, const char *val)
 {
     if (!path || !val) {

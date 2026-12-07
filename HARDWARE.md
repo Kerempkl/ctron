@@ -177,20 +177,32 @@ Notes:
     per-core table stays a now-snapshot.
   - **Fans**: asus hwmon `fan1/2_input` RPM (0 is honest — the EC
     stops the GPU fan at idle on many machines).
-  - **dGPU** (nvidia-smi, one query): temperature, power draw,
-    graphics clock, utilisation, VRAM, pstate and the ten named
-    `clocks_event_reasons.*` flags. Traps: the dashed names printed
-    by `--help` are NOT valid query fields (underscores only);
-    `clocks_event_reasons.active` returns a hex bitmask on current
-    drivers, so the self-labeled Active/Not Active fields are parsed
-    instead; one unknown field rejects the WHOLE query — ctron
-    latches a permanent in-session fallback to the old six-field
-    form so temperatures never go dark.
+  - **dGPU** (nvidia-smi, one 2 s cached query + one-shot init query):
+    fractional core temperature (`0.1 °C`), thermal headroom to target
+    (`temperature.gpu.tlimit`), board power draw & enforced TGP cap
+    (`enforced.power.limit`, plus base/max TGP limits at init), graphics /
+    VRAM / video clocks (`clocks.current.{graphics,memory,video}` + max
+    clocks), SM / VRAM bus / NVENC / NVDEC utilisations, VRAM used/total,
+    PCIe link gen & width (current/max), pstate, driver/VBIOS/model identity,
+    and the ten named `clocks_event_reasons.*` flags — pausing automatically
+    with an explicit `suspended (D3cold)` notice whenever PCI
+    `runtime_status` is suspended so a sleeping dGPU is never woken. Traps:
+    the dashed names printed by `--help` are NOT valid query fields
+    (underscores only); `clocks_event_reasons.active` returns a hex bitmask
+    on current drivers, so the self-labeled Active/Not Active fields are
+    parsed instead; one unknown field rejects the WHOLE query — ctron
+    latches down a 3-tier ladder (26-field full → 23-field compat without
+    NVENC/NVDEC/tlimit → 6-field basic) so older drivers never go dark.
   - **iGPU** (amdgpu hwmon): temperature, clock, `power1_input` =
     **SoC PPT — the whole-APU package (CPU + iGPU)**, not an
     iGPU-only rail; vddgfx/vddnb millivolts. DRM device adds
-    `gpu_busy_percent` (the `util` series — labelled ACTIVITY, per
-    the u32@28 lesson) and the active `pp_dpm_sclk` level.
+    `gpu_busy_percent` (`GFX util`), `vcn_busy_percent` (`VCN util`,
+    hardware video decode/encode), 64-bit `mem_info_vram_{used,total}`
+    (dedicated UMA carve-out) and `mem_info_gtt_{used,total}` (shared
+    system RAM), active `pp_dpm_{sclk,mclk,socclk,vclk,dclk}` clocks,
+    `power_dpm_force_performance_level`, `power_state`, and
+    `vbios_version` (all omitted cleanly with `no AMD iGPU detected`
+    on iGPU-less CPUs).
     `gpu_metrics`: **no live per-rail power exists in this blob on Dragon
     Range** — the CPU blocks are permanently 0xFF and the u32@28
     field once shipped as "gfx rail watts" is actually gfx
@@ -426,20 +438,33 @@ Notlar:
     kalır.
   - **Fanlar**: asus hwmon `fan1/2_input` RPM (0 dürüst değerdir —
     birçok makinede EC, GPU fanını boşta tamamen durdurur).
-  - **dGPU** (nvidia-smi, tek sorgu): sıcaklık, güç, grafik saati,
-    kullanım, VRAM, pstate ve on adlandırılmış
-    `clocks_event_reasons.*` bayrağı. Tuzaklar: `--help`'in
-    yazdığı çizgili adlar GEÇERSİZ sorgu alanıdır (yalnız alt tire);
-    `clocks_event_reasons.active` güncel sürücülerde hex bitmaska
-    döner, bu yüzden kendi kendini etiketleyen Active/Not Active
-    alanları ayrıştırılır; tek bilinmeyen alan TÜM sorguyu reddeder
-    — ctron kalıcı oturum-içi eski altı-alan formuna düşer,
-    sıcaklıklar asla kararmaz.
+  - **dGPU** (nvidia-smi, 2 sn önbellekli tek sorgu + açılışta tek sabit
+    sorgu): ondalıklı çekirdek sıcaklığı (`0.1 °C`), termal tavana kalan
+    pay (`temperature.gpu.tlimit`), kart güç tüketimi ve etkin TGP tavanı
+    (`enforced.power.limit` + açılışta taban/maks TGP limitleri), grafik /
+    VRAM / video saatleri (`clocks.current.{graphics,memory,video}` + maks
+    saatler), SM / VRAM veriyolu / NVENC / NVDEC kullanımları, VRAM
+    kullanılan/toplam, PCIe bağlantı nesli ve genişliği (anlık/maks),
+    pstate, sürücü/VBIOS/model kimliği ve on adlandırılmış
+    `clocks_event_reasons.*` bayrağı — PCI `runtime_status` `suspended`
+    iken uyuyan dGPU'yu uyandırmamak için sorguyu otomatik durdurup açıkça
+    `suspended (D3cold)` bildirir. Tuzaklar: `--help`'in yazdığı çizgili
+    adlar GEÇERSİZ sorgu alanıdır (yalnız alt tire);
+    `clocks_event_reasons.active` güncel sürücülerde hex bitmaska döner, bu
+    yüzden kendi kendini etiketleyen Active/Not Active alanları ayrıştırılır;
+    tek bilinmeyen alan TÜM sorguyu reddeder — ctron 3 kademeli kalıcı
+    düşümle (26-alan tam → 23-alan uyumluluk → 6-alan temel) eski
+    sürücülerde sıcaklığın kararmasını önler.
   - **iGPU** (amdgpu hwmon): sıcaklık, saat, `power1_input` = **SoC
     PPT — APU'nun TAM paketi (CPU + iGPU)**, yalnız iGPU rayı değil;
-    vddgfx/vddnb milivoltları. DRM cihazı `gpu_busy_percent` (`util`
-    serisi — u32@28 dersine göre AKTİVİTE olarak etiketli) ve etkin
-    `pp_dpm_sclk` kademesini ekler. `gpu_metrics`: **bu
+    vddgfx/vddnb milivoltları. DRM cihazı `gpu_busy_percent` (`GFX
+    util`), `vcn_busy_percent` (`VCN util`, donanım video decode/encode),
+    64-bit `mem_info_vram_{used,total}` (ayrılmış UMA VRAM) ve
+    `mem_info_gtt_{used,total}` (paylaşımlı sistem RAM'i), etkin
+    `pp_dpm_{sclk,mclk,socclk,vclk,dclk}` saatleri,
+    `power_dpm_force_performance_level`, `power_state` ve
+    `vbios_version` ekler (iGPU'suz işlemcilerde temizce
+    `no AMD iGPU detected` gösterir). `gpu_metrics`: **bu
     blob'da Dragon Range'de canlı ray bazlı GÜÇ yoktur** — CPU blokları kalıcı
     0xFF ve bir ara "gfx ray watt'ı" olarak gösterilen u32@28 alanı
     aslında yüzde-yüzde-bir biriminde gfx **AKTİVİTESİDİR** (canlı

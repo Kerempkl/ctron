@@ -249,6 +249,212 @@ int hw_parse_gpu_csv(const char *line, int *temp, int *mw, int *mhz,
     return 0;
 }
 
+static bool csv_is_na(const char *s)
+{
+    return !s || !s[0] || s[0] == '[' || strcasecmp(s, "N/A") == 0;
+}
+
+static bool csv_next(const char **pp, char *tok, size_t n, bool rest_of_line)
+{
+    if (tok && n)
+        tok[0] = '\0';
+    if (!pp || !*pp || !**pp || **pp == '\n' || **pp == '\r')
+        return false;
+    const char *p = *pp;
+    const char *e = p;
+    while (*e && *e != '\n' && *e != '\r' && (rest_of_line || *e != ','))
+        e++;
+    const char *s = p, *t = e;
+    while (s < t && (*s == ' ' || *s == '\t'))
+        s++;
+    while (t > s && (t[-1] == ' ' || t[-1] == '\t'))
+        t--;
+    if (tok && n) {
+        size_t len = (size_t)(t - s);
+        if (len >= n)
+            len = n - 1;
+        memcpy(tok, s, len);
+        tok[len] = '\0';
+    }
+    *pp = (!rest_of_line && *e == ',') ? e + 1 : NULL;
+    return true;
+}
+
+static bool csv_double(const char *tok, double *out)
+{
+    if (csv_is_na(tok))
+        return false;
+    char *end = NULL;
+    double v = strtod(tok, &end);
+    if (end == tok)
+        return false;
+    while (*end == ' ' || *end == '\t')
+        end++;
+    if (*end != '\0')
+        return false;
+    *out = v;
+    return true;
+}
+
+int hw_parse_gpu_info_csv(const char *line, hw_gpu_info_t *out)
+{
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    out->mhz_max = out->mem_mhz_max = -1;
+    out->pwr_default_w = out->pwr_max_w = -1;
+    out->pcie_gen_max = out->pcie_width_max = -1;
+    if (!line || !line[0])
+        return -1;
+
+    const char *p = line;
+    char tok[96];
+    double v;
+    bool any = false;
+
+    if (!csv_next(&p, tok, sizeof tok, false))
+        return -1;
+    if (csv_double(tok, &v) && v > 0 && v < 16384) {
+        out->mhz_max = (int)(v + 0.5);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v > 0 && v < 65536) {
+        out->mem_mhz_max = (int)(v + 0.5);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v > 0 && v < 2000) {
+        out->pwr_default_w = (int)(v + 0.5);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v > 0 && v < 2000) {
+        out->pwr_max_w = (int)(v + 0.5);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 1 && v <= 8) {
+        out->pcie_gen_max = (int)(v + 0.5);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 1 && v <= 32) {
+        out->pcie_width_max = (int)(v + 0.5);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) && !csv_is_na(tok)) {
+        snprintf(out->driver, sizeof out->driver, "%s", tok);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) && !csv_is_na(tok)) {
+        snprintf(out->vbios, sizeof out->vbios, "%s", tok);
+        any = true;
+    }
+    if (csv_next(&p, tok, sizeof tok, true) && !csv_is_na(tok)) {
+        snprintf(out->name, sizeof out->name, "%s", tok);
+        any = true;
+    }
+    return any ? 0 : -1;
+}
+
+int hw_parse_gpu_sample_csv(const char *line, int tier, hw_gpu_sample_t *out)
+{
+    if (!out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    out->temp = out->temp_mc = out->mw = out->mhz = out->util = -1;
+    out->vram_used = out->vram_total = -1;
+    out->mem_mhz = out->vid_mhz = -1;
+    out->mem_util = out->enc_util = out->dec_util = -1;
+    out->pwr_limit_mw = -1;
+    out->pcie_gen = out->pcie_width = out->tlimit_c = -1;
+    if (!line || !line[0])
+        return -1;
+
+    const char *p = line;
+    char tok[64];
+    double v;
+
+    /* 0..5: temp, power.draw, clocks.graphics, util.gpu, mem.used, mem.total */
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v > 0 && v < 130) {
+        out->temp_mc = (int)(v * 1000.0 + 0.5);
+        out->temp = (out->temp_mc + 500) / 1000;
+    }
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v < 1e9)
+        out->mw = (int)(v * 1000.0 + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v < 1e7)
+        out->mhz = (int)(v + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v <= 100)
+        out->util = (int)(v + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v < 1e9)
+        out->vram_used = (int)(v + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v < 1e9)
+        out->vram_total = (int)(v + 0.5);
+
+    if (tier >= 2 || !p)
+        return 0;
+
+    /* 6: pstate */
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        tok[0] == 'P' && tok[1] >= '0' && tok[1] <= '9')
+        snprintf(out->pstate, sizeof out->pstate, "%s", tok);
+
+    /* 7..16: clocks_event_reasons (10 flags) */
+    for (int r = 0; r < HW_GPU_REASON_N; r++) {
+        if (!csv_next(&p, tok, sizeof tok, false))
+            return 0;
+        if (strcmp(tok, "Active") == 0)
+            out->reasons |= 1u << r;
+    }
+
+    /* 17..19: clocks.memory, clocks.video, utilization.memory */
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v < 1e7)
+        out->mem_mhz = (int)(v + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v < 1e7)
+        out->vid_mhz = (int)(v + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 0 && v <= 100)
+        out->mem_util = (int)(v + 0.5);
+
+    if (tier == 0) {
+        /* 20..21: utilization.encoder, utilization.decoder */
+        if (csv_next(&p, tok, sizeof tok, false) &&
+            csv_double(tok, &v) && v >= 0 && v <= 100)
+            out->enc_util = (int)(v + 0.5);
+        if (csv_next(&p, tok, sizeof tok, false) &&
+            csv_double(tok, &v) && v >= 0 && v <= 100)
+            out->dec_util = (int)(v + 0.5);
+    }
+
+    /* enforced.power.limit, pcie.gen, pcie.width */
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v > 0 && v < 1e7)
+        out->pwr_limit_mw = (int)(v * 1000.0 + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 1 && v <= 8)
+        out->pcie_gen = (int)(v + 0.5);
+    if (csv_next(&p, tok, sizeof tok, false) &&
+        csv_double(tok, &v) && v >= 1 && v <= 32)
+        out->pcie_width = (int)(v + 0.5);
+
+    if (tier == 0) {
+        /* 25: temperature.gpu.tlimit (headroom °C to thermal target, >= 0) */
+        if (csv_next(&p, tok, sizeof tok, false) &&
+            csv_double(tok, &v) && v >= 0 && v < 130)
+            out->tlimit_c = (int)(v + 0.5);
+    }
+    return 0;
+}
+
 int hw_parse_pp_dpm(const char *text, int *count, int *active,
                     int *active_mhz)
 {
@@ -271,8 +477,9 @@ int hw_parse_pp_dpm(const char *text, int *count, int *active,
                 strcasecmp(unit, "mhz") == 0 && lvl >= 0 && mhz > 0) {
                 if (count)
                     (*count)++;
-                if (active && strchr(line, '*')) {
-                    *active = lvl;
+                if (strchr(line, '*')) {
+                    if (active)
+                        *active = lvl;
                     if (active_mhz)
                         *active_mhz = mhz;
                 }

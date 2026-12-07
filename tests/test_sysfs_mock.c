@@ -591,8 +591,24 @@ static void build_mock_tuf(const char *root, bool with_armoury, bool with_smu)
     mock_write_str(root, "/sys/class/hwmon/hwmon3/in0_input", "780\n");
     mock_write_str(root, "/sys/class/hwmon/hwmon3/in1_input", "950\n");
     mock_write_str(root, "/sys/class/drm/card1/device/gpu_busy_percent", "18\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/vcn_busy_percent", "25\n");
     mock_write_str(root, "/sys/class/drm/card1/device/pp_dpm_sclk",
                    "0: 400Mhz\n1: 600Mhz *\n2: 2200Mhz\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/pp_dpm_mclk",
+                   "0: 1000Mhz\n1: 2600Mhz *\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/pp_dpm_socclk",
+                   "0: 400Mhz\n1: 1200Mhz *\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/pp_dpm_vclk",
+                   "0: 400Mhz\n1: 1200Mhz *\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/pp_dpm_dclk",
+                   "0: 300Mhz\n1: 1028Mhz\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/mem_info_vram_used", "310378496\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/mem_info_vram_total", "536870912\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/mem_info_gtt_used", "1320157184\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/mem_info_gtt_total", "16402460672\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/power_dpm_force_performance_level", "auto\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/power_state", "D0\n");
+    mock_write_str(root, "/sys/class/drm/card1/device/vbios_version", "102-MOCK-001\n");
 
     /* hwmon4: spd5118 RAM */
     mock_write_str(root, "/sys/class/hwmon/hwmon4/name", "spd5118\n");
@@ -746,9 +762,16 @@ static void check_mock_sysfs_read_and_renumber(void)
           "mock_rd: custom fan curve + enable flags");
     CHECK(hw.igpu_temp == 52 && hw.igpu_mhz == 600 && hw.igpu_mw == 24500 &&
           hw.igpu_vddgfx_mv == 780 && hw.igpu_vddnb_mv == 950 &&
-          hw.igpu_busy == 18 && hw.igpu_dpm == 1 && hw.igpu_dpm_n == 3 &&
-          hw.igpu_dpm_mhz == 600,
-          "mock_rd: amdgpu hwmon + DRM busy + DPM");
+          hw.igpu_busy == 18 && hw.igpu_vcn_busy == 25 &&
+          hw.igpu_dpm == 1 && hw.igpu_dpm_n == 3 && hw.igpu_dpm_mhz == 600 &&
+          hw.igpu_mclk_mhz == 2600 && hw.igpu_socclk_mhz == 1200 &&
+          hw.igpu_vclk_mhz == 1200 && hw.igpu_dclk_mhz == -1 &&
+          hw.igpu_vram_used_mb == 296 && hw.igpu_vram_total_mb == 512 &&
+          hw.igpu_gtt_used_mb == 1259 && hw.igpu_gtt_total_mb == 15642 &&
+          strcmp(hw.igpu_dpm_level, "auto") == 0 &&
+          strcmp(hw.igpu_pwr_state, "D0") == 0 &&
+          strcmp(hw.igpu_vbios, "102-MOCK-001") == 0,
+          "mock_rd: amdgpu hwmon + DRM busy/VCN/VRAM/GTT/clocks/DPM");
     CHECK(hw_apu_ppt_mw(&hw) == 42000,
           "mock_rd: APU PPT prefers ryzen_smu SOCKET_POWER over amdgpu power1_input");
     CHECK(hw.ram_temp_n == 1 && hw.ram_temp[0] == 41 &&

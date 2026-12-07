@@ -108,15 +108,26 @@ static int gpu_runtime_status(hw_state_t *hw, char *out, size_t n)
     return ut_read_file(hw->paths.gpu_rt, out, n);
 }
 
-/* One extended nvidia-smi query per 2 s: temperature, power draw,
- * graphics clock, utilization, VRAM, plus pstate and the named
- * clocks_event_reasons flags (underscore spelling — the dashed names
- * in --help are not valid query fields). Fields the driver reports as
- * "[N/A]" stay -1/empty; the whole thing goes dark when the temp
- * toggle is off or the dGPU is suspended (same rule as the old
- * temp-only cache, so nvidia-smi never wakes a sleeping GPU).
- * A driver without the event-reason fields rejects the WHOLE query,
- * so one failure latches a fallback to the six-field form. */
+/* One extended nvidia-smi query per 2 s: temperature (with fractional °C),
+ * power draw, clocks (gfx/mem/video), utilization (SM/mem/NVENC/NVDEC),
+ * VRAM, enforced TGP cap, PCIe link gen/width, thermal headroom, pstate,
+ * and clocks_event_reasons flags. Fields the driver reports as "[N/A]"
+ * stay -1/empty; the whole query goes dark when the temp toggle is off or
+ * the dGPU is suspended so nvidia-smi never wakes a sleeping GPU.
+ * Drivers lacking newer fields reject the whole query, so a failure latches
+ * down a 3-tier ladder (0 full 26-field -> 1 compat 23 -> 2 basic 6-field). */
+static void gpu_cache_clear(hw_cache_t *c)
+{
+    c->gpu_temp = c->gpu_temp_mc = c->gpu_mw = c->gpu_mhz = c->gpu_util = -1;
+    c->gpu_vu = c->gpu_vt = -1;
+    c->gpu_mem_mhz = c->gpu_vid_mhz = -1;
+    c->gpu_mem_util = c->gpu_enc_util = c->gpu_dec_util = -1;
+    c->gpu_pwr_limit_mw = -1;
+    c->gpu_pcie_gen = c->gpu_pcie_width = c->gpu_tlimit_c = -1;
+    c->gpu_pstate[0] = '\0';
+    c->gpu_reasons = 0;
+}
+
 static void gpu_query_cached(hw_state_t *hw)
 {
     hw_cache_t *c = &hw->cache;
@@ -124,19 +135,19 @@ static void gpu_query_cached(hw_state_t *hw)
     char runtime[32];
     const char *st = NULL;
 
-    if (gpu_runtime_status(hw, runtime, sizeof(runtime)) == 0)
+    hw->gpu_rt_state[0] = '\0';
+    if (gpu_runtime_status(hw, runtime, sizeof(runtime)) == 0) {
         st = runtime;
+        snprintf(hw->gpu_rt_state, sizeof hw->gpu_rt_state, "%s", runtime);
+    }
     if (!hw_gpu_temp_allowed(g_prefs.gpu_temp, st)) {
-        c->gpu_temp = c->gpu_mw = c->gpu_mhz = c->gpu_util = -1;
-        c->gpu_vu = c->gpu_vt = -1;
-        c->gpu_pstate[0] = '\0';
-        c->gpu_reasons = 0;
+        gpu_cache_clear(c);
         c->gpu_last_ms = now;
     } else if (c->gpu_last_ms == 0 || now - c->gpu_last_ms >= 2000) {
-        char out[384] = {0};
+        char out[512] = {0};
         int rc = -1;
-        if (!c->gpu_ext_bad) {
-            const char *q[] = {
+        if (c->gpu_query_tier == 0) {
+            const char *q0[] = {
                 "nvidia-smi",
                 "--query-gpu=temperature.gpu,power.draw,"
                 "clocks.current.graphics,utilization.gpu,memory.used,"
@@ -150,47 +161,94 @@ static void gpu_query_cached(hw_state_t *hw)
                 "clocks_event_reasons.hw_thermal_slowdown,"
                 "clocks_event_reasons.hw_power_brake_slowdown,"
                 "clocks_event_reasons.board_limit,"
-                "clocks_event_reasons.reliability",
+                "clocks_event_reasons.reliability,"
+                "clocks.current.memory,clocks.current.video,"
+                "utilization.memory,utilization.encoder,utilization.decoder,"
+                "enforced.power.limit,pcie.link.gen.current,"
+                "pcie.link.width.current,temperature.gpu.tlimit",
                 "--format=csv,noheader,nounits", NULL
             };
-            rc = ut_exec_argv(q, out, sizeof(out));
+            rc = ut_exec_argv(q0, out, sizeof(out));
             if (rc != 0)
-                c->gpu_ext_bad = true;
+                c->gpu_query_tier = 1;
         }
-        if (c->gpu_ext_bad) {
-            const char *q[] = {
+        if (c->gpu_query_tier == 1) {
+            const char *q1[] = {
+                "nvidia-smi",
+                "--query-gpu=temperature.gpu,power.draw,"
+                "clocks.current.graphics,utilization.gpu,memory.used,"
+                "memory.total,pstate,"
+                "clocks_event_reasons.gpu_idle,"
+                "clocks_event_reasons.applications_clocks_setting,"
+                "clocks_event_reasons.sw_power_cap,"
+                "clocks_event_reasons.hw_slowdown,"
+                "clocks_event_reasons.sync_boost,"
+                "clocks_event_reasons.sw_thermal_slowdown,"
+                "clocks_event_reasons.hw_thermal_slowdown,"
+                "clocks_event_reasons.hw_power_brake_slowdown,"
+                "clocks_event_reasons.board_limit,"
+                "clocks_event_reasons.reliability,"
+                "clocks.current.memory,clocks.current.video,"
+                "utilization.memory,enforced.power.limit,"
+                "pcie.link.gen.current,pcie.link.width.current",
+                "--format=csv,noheader,nounits", NULL
+            };
+            rc = ut_exec_argv(q1, out, sizeof(out));
+            if (rc != 0)
+                c->gpu_query_tier = 2;
+        }
+        if (c->gpu_query_tier >= 2) {
+            const char *q2[] = {
                 "nvidia-smi",
                 "--query-gpu=temperature.gpu,power.draw,"
                 "clocks.current.graphics,utilization.gpu,"
                 "memory.used,memory.total",
                 "--format=csv,noheader,nounits", NULL
             };
-            rc = ut_exec_argv(q, out, sizeof(out));
+            rc = ut_exec_argv(q2, out, sizeof(out));
         }
         if (rc == 0) {
-            int t, mw, mhz, util, vu, vt;
-            unsigned rs = 0;
-            char ps[8] = {0};
-            hw_parse_gpu_csv(out, &t, &mw, &mhz, &util, &vu, &vt,
-                             ps, sizeof ps, &rs);
-            c->gpu_temp = t; c->gpu_mw = mw; c->gpu_mhz = mhz;
-            c->gpu_util = util; c->gpu_vu = vu; c->gpu_vt = vt;
-            snprintf(c->gpu_pstate, sizeof c->gpu_pstate, "%s", ps);
-            c->gpu_reasons = c->gpu_pstate[0] ? rs : 0;
+            hw_gpu_sample_t gs;
+            hw_parse_gpu_sample_csv(out, c->gpu_query_tier, &gs);
+            c->gpu_temp = gs.temp;
+            c->gpu_temp_mc = gs.temp_mc;
+            c->gpu_mw = gs.mw;
+            c->gpu_mhz = gs.mhz;
+            c->gpu_util = gs.util;
+            c->gpu_vu = gs.vram_used;
+            c->gpu_vt = gs.vram_total;
+            c->gpu_mem_mhz = gs.mem_mhz;
+            c->gpu_vid_mhz = gs.vid_mhz;
+            c->gpu_mem_util = gs.mem_util;
+            c->gpu_enc_util = gs.enc_util;
+            c->gpu_dec_util = gs.dec_util;
+            c->gpu_pwr_limit_mw = gs.pwr_limit_mw;
+            c->gpu_pcie_gen = gs.pcie_gen;
+            c->gpu_pcie_width = gs.pcie_width;
+            c->gpu_tlimit_c = gs.tlimit_c;
+            snprintf(c->gpu_pstate, sizeof c->gpu_pstate, "%s", gs.pstate);
+            c->gpu_reasons = c->gpu_pstate[0] ? gs.reasons : 0;
         } else {
-            c->gpu_temp = c->gpu_mw = c->gpu_mhz = c->gpu_util = -1;
-            c->gpu_vu = c->gpu_vt = -1;
-            c->gpu_pstate[0] = '\0';
-            c->gpu_reasons = 0;
+            gpu_cache_clear(c);
         }
         c->gpu_last_ms = now;
     }
     hw->gpu_temp = c->gpu_temp;
+    hw->gpu_temp_mc = c->gpu_temp_mc;
     hw->gpu_mw = c->gpu_mw;
     hw->gpu_mhz = c->gpu_mhz;
     hw->gpu_util = c->gpu_util;
     hw->gpu_vram_used_mb = c->gpu_vu;
     hw->gpu_vram_total_mb = c->gpu_vt;
+    hw->gpu_mem_mhz = c->gpu_mem_mhz;
+    hw->gpu_vid_mhz = c->gpu_vid_mhz;
+    hw->gpu_mem_util = c->gpu_mem_util;
+    hw->gpu_enc_util = c->gpu_enc_util;
+    hw->gpu_dec_util = c->gpu_dec_util;
+    hw->gpu_pwr_limit_mw = c->gpu_pwr_limit_mw;
+    hw->gpu_pcie_gen = c->gpu_pcie_gen;
+    hw->gpu_pcie_width = c->gpu_pcie_width;
+    hw->gpu_tlimit_c = c->gpu_tlimit_c;
     snprintf(hw->gpu_pstate, sizeof hw->gpu_pstate, "%s", c->gpu_pstate);
     hw->gpu_throttle = c->gpu_reasons;
 }
@@ -626,9 +684,16 @@ static void read_telem_extras(hw_state_t *hw)
 
     hw->igpu_temp = hw->igpu_mhz = hw->igpu_mw = -1;
     hw->igpu_vddgfx_mv = hw->igpu_vddnb_mv = -1;
-    hw->igpu_busy = -1;
+    hw->igpu_busy = hw->igpu_vcn_busy = -1;
     hw->igpu_dpm = hw->igpu_dpm_mhz = -1;
     hw->igpu_dpm_n = 0;
+    hw->igpu_mclk_mhz = hw->igpu_socclk_mhz = -1;
+    hw->igpu_vclk_mhz = hw->igpu_dclk_mhz = -1;
+    hw->igpu_vram_used_mb = hw->igpu_vram_total_mb = -1;
+    hw->igpu_gtt_used_mb = hw->igpu_gtt_total_mb = -1;
+    hw->igpu_dpm_level[0] = '\0';
+    hw->igpu_pwr_state[0] = '\0';
+    hw->igpu_vbios[0] = '\0';
     int ig_ok = 0;
     if (hw_cached_hwmon(hw->paths.amdgpu, "amdgpu", base, sizeof base) == 0) {
         if (hwmon_read_int(base, "temp1_input", &v) == 0 && v > 0 && v < 150000) {
@@ -649,15 +714,53 @@ static void read_telem_extras(hw_state_t *hw)
     {
         const char *dev = amdgpu_dev_dir(hw);
         if (dev) {
-            char leaf[340];
-            if (ut_path_join(leaf, sizeof leaf, dev, "gpu_busy_percent") == 0)
-                hw->igpu_busy = ut_read_int(leaf);
-            if (ut_path_join(leaf, sizeof leaf, dev, "pp_dpm_sclk") == 0) {
-                char dp[512];
-                if (ut_read_file_all(leaf, dp, sizeof dp) == 0)
-                    hw_parse_pp_dpm(dp, &hw->igpu_dpm_n, &hw->igpu_dpm,
-                                    &hw->igpu_dpm_mhz);
+            char leaf[340], dp[512];
+            uint64_t bval = 0;
+            if (ut_path_join(leaf, sizeof leaf, dev, "gpu_busy_percent") == 0) {
+                int b = ut_read_int(leaf);
+                if (b >= 0 && b <= 100)
+                    hw->igpu_busy = b;
             }
+            if (ut_path_join(leaf, sizeof leaf, dev, "vcn_busy_percent") == 0) {
+                int b = ut_read_int(leaf);
+                if (b >= 0 && b <= 100)
+                    hw->igpu_vcn_busy = b;
+            }
+            if (ut_path_join(leaf, sizeof leaf, dev, "pp_dpm_sclk") == 0 &&
+                ut_read_file_all(leaf, dp, sizeof dp) == 0)
+                hw_parse_pp_dpm(dp, &hw->igpu_dpm_n, &hw->igpu_dpm,
+                                &hw->igpu_dpm_mhz);
+            if (ut_path_join(leaf, sizeof leaf, dev, "pp_dpm_mclk") == 0 &&
+                ut_read_file_all(leaf, dp, sizeof dp) == 0)
+                hw_parse_pp_dpm(dp, NULL, NULL, &hw->igpu_mclk_mhz);
+            if (ut_path_join(leaf, sizeof leaf, dev, "pp_dpm_socclk") == 0 &&
+                ut_read_file_all(leaf, dp, sizeof dp) == 0)
+                hw_parse_pp_dpm(dp, NULL, NULL, &hw->igpu_socclk_mhz);
+            if (ut_path_join(leaf, sizeof leaf, dev, "pp_dpm_vclk") == 0 &&
+                ut_read_file_all(leaf, dp, sizeof dp) == 0)
+                hw_parse_pp_dpm(dp, NULL, NULL, &hw->igpu_vclk_mhz);
+            if (ut_path_join(leaf, sizeof leaf, dev, "pp_dpm_dclk") == 0 &&
+                ut_read_file_all(leaf, dp, sizeof dp) == 0)
+                hw_parse_pp_dpm(dp, NULL, NULL, &hw->igpu_dclk_mhz);
+            if (ut_path_join(leaf, sizeof leaf, dev, "mem_info_vram_used") == 0 &&
+                ut_read_u64(leaf, &bval) == 0)
+                hw->igpu_vram_used_mb = (int)(bval / (1024ULL * 1024ULL));
+            if (ut_path_join(leaf, sizeof leaf, dev, "mem_info_vram_total") == 0 &&
+                ut_read_u64(leaf, &bval) == 0 && bval > 0)
+                hw->igpu_vram_total_mb = (int)(bval / (1024ULL * 1024ULL));
+            if (ut_path_join(leaf, sizeof leaf, dev, "mem_info_gtt_used") == 0 &&
+                ut_read_u64(leaf, &bval) == 0)
+                hw->igpu_gtt_used_mb = (int)(bval / (1024ULL * 1024ULL));
+            if (ut_path_join(leaf, sizeof leaf, dev, "mem_info_gtt_total") == 0 &&
+                ut_read_u64(leaf, &bval) == 0 && bval > 0)
+                hw->igpu_gtt_total_mb = (int)(bval / (1024ULL * 1024ULL));
+            if (ut_path_join(leaf, sizeof leaf, dev,
+                             "power_dpm_force_performance_level") == 0)
+                ut_read_file(leaf, hw->igpu_dpm_level, sizeof hw->igpu_dpm_level);
+            if (ut_path_join(leaf, sizeof leaf, dev, "power_state") == 0)
+                ut_read_file(leaf, hw->igpu_pwr_state, sizeof hw->igpu_pwr_state);
+            if (ut_path_join(leaf, sizeof leaf, dev, "vbios_version") == 0)
+                ut_read_file(leaf, hw->igpu_vbios, sizeof hw->igpu_vbios);
             /* gpu_metrics: deliberately NOT read. Its u32@28 was
              * believed to be the gfx-rail power and shipped as watts
              * for a day — disproved live 2026-10-29 evening: the field

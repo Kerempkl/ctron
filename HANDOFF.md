@@ -5,7 +5,49 @@
 
 ---
 
-## Latest session — 2026-12-07 (Telemetry CPU `power`/`performance` split, direct `CPU POWER`, total `IOD / SOC` & monolithic test guide)
+## Latest session — 2026-12-07 (`TELEMETRY · GPU` dGPU overhaul: TGP/VRAM bars, NVENC/NVDEC, mem/video clocks, PCIe & sleep state)
+
+**Antigravity / ASUS TUF A-series** — revamped `5 Telemetry` → `GPU` (dGPU overview card, expanded detail page, `--status`, and `--status --json`) to match `TELEMETRY · CPU` and `TELEMETRY · iGPU` with zero extra `nvidia-smi` forks and preserved `D3cold` sleep gating:
+
+- **Hardware & parser layer (`src/hw.{h,c}`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/telem.h`):**
+  - Expanded the existing single `hw_init()` `nvidia-smi` call (`hw_parse_gpu_info_csv()`, with 1-field fallback) for `clocks.max.memory`, `power.{default,max}_limit`, `pcie.link.{gen,width}.max`, `driver_version`, `vbios_version`, and `name`.
+  - Replaced the binary `gpu_ext_bad` flag with a 3-tier `gpu_query_tier` fallback ladder (`0` full 26-field → `1` compat 23-field without `encoder`/`decoder`/`tlimit` → `2` basic 6-field) parsed by pure `hw_parse_gpu_sample_csv()`, adding fractional `0.1 °C` temp (`gpu_temp_mc`), thermal headroom (`temperature.gpu.tlimit`), enforced TGP limit (`enforced.power.limit`), `clocks.current.{memory,video}`, `utilization.{memory,encoder,decoder}`, `pcie.link.{gen,width}.current`, and live PCI `gpu_rt_state`.
+  - Added `TS_GPU_MEM_MHZ`, `TS_GPU_MEM_UTIL`, `TS_GPU_ENC`, `TS_GPU_DEC`, and `TS_GPU_VRAM` sample rings (`TS_GPU_TEMP` now receives `gpu_temp_mc / 1000.0`).
+- **UI & CLI (`src/ui/panel_telem_full.c`, `src/main.c`):**
+  - Updated `GPU 2` overview card with `VRAM X/Y MB · P-state · TGP cap · PCIe Gen×width` (or honest `suspended (sleep preserved)` / `polling off in Preferences (,)` / `no NVIDIA dGPU detected`).
+  - Redesigned `detail_gpu` into `── thermals & power ──` (`TEMP`, `POWER`, aligned live `TGP` capacity bar + base/NV boost/target suffix), `── activity & clocks ──` (`GPU UTIL`, `MEM UTIL`, `NVENC`, `NVDEC`, `GFX CLOCK`, `MEM CLOCK`), `── memory ──` (`VRAM` stats + live capacity bar), `── hardware & status ──` (model/driver/VBIOS, `pstate`/PCIe/headroom/throttle or sleep/off/absent status, clock ceilings & lock), and `── notes ──`.
+  - Enriched `--status` (`GPU`, `GPU temp` with headroom, `GPU live` with TGP cap + mem/enc/dec util, `GPU mem/bus`) and `--status --json` (`gpu.*` additive fields).
+- **Tests & docs (`tests/test_hw_parse.c`, `scripts/tui_smoke.py`, `HARDWARE.md`, `CHANGELOG.md`):**
+  - Added unit tests for `TS_GPU_*` keys, `hw_parse_gpu_info_csv()`, 3-tier `hw_parse_gpu_sample_csv()` (fractional temp, `tlimit == 0`, `[N/A]`, out-of-range UB guards), and updated `check_hw_cache_isolation()`; added `TELEMETRY · GPU` jump + section + offline no-dGPU checks in `scripts/tui_smoke.py`.
+- **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, and UBSan+LSan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green; `clang --analyze` 0 findings on all 5 modified units; `nm -u build/ctron` clean; `make check-version`, `make check-help`, `make comptest` (3 × 63/63), live `telemetry` smoke, `make tuitest-offline` (18/18), live `--status` / `--status --json` (valid JSON), and visual `48×140` `TELEMETRY · GPU` frame check all PASS.
+- **Next:** compare monolithic APU test capture reports (`docs/monolithic-telemetry-test.md`) when returned, or continue `v0.16.0` Phase 2C / `v0.17.0` Phase A.
+
+Signed: **Antigravity** — `TELEMETRY · GPU` (dGPU) overhaul (TGP/VRAM bars, NVENC/NVDEC, mem/video clocks, PCIe & sleep state).
+
+---
+
+## Previous session — 2026-12-07 (`TELEMETRY · iGPU` overhaul: VRAM/GTT bars, VCN video engine, DPM clocks & iGPU-less handling)
+
+**Antigravity / ASUS TUF A-series** — upgraded `5 Telemetry` → `iGPU` (overview card, expanded detail page, `--status`, and `--status --json`) with all live-verified rootless `amdgpu` DRM sensors:
+
+- **Hardware & parser layer (`src/util.{h,c}`, `src/hw.{h,c}`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/telem.h`):**
+  - Added `ut_read_u64()` (safe 64-bit sysfs reader for `> 4 GiB` byte counters like `mem_info_gtt_total` and large UMA carve-outs).
+  - Fixed `hw_parse_pp_dpm()` so `active_mhz` is populated even when `active == NULL` (supporting multi-`*` `pp_dpm_mclk` and idle-`-1` `pp_dpm_vclk`/`dclk`).
+  - Read `vcn_busy_percent`, `mem_info_vram_{used,total}`, `mem_info_gtt_{used,total}`, `pp_dpm_{mclk,socclk,vclk,dclk}`, `power_dpm_force_performance_level`, `power_state`, and `vbios_version` from `/sys/class/drm/card*/device/` on every fast poll; added `TS_IGPU_VCN`, `TS_IGPU_VRAM`, `TS_IGPU_GTT` series.
+- **UI & CLI (`src/ui/panel_telem_full.c`, `src/main.c`):**
+  - Upgraded `iGPU 3` overview card with `VRAM`/`GTT`/`vddgfx` summary (or honest `no AMD iGPU detected` on iGPU-less CPUs like Ryzen 7 7435HS).
+  - Redesigned `detail_igpu` to match `detail_cpu`: `── thermals & power ──` (`TEMP`, `APU PPT`, optional `SOC+IGPU` `VDDCR_SOC`), `── activity & clocks ──` (`GFX UTIL`, `VCN UTIL`, `GFX CLOCK`), `── memory ──` (`VRAM`/`GTT` min/avg/max + live zone-colored capacity bars), `── hardware & clocks ──` (`VBIOS`, `state`, `DPM`, `vddgfx`/`vddnb`, `sclk`/`mclk`/`socclk`/`vclk`/`dclk`), and `── notes ──`.
+  - Enriched `--status` (`iGPU live`, `iGPU clocks`) and `--status --json` (`igpu.*` additive fields, `null` when absent).
+- **Tests & docs (`tests/test_util_config.c`, `tests/test_hw_parse.c`, `tests/test_sysfs_mock.c`, `scripts/tui_smoke.py`, `HARDWARE.md`, `CHANGELOG.md`):**
+  - Added `check_read_u64()`, `hw_parse_pp_dpm()` NULL-active/multi-`*`/idle tests, `TS_IGPU_*` key checks, full mock-sysfs `amdgpu` DRM fixtures + assertions, and `TELEMETRY · iGPU` jump + section checks in `scripts/tui_smoke.py`.
+- **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, and UBSan+LSan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green; `clang --analyze` 0 findings on all 6 modified units; `make check-version`, `make check-help`, `make comptest` (3 × 63/63), `make tuitest-offline` (18/18), live `make tuitest` (`telemetry`), live `--status` / `--status --json` (valid JSON), and visual `48×140` `TELEMETRY · iGPU` frame check all PASS.
+- **Next:** compare monolithic APU test capture reports (`docs/monolithic-telemetry-test.md`) when returned to add verified monolithic `pm_table` offsets (incl. `VDDCR_GFX` if present), or continue `v0.16.0` Phase 2C / `v0.17.0` Phase A.
+
+Signed: **Antigravity** — `TELEMETRY · iGPU` overhaul (VRAM/GTT, VCN, DPM clocks, iGPU-less handling).
+
+---
+
+## Previous session — 2026-12-07 (Telemetry CPU `power`/`performance` split, direct `CPU POWER`, total `IOD / SOC` & monolithic test guide)
 
 **Antigravity / ASUS TUF A-series** — reorganized `5 Telemetry` → `CPU` (`detail_cpu`) readability, added direct `CPU POWER` (`VDDCR_VDD`) and full chiplet I/O Die power (`IOD / SOC` + `VDDCR_MISC` breakdown), polished monolithic single-die display, and authored a standalone tester guide for monolithic AMD APUs:
 

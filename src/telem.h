@@ -29,12 +29,20 @@
     X(TS_PSI_CPU, "psi_cpu", 0, 100)                                       \
     X(TS_GPU_TEMP, "gpu_temp", 0, 100)                                     \
     X(TS_GPU_MHZ, "gpu_mhz", TELEM_AUTO, TELEM_AUTO)                       \
+    X(TS_GPU_MEM_MHZ, "gpu_mem_mhz", TELEM_AUTO, TELEM_AUTO)               \
     X(TS_GPU_MW, "gpu_mw", TELEM_AUTO, TELEM_AUTO)                         \
     X(TS_GPU_UTIL, "gpu_util", 0, 100)                                     \
+    X(TS_GPU_MEM_UTIL, "gpu_mem_util", 0, 100)                             \
+    X(TS_GPU_ENC, "gpu_enc_util", 0, 100)                                  \
+    X(TS_GPU_DEC, "gpu_dec_util", 0, 100)                                  \
+    X(TS_GPU_VRAM, "gpu_vram_mb", TELEM_AUTO, TELEM_AUTO)                  \
     X(TS_IGPU_TEMP, "igpu_temp", 0, 100)                                   \
     X(TS_IGPU_MHZ, "igpu_mhz", TELEM_AUTO, TELEM_AUTO)                     \
     X(TS_IGPU_MW, "igpu_mw", TELEM_AUTO, TELEM_AUTO)                       \
     X(TS_IGPU_UTIL, "igpu_util", 0, 100)                                   \
+    X(TS_IGPU_VCN, "igpu_vcn", 0, 100)                                     \
+    X(TS_IGPU_VRAM, "igpu_vram_mb", TELEM_AUTO, TELEM_AUTO)                \
+    X(TS_IGPU_GTT, "igpu_gtt_mb", TELEM_AUTO, TELEM_AUTO)                  \
     X(TS_FAN_CPU, "fan_cpu_rpm", TELEM_AUTO, TELEM_AUTO)                   \
     X(TS_FAN_GPU, "fan_gpu_rpm", TELEM_AUTO, TELEM_AUTO)                   \
     X(TS_MEM_USED, "mem_used_mb", TELEM_AUTO, TELEM_AUTO)                  \

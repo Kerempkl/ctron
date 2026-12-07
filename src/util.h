@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -43,6 +44,10 @@ int ut_atomic_commit(FILE *f, const char *tmp, const char *path);
 
 /* Read an integer from a file (sysfs semantics). Returns -1 on failure. */
 int ut_read_int(const char *path);
+
+/* Read an unsigned 64-bit integer from a file (e.g. byte counters > 4 GiB,
+ * RAPL energy_uj). Rejects negative/non-numeric/overflow values. 0 on ok. */
+int ut_read_u64(const char *path, uint64_t *out);
 
 /* Write a string to a file directly (no privilege escalation).
  * Returns 0 on success, -1 otherwise. */
