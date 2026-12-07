@@ -5,7 +5,19 @@
 
 ---
 
-## Latest session — 2026-12-08 (Intel CPU & Unified Hybrid Topology — Phase A + Clean `PL`/`group` Rename)
+## Latest session — 2026-12-08 (Phase A Code Audit → `docs/intel-problems.md`)
+
+**Antigravity / ASUS TUF A-series** — performed a line-by-line post-commit audit of Phase A (`7851284`) against [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) and `AGENTS.md` rules, and captured every finding with exact file/line locations, fixes, and regression test plans in [docs/intel-problems.md](docs/intel-problems.md):
+
+- **6 high-priority bugs logged:** `cmd_status()` unguarded `NULL` `hw_temp_src_name()` `printf("%s")`; `asus-armoury` live flag (`pl_limits_live`), Rule 4 read-back verify in `ctrl_set_pl()`, hardcoded `live ryzen_smu` label, and `pl_sysfs` armoury check; redundant `freq = group e ...` emission in `profile_meta_compact()` on hybrid single-core caps; snapshot `pl = Q45|B60|P80` and 2-vs-3 PL arity mismatch between `diff` and `apply`; Intel `--dry-run --cpu-temp` & TUI `1 Power` `CPU temp limit` staging mismatch; and `cmd_doctor()` `cpu_temp_limit_iface` missing `ryzen_smu` when `pl_mode == HW_PL_ARMOURY`.
+- **3 medium edge cases + cosmetic leftovers logged:** `hw_classify_cores()` Intel 3-tier fallback (`P`/`E`/`LP-E`) & `core_max <= 0` guard; `seed_field_from_live(SF_EPP)` no-op on `HW_EPP_UNKNOWN`; `pw_view_clamp()` landing on hidden `PW_PL3`; plus stale `"CCD·all"` keybar, `"APU PPT"` / `"no AMD iGPU detected"` overview labels, and remaining README prose (`PPT`/`CCD`).
+- **Next:** resolve all items in [docs/intel-problems.md](docs/intel-problems.md) in a focused `fix(cpu): ...` commit (with regression tests), then proceed to **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
+
+Signed: **Antigravity** — Phase A audit recorded in `docs/intel-problems.md`.
+
+---
+
+## Previous session — 2026-12-08 (Intel CPU & Unified Hybrid Topology — Phase A + Clean `PL`/`group` Rename)
 
 **Antigravity / ASUS TUF A-series** — implemented **Phase A** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) across all 32 touched files (hardware read/write layers, CLI/JSON/CSV, all TUI views, man/README/completions/tmpfiles, unit tests, all 5 hermetic `CTRON_SYSFS_ROOT` profiles, and offline hybrid TUI smoke tests):
 
