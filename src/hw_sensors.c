@@ -419,7 +419,8 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
     hw->has_core_temp = false;
     hw->has_core_pwr = false;
     hw->has_core_volt = false;
-    hw->cpu_pkg_mw = hw->cpu_cores_mw = hw->cpu_soc_mw = -1;
+    hw->cpu_pkg_mw = hw->cpu_cores_mw = hw->cpu_core_sum_mw = -1;
+    hw->cpu_soc_mw = hw->cpu_misc_mw = hw->cpu_iod_mw = -1;
     hw->cpu_vdd_mv = hw->cpu_soc_mv = -1;
     hw->ryzen_smu_pm_ver = c->smu_ver;
     for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
@@ -469,6 +470,8 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
     hw->cpu_pkg_mw = parsed.pkg_mw;
     hw->cpu_cores_mw = parsed.cores_mw;
     hw->cpu_soc_mw = parsed.soc_mw;
+    hw->cpu_misc_mw = parsed.misc_mw;
+    hw->cpu_iod_mw = parsed.iod_mw;
     hw->cpu_vdd_mv = parsed.vdd_mv;
     hw->cpu_soc_mv = parsed.soc_mv;
 
@@ -500,6 +503,7 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
             }
         }
     }
+    hw->cpu_core_sum_mw = hw_core_pwr_sum_mw(hw->core_pwr_mw, hw->core_n);
 }
 
 /* Per-core NOW telemetry. Utilisation = /proc/stat jiffy deltas between

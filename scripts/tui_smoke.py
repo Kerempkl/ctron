@@ -829,15 +829,16 @@ def flow_telemetry():
                 fail("telemetry", "Enter on CPU 1 did not open expanded CPU detail")
                 return
             cpu_frame = s.bytes_since(m_cpu)
-            if b"TCCD1" not in cpu_frame or b"CCD1" not in cpu_frame or b"thermals" not in cpu_frame:
-                fail("telemetry", "expanded CPU detail missing thermals/TCCD1/CCD1")
+            if b"TCCD1" not in cpu_frame or b"CCD1" not in cpu_frame or b"thermals" not in cpu_frame or b"power" not in cpu_frame or b"performance" not in cpu_frame:
+                fail("telemetry", "expanded CPU detail missing thermals/power/performance/TCCD1/CCD1")
                 return
             if os.path.exists(sys_path("/sys/kernel/ryzen_smu_drv/pm_table")) and (
                 b"TEMP" not in cpu_frame or b"PWR" not in cpu_frame or
-                b"VOLT" not in cpu_frame or b"CPU CORES" not in cpu_frame or
+                b"VOLT" not in cpu_frame or b"CPU POWER" not in cpu_frame or
+                b"CPU CORES" not in cpu_frame or b"IOD / SOC" not in cpu_frame or
                 b"VCORE" not in cpu_frame
             ):
-                fail("telemetry", "ryzen_smu present but TEMP/PWR/VOLT or CPU CORES/VCORE missing")
+                fail("telemetry", "ryzen_smu present but TEMP/PWR/VOLT or CPU POWER/CPU CORES/IOD / SOC/VCORE missing")
                 return
             ok("telemetry", "expanded CPU detail renders TCTL/TCCD1 + CCD-grouped cores")
             s.key(b"\x1b")

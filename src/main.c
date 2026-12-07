@@ -184,19 +184,26 @@ static int cmd_status(hw_state_t *hw)
                    dash_if(v1, sizeof(v1), hw->cpu_temp), tlim);
     }
     if (hw->cpu_pkg_mw >= 0 || hw->cpu_vdd_mv > 0) {
-        char sp[24] = "--", sc[24] = "--", ss[24] = "--", vc[24] = "", vs[24] = "";
+        char sp[24] = "--", sc[24] = "--", cs[32] = "", ss[24] = "--", vc[24] = "", vs[24] = "";
         if (hw->cpu_pkg_mw >= 0)
             snprintf(sp, sizeof(sp), "%.1f W", hw->cpu_pkg_mw / 1000.0);
         if (hw->cpu_cores_mw >= 0)
             snprintf(sc, sizeof(sc), "%.1f W", hw->cpu_cores_mw / 1000.0);
+        if (hw->cpu_core_sum_mw >= 0)
+            snprintf(cs, sizeof(cs), " (cores %.1f W)", hw->cpu_core_sum_mw / 1000.0);
         if (hw->cpu_soc_mw >= 0)
             snprintf(ss, sizeof(ss), "%.1f W", hw->cpu_soc_mw / 1000.0);
         if (hw->cpu_vdd_mv > 0)
             snprintf(vc, sizeof(vc), " @ %.3f V", hw->cpu_vdd_mv / 1000.0);
         if (hw->cpu_soc_mv > 0)
             snprintf(vs, sizeof(vs), " @ %.3f V", hw->cpu_soc_mv / 1000.0);
-        printf("  CPU SMU        : pkg %s · cores %s%s · SoC %s%s\n",
-               sp, sc, vc, ss, vs);
+        if (hw->cpu_iod_mw >= 0 && hw->cpu_misc_mw > 0)
+            printf("  CPU SMU        : pkg %s · cpu %s%s%s · IOD %.1f W (SoC %s%s · Misc %.1f W)\n",
+                   sp, sc, vc, cs, hw->cpu_iod_mw / 1000.0, ss, vs,
+                   hw->cpu_misc_mw / 1000.0);
+        else
+            printf("  CPU SMU        : pkg %s · cpu %s%s%s · SoC %s%s\n",
+                   sp, sc, vc, cs, ss, vs);
     }
     printf("  GPU temp       : %s °C (nvidia-smi)\n", dash_if(v2, sizeof(v2), hw->gpu_temp));
     printf("  CPU clock      : %d MHz (limit %d MHz)\n", hw->cpu_mhz_cur, hw->cpu_mhz_limit);

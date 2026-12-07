@@ -89,6 +89,8 @@ typedef struct {
     int pkg_mw;             /* SOCKET_POWER, mW (-1 unknown) */
     int cores_mw;           /* VDDCR_VDD (CPU cores rail), mW (-1 unknown) */
     int soc_mw;             /* VDDCR_SOC (SoC / I/O die / iGPU rail), mW (-1) */
+    int misc_mw;            /* VDDCR_MISC (I/O die misc rail), mW (-1) */
+    int iod_mw;             /* total I/O die (SOC + MISC + VDDIO/PHY), mW (-1) */
     int vdd_mv;             /* VDDCR_VDD rail voltage, mV (-1 unknown) */
     int soc_mv;             /* VDDCR_SOC rail voltage, mV (-1 unknown) */
     int spl_w;              /* STAPM_LIMIT / SPL, W (-1 unknown) */
@@ -307,8 +309,11 @@ typedef struct hw_state {
     bool has_core_pwr;            /* true when at least one core_pwr_mw >= 0 */
     bool has_core_volt;           /* true when at least one core_volt_mv >= 0 */
     int cpu_pkg_mw;               /* ryzen_smu SOCKET_POWER, mW (-1 unknown) */
-    int cpu_cores_mw;             /* ryzen_smu VDDCR_VDD (CPU cores), mW (-1) */
+    int cpu_cores_mw;             /* ryzen_smu VDDCR_VDD (CPU rail), mW (-1) */
+    int cpu_core_sum_mw;          /* sum of present core_pwr_mw[], mW (-1) */
     int cpu_soc_mw;               /* ryzen_smu VDDCR_SOC (SoC/iGPU), mW (-1) */
+    int cpu_misc_mw;              /* ryzen_smu VDDCR_MISC (IOD misc), mW (-1) */
+    int cpu_iod_mw;               /* ryzen_smu total IOD (SOC+MISC+VDDIO), mW (-1) */
     int cpu_vdd_mv;               /* ryzen_smu VDDCR_VDD rail voltage, mV (-1) */
     int cpu_soc_mv;               /* ryzen_smu VDDCR_SOC rail voltage, mV (-1) */
     unsigned ryzen_smu_pm_ver;    /* ryzen_smu pm_table_version, 0 when absent */
@@ -535,6 +540,10 @@ int hw_armoury_read(const char *attr, char *out, size_t n);
 
 /* hwmon path lookup by name (e.g. "k10temp"). 0 on success. */
 int hw_hwmon_path(const char *name, char *out, size_t n);
+
+/* Sum of valid (>= 0) per-core power readings across present physical cores
+ * in mW, or -1 when no core reports valid power. Pure, unit-tested. */
+int hw_core_pwr_sum_mw(const int *core_pwr_mw, int core_n);
 
 /* Effective whole-APU package power (CPU + iGPU + SoC + misc) in mW, or -1
  * when unknown. Prefers ryzen_smu SOCKET_POWER (hw->cpu_pkg_mw, 32-bit float

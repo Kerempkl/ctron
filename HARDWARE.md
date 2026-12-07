@@ -157,10 +157,11 @@ Notes:
     `ryzen_smu` DKMS module is loaded
     (`/sys/kernel/ryzen_smu_drv/pm_table`, mode 0444, strictly
     version-gated — `0x00540208`: `0x000`/`0x008`/`0x010` live `SPL`/`FPPT`/`SPPT`
-    limits, `0x028` `THM_LIMIT_CORE` Tctl ceiling, `0x050` `VDDCR_VDD` CPU
-    cores W, `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU W, `0x068` `SOCKET_POWER`
-    package W, `0x0bc`/`0x0d0` `VDDCR_VDD`/`VDDCR_SOC` rail voltages,
-    `0x4a8` `CORE_POWER[16]`, `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
+    limits, `0x028` `THM_LIMIT_CORE` Tctl ceiling, `0x050` `VDDCR_VDD` direct
+    CPU rail W (cores + L3/uncore), `0x054` `VDDCR_SOC` SoC/iGPU W, `0x058`
+    `VDDCR_MISC` I/O-die misc W (`0x054..0x064` total `IOD / SOC` = `SOCKET_POWER
+    - VDDCR_VDD`), `0x068` `SOCKET_POWER` package W, `0x0bc`/`0x0d0`
+    `VDDCR_VDD`/`VDDCR_SOC` rail voltages, `0x4a8` `CORE_POWER[16]` (sum = `CPU CORES`), `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
     all live-verified on ASUS TUF A-series (Dragon Range) via
     core-pinned load tests; unsupported versions or absent module omit
     the `TEMP`/`PWR`/`VOLT` columns and rail rows honestly); per-core ceilings from
@@ -403,10 +404,11 @@ Notlar:
     `ryzen_smu` DKMS modülü yüklüyse
     (`/sys/kernel/ryzen_smu_drv/pm_table`, 0444 izniyle, kesin sürüm
     kapılı — `0x00540208`: `0x000`/`0x008`/`0x010` canlı `SPL`/`FPPT`/`SPPT`
-    limitleri, `0x028` `THM_LIMIT_CORE` Tctl tavanı, `0x050` `VDDCR_VDD` CPU
-    çekirdek W, `0x054` `VDDCR_SOC` SoC/I/O-die + iGPU W, `0x068` `SOCKET_POWER`
-    toplam paket W, `0x0bc`/`0x0d0` `VDDCR_VDD`/`VDDCR_SOC` ray voltajları,
-    `0x4a8` `CORE_POWER[16]`, `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
+    limitleri, `0x028` `THM_LIMIT_CORE` Tctl tavanı, `0x050` `VDDCR_VDD` doğrudan
+    CPU rayı W (çekirdek + L3/uncore), `0x054` `VDDCR_SOC` SoC/iGPU W, `0x058`
+    `VDDCR_MISC` I/O-die misc W (`0x054..0x064` toplam `IOD / SOC` = `SOCKET_POWER
+    - VDDCR_VDD`), `0x068` `SOCKET_POWER` toplam paket W, `0x0bc`/`0x0d0`
+    `VDDCR_VDD`/`VDDCR_SOC` ray voltajları, `0x4a8` `CORE_POWER[16]` (toplam = `CPU CORES`), `0x4e8` `CORE_VOLTAGE[16]`, `0x528` `CORE_TEMP[16]`,
     tümü ASUS TUF A-series (Dragon Range) üzerinde çekirdek-sabitli
     yük testiyle canlı doğrulandı; desteklenmeyen sürümde veya modül
     yokken `TEMP`/`PWR`/`VOLT` sütunları ve ray satırları dürüstçe gizlenir);

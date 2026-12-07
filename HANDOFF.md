@@ -5,7 +5,28 @@
 
 ---
 
-## Latest session — 2026-12-07 (Fix `APU PPT` 65.535 W `uint16_t` wraparound on Raphael / Dragon Range)
+## Latest session — 2026-12-07 (Telemetry CPU `power`/`performance` split, direct `CPU POWER`, total `IOD / SOC` & monolithic test guide)
+
+**Antigravity / ASUS TUF A-series** — reorganized `5 Telemetry` → `CPU` (`detail_cpu`) readability, added direct `CPU POWER` (`VDDCR_VDD`) and full chiplet I/O Die power (`IOD / SOC` + `VDDCR_MISC` breakdown), polished monolithic single-die display, and authored a standalone tester guide for monolithic AMD APUs:
+
+- **CPU Telemetry reorganization + I/O Die (`IOD / SOC` & `VDDCR_MISC`) (`src/hw.{h,c}`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/telem.h`, `src/ui/panel_telem_full.c`, `src/main.c`, `tests/`, `scripts/tui_smoke.py`):**
+  - Verified live on `0x00540208` that `SOCKET_POWER (0x068) == VDDCR_VDD (0x050) + VDDCR_SOC (0x054) + VDDCR_MISC (0x058, verified == 0x0f0 == 0x0e8 * 0x0ec) + 0x05c (VDDIO) + 0x060 (1.0 W) + 0x064 (0.2 W)` to `0.0000 W` (`VDDCR_MISC` alone pulls `5.2–5.5 W`, exceeding `VDDCR_SOC` under low SoC states).
+  - Parsed `misc_mw` (`0x058`) and `iod_mw` (`0x054..0x064`) in `hw_parse_ryzen_smu_pm()`, added pure, unit-tested `hw_core_pwr_sum_mw()` (`hw->cpu_core_sum_mw`, matching `CCD1 W + CCD2 W`), and added `TS_CPU_PWR_MW` + `TS_CPU_IOD_MW`.
+  - Split `── performance & power ──` into two dedicated, top-down sections:
+    - `── power ──`: `APU PPT` (`SOCKET_POWER` / `amdgpu` fallback) → `CPU POWER` (`VDDCR_VDD` direct CPU rail) → `CPU CORES` (`Σ CORE_POWER`) → `IOD / SOC` (total I/O Die so `CPU POWER + IOD / SOC == APU PPT`) → `VCORE` (`VDDCR_VDD` V).
+    - `── performance ──`: `CLOCK`, `AVG UTIL`, `BUSIEST`, `LOAD 1M`, `PSI CPU`.
+  - Surfaced `SoC …W @ …V · Misc …W` breakdown in `── hardware ──` and `IOD … W (SoC … · Misc …)` in `--status` `CPU SMU`, hid `1 CCD` in `── hardware ──` on monolithic single-L3 CPUs without `Tccd*`, and reordered the overview `CPU` card cleanly.
+  - Updated `tests/test_hw_parse.c`, `tests/test_sysfs_mock.c`, and `scripts/tui_smoke.py`.
+- **Monolithic APU comparison runbook ([docs/monolithic-telemetry-test.md](docs/monolithic-telemetry-test.md)):**
+  - Authored a self-contained, 100% read-only Turkish field-test guide for external testers with monolithic AMD Ryzen laptops: automated CPU idle/all-core/pinned-core capture (`ctron-monolit-cpu.txt`), active iGPU/VCN/VRAM/GTT/DPM/`pm_table` capture (`ctron-monolit-igpu.txt`), and TUI checklist — all embedded bash/python blocks live-tested cleanly (`bash -euo pipefail`, zero errors).
+- **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, and UBSan+LSan (`CFLAGS`/`LDFLAGS` via env): 0 warnings, `make test` green; `clang --analyze` 0 findings on all 5 modified units; `make check-version`, `make check-help`, `make comptest` (3 × 63/63), `make tuitest-offline` (18/18), and live `make tuitest` (`telemetry` + visual `48×140` frame check) PASS.
+- **Next:** compare returned monolithic capture reports (`ctron-monolit-cpu.txt` / `ctron-monolit-igpu.txt`) against the chiplet reference, add verified monolithic `pm_table` offsets (incl. `VDDCR_GFX` if present), and implement the unified `TELEMETRY · iGPU` upgrade.
+
+Signed: **Antigravity** — Telemetry CPU `power`/`performance` split, `IOD / SOC` + `VDDCR_MISC`, monolithic polish, and monolithic APU test guide.
+
+---
+
+## Previous session — 2026-12-07 (Fix `APU PPT` 65.535 W `uint16_t` wraparound on Raphael / Dragon Range)
 
 **Antigravity / ASUS TUF A-series** — user reported a contradiction in `5 Telemetry`: `APU PPT` (whole-APU CPU + iGPU package power) maxed out at `~65 W` while `CPU CORES` (`VDDCR_VDD`) reached `100 W`.
 

@@ -665,6 +665,7 @@ int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
     if (!out)
         return -1;
     out->pkg_mw = out->cores_mw = out->soc_mw = -1;
+    out->misc_mw = out->iod_mw = -1;
     out->vdd_mv = out->soc_mv = -1;
     out->spl_w = out->sppt_w = out->fppt_w = out->tctl_lim_c = -1;
     out->valid_temps = out->valid_pwrs = out->valid_volts = 0;
@@ -685,9 +686,26 @@ int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
 
     out->cores_mw = pm_read_w_mw(pm, 0x050u, 500.0f);
     out->soc_mw   = pm_read_w_mw(pm, 0x054u, 200.0f);
+    out->misc_mw  = pm_read_w_mw(pm, 0x058u, 200.0f);
     out->pkg_mw   = pm_read_w_mw(pm, 0x068u, 500.0f);
     out->vdd_mv   = pm_read_v_mv(pm, 0x0bcu);
     out->soc_mv   = pm_read_v_mv(pm, 0x0d0u);
+
+    /* Total I/O Die power (0x054..0x064: VDDCR_SOC + VDDCR_MISC + VDDIO/PHY
+     * + fixed small rails; verified exact sum == SOCKET_POWER - VDDCR_VDD to
+     * 0.0000 W on Dragon Range 0x00540208). */
+    {
+        int r5c = pm_read_w_mw(pm, 0x05cu, 100.0f);
+        int r60 = pm_read_w_mw(pm, 0x060u, 100.0f);
+        int r64 = pm_read_w_mw(pm, 0x064u, 100.0f);
+        if (out->soc_mw >= 0 && out->misc_mw >= 0 &&
+            r5c >= 0 && r60 >= 0 && r64 >= 0)
+            out->iod_mw = out->soc_mw + out->misc_mw + r5c + r60 + r64;
+        else if (out->soc_mw >= 0 && out->misc_mw >= 0)
+            out->iod_mw = out->soc_mw + out->misc_mw;
+        else if (out->soc_mw >= 0)
+            out->iod_mw = out->soc_mw;
+    }
 
     for (int i = 0; i < 16; i++) {
         int pw = pm_read_w_mw(pm, 0x4a8u + (size_t)i * sizeof(float), 100.0f);
@@ -728,6 +746,22 @@ int hw_parse_ryzen_smu_core_temps(unsigned ver, const unsigned char *pm,
             valid++;
     }
     return valid;
+}
+
+int hw_core_pwr_sum_mw(const int *core_pwr_mw, int core_n)
+{
+    if (!core_pwr_mw || core_n <= 0)
+        return -1;
+    int n = core_n < HW_CPU_MAX ? core_n : HW_CPU_MAX;
+    long sum = 0;
+    int seen = 0;
+    for (int i = 0; i < n; i++) {
+        if (core_pwr_mw[i] >= 0) {
+            sum += core_pwr_mw[i];
+            seen++;
+        }
+    }
+    return seen > 0 ? (int)sum : -1;
 }
 
 int hw_apu_ppt_mw(const hw_state_t *hw)

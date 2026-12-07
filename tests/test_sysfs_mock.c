@@ -673,6 +673,8 @@ static void build_mock_tuf(const char *root, bool with_armoury, bool with_smu)
         pm_put_f(pm, 0x028u, 85.0f);   /* Tctl limit */
         pm_put_f(pm, 0x050u, 28.5f);   /* VDDCR_VDD W */
         pm_put_f(pm, 0x054u, 9.2f);    /* VDDCR_SOC W */
+        pm_put_f(pm, 0x058u, 3.1f);    /* VDDCR_MISC W */
+        pm_put_f(pm, 0x05cu, 1.2f);    /* VDDIO_MEM W */
         pm_put_f(pm, 0x068u, 42.0f);   /* SOCKET_POWER W */
         pm_put_f(pm, 0x0bcu, 1.180f);  /* VDDCR_VDD V */
         pm_put_f(pm, 0x0d0u, 1.050f);  /* VDDCR_SOC V */
@@ -717,7 +719,10 @@ static void check_mock_sysfs_read_and_renumber(void)
           hw.cpu_temp_lim == 85,
           "mock_rd: live ryzen_smu PPT + Tctl limits");
     CHECK(hw.cpu_pkg_mw == 42000 && hw.cpu_cores_mw == 28500 &&
-          hw.cpu_soc_mw == 9200 && hw.cpu_vdd_mv == 1180 && hw.cpu_soc_mv == 1050,
+          hw.cpu_core_sum_mw == 30000 &&
+          hw.cpu_soc_mw == 9200 && hw.cpu_misc_mw == 3100 &&
+          hw.cpu_iod_mw == 13500 &&
+          hw.cpu_vdd_mv == 1180 && hw.cpu_soc_mv == 1050,
           "mock_rd: ryzen_smu power & voltage rails");
     CHECK(hw.cpu_n == 8 && hw.core_n == 4 && hw.ccd_n == 2 && !hw.topo_odd,
           "mock_rd: 2-CCD 4c/8t topology");

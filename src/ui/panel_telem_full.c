@@ -165,22 +165,22 @@ static const chartdef_t CD_CPU[] = {
       "Tctl — CPU die temperature (hottest sensor)", ZN_TEMP, -1, NULL },
     { "clock", U_MHZ, TS_CPU_MHZ,
       "thread-0 live frequency (sampled cpu)", ZN_NONE, -1, NULL },
-    { "load", U_LOAD, TS_CPU_LOAD,
-      "1-min load average (runnable tasks)", ZN_NONE, -1, NULL },
     /* mirrored from the iGPU section: the same ring, no second
      * storage — watching a CPU test wants the package power beside */
     { "APU PPT", U_W, TS_IGPU_MW,
      "whole-APU package power: CPU + iGPU", ZN_NONE, -1, NULL },
+    /* mean beside the max: overall fill vs the hottest core; unknown
+     * cores are skipped, so the priming poll reads -- not 0 */
+    { "avg", U_PCT, TS_CPU_AVG_UTIL,
+     "mean core utilisation (physical cores, SMT merged)", ZN_UTIL, -1, NULL },
     /* the per-core table below is a NOW snapshot with no stats by
      * design (16 cores x min/avg/max x 2 modes would bury the page);
      * the time dimension of "how busy do the cores get" lives here,
      * in one ordinary series with the usual window/since stats */
     { "busiest", U_PCT, TS_BUSIEST_UTIL,
      "highest single-core utilisation (busiest thread)", ZN_UTIL, -1, NULL },
-    /* mean beside the max: overall fill vs the hottest core; unknown
-     * cores are skipped, so the priming poll reads -- not 0 */
-    { "avg", U_PCT, TS_CPU_AVG_UTIL,
-     "mean core utilisation (physical cores, SMT merged)", ZN_UTIL, -1, NULL },
+    { "load", U_LOAD, TS_CPU_LOAD,
+      "1-min load average (runnable tasks)", ZN_NONE, -1, NULL },
     /* PSI: the stall signal utilisation cannot show — a runqueue full
      * of IO-waiters reads 0% busy. No invented alarm thresholds: the
      * number itself is the signal, colour would cry wolf at 1 % */
@@ -188,9 +188,9 @@ static const chartdef_t CD_CPU[] = {
      "% of the last 10 s some task stalled on CPU (psi some)",
      ZN_NONE, -1, NULL },
 };
-/* Expanded CPU detail page series: split into Thermals (package Tctl +
- * per-CCD Tccd1/Tccd2) and Performance & Power so the thermal hierarchy
- * leads the page while leaving the 8-card overview grid untouched. */
+/* Expanded CPU detail page series: split cleanly into Thermals, Power
+ * (whole APU -> direct CPU rail -> pure core sum -> SoC+iGPU -> Vcore)
+ * and Performance so related metrics read together at a glance. */
 static const chartdef_t CD_CPU_THERM[] = {
     { "Tctl", U_TEMP, TS_CPU_TEMP,
       "package control temperature (k10temp hottest sensor)", ZN_TEMP, -1, NULL },
@@ -199,17 +199,25 @@ static const chartdef_t CD_CPU_THERM[] = {
     { "Tccd2", U_TEMP, TS_CPU_CCD2,
       "CCD2 die temperature (k10temp)", ZN_TEMP, -1, NULL },
 };
+static const chartdef_t CD_CPU_PWR[] = {
+    { "APU PPT", U_W, TS_IGPU_MW,
+      "whole-APU package power: CPU + I/O die (SoC + iGPU + misc)",
+      ZN_NONE, -1, NULL },
+    { "CPU power", U_W, TS_CPU_PWR_MW,
+      "direct CPU power rail (ryzen_smu VDDCR_VDD: cores + L3/uncore)",
+      ZN_NONE, -1, NULL },
+    { "CPU cores", U_W, TS_CPU_CORES_MW,
+      "CPU cores only (sum of per-core CORE_POWER = CCD1 + CCD2)",
+      ZN_NONE, -1, NULL },
+    { "IOD / SoC", U_W, TS_CPU_IOD_MW,
+      "I/O die total power (VDDCR_SOC + VDDCR_MISC + VDDIO/PHY)",
+      ZN_NONE, -1, NULL },
+    { "Vcore", U_VOLT, TS_CPU_VOLT_MV,
+      "CPU rail voltage (ryzen_smu VDDCR_VDD)", ZN_VOLT, -1, NULL },
+};
 static const chartdef_t CD_CPU_PERF[] = {
     { "clock", U_MHZ, TS_CPU_MHZ,
       "thread-0 live frequency (sampled cpu)", ZN_NONE, -1, NULL },
-    { "APU PPT", U_W, TS_IGPU_MW,
-      "whole-APU package power: CPU + iGPU + SoC", ZN_NONE, -1, NULL },
-    { "CPU cores", U_W, TS_CPU_CORES_MW,
-      "CPU cores power rail (ryzen_smu VDDCR_VDD)", ZN_NONE, -1, NULL },
-    { "Vcore", U_VOLT, TS_CPU_VOLT_MV,
-      "CPU cores rail voltage (ryzen_smu VDDCR_VDD)", ZN_VOLT, -1, NULL },
-    { "SoC+iGPU", U_W, TS_CPU_SOC_MW,
-      "SoC / I/O die + iGPU power rail (ryzen_smu VDDCR_SOC)", ZN_NONE, -1, NULL },
     { "avg util", U_PCT, TS_CPU_AVG_UTIL,
       "mean core utilisation (physical cores, SMT merged)", ZN_UTIL, -1, NULL },
     { "busiest", U_PCT, TS_BUSIEST_UTIL,
@@ -1292,37 +1300,50 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         telem_count(TS_CPU_CCD2) > 0 || hw->ccd_n >= 2)
         therm[nt++] = &CD_CPU_THERM[2];
 
-    bool has_smu_pwr = (hw->cpu_cores_mw >= 0 || hw->cpu_soc_mw >= 0 ||
-                        telem_count(TS_CPU_CORES_MW) > 0 ||
-                        telem_count(TS_CPU_SOC_MW) > 0);
+    bool has_smu_vdd = (hw->cpu_cores_mw >= 0 || telem_count(TS_CPU_PWR_MW) > 0);
+    bool has_smu_cores = (hw->cpu_core_sum_mw >= 0 ||
+                          telem_count(TS_CPU_CORES_MW) > 0);
+    bool has_smu_iod = (hw->cpu_iod_mw >= 0 || hw->cpu_soc_mw >= 0 ||
+                        telem_count(TS_CPU_IOD_MW) > 0);
+    bool has_smu_pwr = (has_smu_vdd || has_smu_cores || has_smu_iod);
     bool has_smu_volt = (hw->cpu_vdd_mv > 0 || telem_count(TS_CPU_VOLT_MV) > 0);
-    /* Build the Performance & Power rows: include ryzen_smu CPU CORES, VCORE,
-     * and SOC+IGPU rails whenever available; on shorter heights drop APU PPT
-     * / SoC+iGPU first so all physical cores always fit without clipping. */
-    const chartdef_t *perf[10];
-    int np = 0;
-    for (int i = 0; i < CD_COUNT(CD_CPU_PERF); i++) {
-        int sidx = CD_CPU_PERF[i].sidx;
-        if (sidx == TS_CPU_CORES_MW) {
-            if (!has_smu_pwr)
+    /* Build the Power block (top-down: whole APU -> direct CPU rail -> pure
+     * core sum -> total I/O die -> Vcore). On shorter terminals drop secondary
+     * rows in priority order so the per-CCD core table always fits cleanly. */
+    const chartdef_t *pwr[6];
+    int npwr = 0;
+    bool shown_apu_ppt = false;
+    for (int i = 0; i < CD_COUNT(CD_CPU_PWR); i++) {
+        int sidx = CD_CPU_PWR[i].sidx;
+        if (sidx == TS_IGPU_MW) {
+            if (has_smu_vdd && avail < 26)
+                continue;
+            shown_apu_ppt = true;
+        } else if (sidx == TS_CPU_PWR_MW) {
+            if (!has_smu_vdd)
+                continue;
+        } else if (sidx == TS_CPU_CORES_MW) {
+            if (!has_smu_cores || avail < 28)
+                continue;
+        } else if (sidx == TS_CPU_IOD_MW) {
+            if (!has_smu_iod || avail < 30)
                 continue;
         } else if (sidx == TS_CPU_VOLT_MV) {
-            if (!has_smu_volt || avail < 19)
+            if (!has_smu_volt || avail < 22)
                 continue;
-        } else if (sidx == TS_CPU_SOC_MW) {
-            if (!has_smu_pwr || avail < 20)
-                continue;
-        } else if (sidx == TS_IGPU_MW && has_smu_pwr &&
-                   avail < (has_smu_volt ? 29 : 18)) {
-            continue;
         }
-        perf[np++] = &CD_CPU_PERF[i];
+        pwr[npwr++] = &CD_CPU_PWR[i];
     }
 
+    const chartdef_t *perf[6];
+    int np = 0;
+    for (int i = 0; i < CD_COUNT(CD_CPU_PERF); i++)
+        perf[np++] = &CD_CPU_PERF[i];
+
     bool show_stats = (avail >= 20);
-    bool show_hw = (avail >= 22);
-    bool show_seps = (avail >= 24);
-    bool spaced = (avail >= 37);
+    bool show_hw = (avail >= 23);
+    bool show_seps = (avail >= 25);
+    bool spaced = (avail >= 40);
 
     int y = r->y + 1;
     int used = 0;
@@ -1365,9 +1386,24 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         used++;
     }
 
-    /* 2. Performance & Power */
+    /* 2. Power & Voltage */
+    if (npwr > 0) {
+        if (show_seps && used < avail) {
+            dt_sep(n, x, y, w, "power");
+            y++;
+            used++;
+        }
+        for (int i = 0; i < npwr && used < avail; i++, y++, used++)
+            stat_row(n, x, y, pwr[i], pwr[i]->sidx, pwr[i]->label, ce);
+        if (spaced && used < avail) {
+            y++;
+            used++;
+        }
+    }
+
+    /* 3. Performance */
     if (show_seps && used < avail) {
-        dt_sep(n, x, y, w, "performance & power");
+        dt_sep(n, x, y, w, "performance");
         y++;
         used++;
     }
@@ -1378,7 +1414,7 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         used++;
     }
 
-    /* 3. Hardware & Limits (trimmed so full per-CCD core table always fits) */
+    /* 4. Hardware & Limits (trimmed so full per-CCD core table always fits) */
     int want_cores = hw->core_n > 0 ? (hw->ccd_n == 2 ? 10 : 6) : 0;
     int hw_budget = avail - used - want_cores;
     if (show_hw && hw_budget >= 2 && used < avail) {
@@ -1389,9 +1425,16 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             snprintf(topo, sizeof topo, "%dc", hw->core_n);
         else
             snprintf(topo, sizeof topo, "%dt", hw->cpu_n);
-        snprintf(l0, sizeof l0, " %.64s · %s · %d CCD · EPP %s · boost %s",
-                 hw->cpu[0] ? hw->cpu : "CPU", topo, hw->ccd_n,
-                 hw_epp_name(hw->epp), hw->cpu_boost ? "on" : "off");
+        bool show_ccd = (hw->ccd_n > 1 || hw->cpu_temp_ccd1 >= 0 ||
+                         hw->cpu_temp_ccd1_mc > 0);
+        if (show_ccd)
+            snprintf(l0, sizeof l0, " %.64s · %s · %d CCD · EPP %s · boost %s",
+                     hw->cpu[0] ? hw->cpu : "CPU", topo, hw->ccd_n,
+                     hw_epp_name(hw->epp), hw->cpu_boost ? "on" : "off");
+        else
+            snprintf(l0, sizeof l0, " %.64s · %s · EPP %s · boost %s",
+                     hw->cpu[0] ? hw->cpu : "CPU", topo,
+                     hw_epp_name(hw->epp), hw->cpu_boost ? "on" : "off");
 
         fmt_int(fc, sizeof fc, "", hw->rpm_cpu);
         fmt_int(fg, sizeof fg, "", hw->rpm_gpu);
@@ -1412,26 +1455,33 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         }
         char ld[64];
         if (hw->load1 >= 0 && hw->load5 >= 0 && hw->load15 >= 0)
-            snprintf(ld, sizeof ld, "load 1/5/15m: %.2f / %.2f / %.2f",
+            snprintf(ld, sizeof ld, "load %.2f/%.2f/%.2f",
                      hw->load1, hw->load5, hw->load15);
         else if (hw->load1 >= 0)
-            snprintf(ld, sizeof ld, "load 1m: %.2f", hw->load1);
+            snprintf(ld, sizeof ld, "load %.2f", hw->load1);
         else
             snprintf(ld, sizeof ld, "load --");
         char tlim[40] = "";
         if (hw->cpu_temp_lim > 0)
-            snprintf(tlim, sizeof tlim, " · Tctl lim %d°C", hw->cpu_temp_lim);
+            snprintf(tlim, sizeof tlim, " · Tctl %d°C", hw->cpu_temp_lim);
         else if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
-            snprintf(tlim, sizeof tlim, " · Tctl lim %d°C (set)", hw->cpu_temp_set_c);
-        char socv[24] = "";
-        if (hw->cpu_soc_mv > 0)
-            snprintf(socv, sizeof socv, " · SoC %.3f V", hw->cpu_soc_mv / 1000.0);
-        if (hw->cpu_pkg_mw >= 0)
-            snprintf(l1, sizeof l1, " %s%s · SMU pkg %.1f W%s · fans %s/%s rpm · %s",
+            snprintf(tlim, sizeof tlim, " · Tctl %d°C (set)", hw->cpu_temp_set_c);
+        char socv[64] = "";
+        if (hw->cpu_soc_mw >= 0 && hw->cpu_soc_mv > 0 && hw->cpu_misc_mw >= 0)
+            snprintf(socv, sizeof socv, " · SoC %.1fW/%.3fV · Misc %.1fW",
+                     hw->cpu_soc_mw / 1000.0, hw->cpu_soc_mv / 1000.0,
+                     hw->cpu_misc_mw / 1000.0);
+        else if (hw->cpu_soc_mw >= 0 && hw->cpu_soc_mv > 0)
+            snprintf(socv, sizeof socv, " · SoC %.1fW/%.3fV",
+                     hw->cpu_soc_mw / 1000.0, hw->cpu_soc_mv / 1000.0);
+        else if (hw->cpu_soc_mv > 0)
+            snprintf(socv, sizeof socv, " · SoC %.3fV", hw->cpu_soc_mv / 1000.0);
+        if (!shown_apu_ppt && hw->cpu_pkg_mw >= 0)
+            snprintf(l1, sizeof l1, " %s%s · SMU pkg %.1fW%s · fans %s/%s · %s",
                      ppt, tlim, hw->cpu_pkg_mw / 1000.0, socv, fc, fg, ld);
         else
-            snprintf(l1, sizeof l1, " %s%s · fans %s/%s rpm · %s",
-                     ppt, tlim, fc, fg, ld);
+            snprintf(l1, sizeof l1, " %s%s%s · fans %s/%s · %s",
+                     ppt, tlim, socv, fc, fg, ld);
 
         int clo = 0, chi = 0, at_max = 0, seen = 0;
         for (int i = 0; i < hw->cpu_n; i++) {
@@ -1506,7 +1556,7 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             char n0[144];
             if (hw->has_core_temp && hw->has_core_pwr)
                 snprintf(n0, sizeof n0,
-                         " Tctl/Tccd = k10temp · per-core TEMP/PWR + CPU CORES/SOC = ryzen_smu (0x%06x)",
+                         " Tctl/Tccd = k10temp · per-core TEMP/PWR/VOLT + rails = ryzen_smu (0x%06x)",
                          hw->ryzen_smu_pm_ver);
             else if (hw->has_core_temp)
                 snprintf(n0, sizeof n0,
@@ -1523,8 +1573,8 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             ui_putln(n, x, y, w,
                      has_smu_pwr
                          ? (hw->cpu_pkg_mw >= 0
-                                ? " APU PPT = SMU pkg · CPU CORES = VDDCR_VDD · SOC+IGPU = VDDCR_SOC · CAP = scaling_max"
-                                : " APU PPT = amdgpu pkg · CPU CORES = VDDCR_VDD · SOC+IGPU = VDDCR_SOC · CAP = scaling_max")
+                                ? " APU PPT = SMU pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO"
+                                : " APU PPT = amdgpu pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO")
                          : " APU PPT = CPU+iGPU package · PSI = 10 s CPU stall % · CAP = scaling_max",
                      pal->muted, false);
         }
@@ -2037,7 +2087,10 @@ void telem_poll(hw_state_t *hw, long now_ms)
                                                      : (double)hw->cpu_temp_ccd1);
     telem_push(TS_CPU_CCD2, hw->cpu_temp_ccd2_mc > 0 ? hw->cpu_temp_ccd2_mc / 1000.0
                                                      : (double)hw->cpu_temp_ccd2);
-    telem_push(TS_CPU_CORES_MW, hw->cpu_cores_mw);
+    telem_push(TS_CPU_PWR_MW, hw->cpu_cores_mw);
+    telem_push(TS_CPU_CORES_MW, hw->cpu_core_sum_mw);
+    telem_push(TS_CPU_IOD_MW,
+               hw->cpu_iod_mw >= 0 ? hw->cpu_iod_mw : hw->cpu_soc_mw);
     telem_push(TS_CPU_SOC_MW, hw->cpu_soc_mw);
     telem_push(TS_CPU_VOLT_MV, hw->cpu_vdd_mv > 0 ? hw->cpu_vdd_mv : -1);
     telem_push(TS_CPU_MHZ, hw->cpu_mhz_cur);

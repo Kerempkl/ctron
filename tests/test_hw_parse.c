@@ -352,8 +352,12 @@ static void check_telem(void)
           "telem ccd1 key");
     CHECK(telem_key(TS_CPU_CCD2) && !strcmp(telem_key(TS_CPU_CCD2), "cpu_ccd2_temp"),
           "telem ccd2 key");
+    CHECK(telem_key(TS_CPU_PWR_MW) && !strcmp(telem_key(TS_CPU_PWR_MW), "cpu_pwr_mw"),
+          "telem cpu_pwr_mw key");
     CHECK(telem_key(TS_CPU_CORES_MW) && !strcmp(telem_key(TS_CPU_CORES_MW), "cpu_cores_mw"),
           "telem cpu_cores_mw key");
+    CHECK(telem_key(TS_CPU_IOD_MW) && !strcmp(telem_key(TS_CPU_IOD_MW), "cpu_iod_mw"),
+          "telem cpu_iod_mw key");
     CHECK(telem_key(TS_CPU_SOC_MW) && !strcmp(telem_key(TS_CPU_SOC_MW), "cpu_soc_mw"),
           "telem cpu_soc_mw key");
     telem_push(TS_CPU_CCD1, 82.5);
@@ -960,6 +964,33 @@ static void check_smu_native_cputemp_and_volt(void)
         apu.cpu_pkg_mw = 0;
         CHECK(hw_apu_ppt_mw(&apu) == 0,
               "hw_apu_ppt_mw: honest 0 mW from SMU wins over stale igpu_mw");
+
+        int cp[4] = { 6000, -1, 5500, 0 };
+        int all_unk[2] = { -1, -1 };
+        CHECK(hw_core_pwr_sum_mw(NULL, 4) == -1 &&
+              hw_core_pwr_sum_mw(cp, 0) == -1 &&
+              hw_core_pwr_sum_mw(all_unk, 2) == -1,
+              "hw_core_pwr_sum_mw: NULL/empty/all-unknown return -1");
+        CHECK(hw_core_pwr_sum_mw(cp, 4) == 11500,
+              "hw_core_pwr_sum_mw: sums valid cores and skips -1");
+
+        /* Verify VDDCR_MISC (0x058) and total IOD sum (0x054..0x064) */
+        unsigned char pm[0x580];
+        memset(pm, 0, sizeof pm);
+        float f;
+        f = 30.0f; memcpy(pm + 0x050, &f, 4);
+        f = 12.0f; memcpy(pm + 0x054, &f, 4);
+        f = 5.5f;  memcpy(pm + 0x058, &f, 4);
+        f = 3.3f;  memcpy(pm + 0x05c, &f, 4);
+        f = 1.0f;  memcpy(pm + 0x060, &f, 4);
+        f = 0.2f;  memcpy(pm + 0x064, &f, 4);
+        f = 52.0f; memcpy(pm + 0x068, &f, 4);
+        hw_smu_pm_t parsed;
+        CHECK(hw_parse_ryzen_smu_pm(0x00540208u, pm, sizeof pm, &parsed) == 0 &&
+              parsed.pkg_mw == 52000 && parsed.cores_mw == 30000 &&
+              parsed.soc_mw == 12000 && parsed.misc_mw == 5500 &&
+              parsed.iod_mw == 22000,
+              "hw_parse_ryzen_smu_pm: parses VDDCR_MISC and total IOD sum");
     }
 
     profile_delete("cool85");
