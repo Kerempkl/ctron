@@ -54,30 +54,30 @@ kimliği v2 tamamlandı):
     `make check-version`, `make check-help`, `make comptest`,
     `make tuitest-offline`), ardından büyük UI/control/profile modül
     bölünmeleri + küçük hijyen & `.clang-format`/`.editorconfig`.
-- **`v0.17.0` (Intel CPU, Birleşik Hibrit Topoloji & `PL1/PL2/PL3` Yeniden Adlandırması) — TASARIM ONAYLANDI:**
+- **`v0.17.0` (Intel CPU, Birleşik Hibrit Topoloji & `PL1/PL2/PL3` Yeniden Adlandırması) — FAZ A TAMAMLANDI, FAZ B SIRADA:**
   Tam teknik şartname: [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
-  - **Faz A (Temel Intel + Hibrit CPU & Temiz Yeniden Adlandırma):**
+  - **Faz A (Temel Intel + Hibrit CPU & Temiz Yeniden Adlandırma) — TAMAMLANDI:**
     `hw_cpu_vendor_t` (`vendor_id`), `coretemp` (`Package id 0` + `temp*_label`
     glob ile `Core <id>` → ham `core_sysfs_id[i]` root'suz per-core sıcaklık
-    + `TjMax`/`temp*_max`), `intel_pstate/no_turbo` (ters mantık) ve
-    `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN`; birleşik hibrit topoloji motoru
-    (`cpu_mhz_core_max[]`, Intel `P`/`E`/`LP-E` + AMD `Zen`/`Zen-c` ≥ %15
-    tavan ayrımı, `(core_kind, l3_domain)` grupları, sembolik `grp_tok[][]`
-    korumalı `# topo:` v3); kırıcı temiz yeniden adlandırma (`--pl`,
+    + `TjMax`/`temp*_max`), `intel_pstate/no_turbo` (ters mantık +
+    `contrib/ctron.tmpfiles.conf`) ve `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN`;
+    birleşik hibrit topoloji motoru (`cpu_mhz_core_max[]`, Intel `P`/`E`/`LP-E`
+    + AMD `Zen`/`Zen-c` ≥ %15 tavan ayrımı, `(core_kind, l3_domain)` grupları,
+    sembolik `grp_tok[][]` korumalı `# topo:` v3, hybrid-aware tavan
+    doğrulama ve UI etiketleri); 2-limit `asus-armoury` (`PL1/PL2` + canlı
+    `current_value` geri okuma) ve `panel_workspace`/`modes`/`settings`/`profile`
+    `pl_n == 2` uyumu; kırıcı temiz yeniden adlandırma (`--pl`,
     `--freq group <ad|n> <mhz>`, `--doctor`/`--status --json` + `--csv`
-    vendor-bağımsız şema, `modes.c`/`settings.c` uyumu, `man/ctron.1` ve
-    3 tamamlama) + 5 hermetik `CTRON_SYSFS_ROOT` profili.
-  - **Faz B (Intel Güç Kontrolü, Enerji Telemetrisi, `TCC Offset` & iGPU):**
-    `ut_read_u64()` (64-bit RAPL `µJ`/`µW` okuma), `asus-armoury` 2-limit
-    (`PL1/PL2` + canlı `current_value` geri okuma), `HW_PL_INTEL_RAPL`
-    (`intel-rapl:0` MSR + `intel-rapl-mmio:0` MMIO `constraint_*_name`
-    eşlemeli yazma/doğrulama + MSR kilit biti / `thermald` tespiti),
-    `panel_workspace`/`modes`/`settings`/`profile` `pl_n == 2` uyumu,
-    `intel-rapl` `energy_uj` wrap-around korumalı watt telemetrisi (`0400`
-    CVE-2020-8694 uyumlu, poll'da sıfır `sudo`), mainline `TCC Offset`
-    `--cpu-temp` (ham `/dev/cpu/*/msr` yok), PCI `0x8086` `i915`/`xe` iGPU
-    saati ve `contrib/` (`tmpfiles.d`/`udev`/`sudoers`) + `SECURITY.md`
-    güncellemeleri.
+    vendor-bağımsız şema, `man/ctron.1` ve 3 tamamlama) + 5 hermetik
+    `CTRON_SYSFS_ROOT` profili ve offline hibrit TUI smoke testleri.
+  - **Faz B (Intel Güç Kontrolü, Enerji Telemetrisi, `TCC Offset` & iGPU) — SIRADA:**
+    `HW_PL_INTEL_RAPL` (`intel-rapl:0` MSR + `intel-rapl-mmio:0` MMIO
+    `constraint_*_name` eşlemeli yazma/doğrulama + MSR kilit biti /
+    `thermald` tespiti), `intel-rapl` `energy_uj` wrap-around korumalı watt
+    telemetrisi (`0400` CVE-2020-8694 uyumlu, poll'da sıfır `sudo`), mainline
+    `TCC Offset` `--cpu-temp` (ham `/dev/cpu/*/msr` yok), PCI `0x8086`
+    `i915`/`xe` iGPU saati ve `contrib/` (`tmpfiles.d`/`udev`/`sudoers`) +
+    `SECURITY.md` güncellemeleri.
 
 ## Açık saha ve aday maddeler
 

@@ -34,31 +34,32 @@ int profile_set_note(const char *name, const char *note);
 
 void profile_capture_line(const hw_state_t *hw, char *out, size_t n);
 
-#define PROFILE_CCD_MAX 16
+#define PROFILE_GRP_MAX 16
 
 /* Parsed snapshot model used for inspection, live diff, and interactive
  * in-TUI editing. Sentinel values (-1 / 0 / "") mean "omitted from .ctr
  * (leave hardware untouched when applied)".
  *
- * Three-tier CPU ceiling representation (v2):
+ * Three-tier CPU ceiling representation (v3):
  *   1. freq      : aggregate ceiling across every thread (>0 MHz)
- *   2. ccd_*     : per-CCD ceiling (`freq = ccd <g> <mhz>`, 0-based)
+ *   2. grp_*     : per-group ceiling (`freq = group <tok> <mhz>`)
  *   3. core_*    : physical-core override (`freq = core <cpu-id> <mhz>`,
  *                  canonical primary thread id; SMT sibling expands on apply)
- *   Apply order is always aggregate -> ccd -> core (most specific wins). */
+ *   Apply order is always aggregate -> group -> core (most specific wins). */
 typedef struct {
     char profile[16];                /* "" omitted */
     char epp[24];                    /* "" omitted */
     int cpu_boost;                   /* -1 omitted, 0 off, 1 on */
     int freq;                        /* 0 omitted, >0 all-core MHz */
-    int ccd_n;                       /* per-CCD overrides count */
-    int ccd_ids[PROFILE_CCD_MAX];
-    int ccd_mhz[PROFILE_CCD_MAX];
+    int grp_n;                       /* per-group overrides count */
+    char grp_tok[PROFILE_GRP_MAX][16]; /* symbolic token: p, e, lpe, zen, zenc, ccd0, 0... */
+    int grp_mhz[PROFILE_GRP_MAX];
     int core_n;                      /* per-core overrides count */
     int core_ids[HW_CPU_MAX];
     int core_mhz[HW_CPU_MAX];
-    int ppt_off;                     /* -1 omitted, 1 limits removed */
-    int ppt_spl, ppt_sppt, ppt_fppt; /* 0 omitted, >0 W */
+    int pl_off;                      /* -1 omitted, 1 limits removed */
+    int pl_n;                        /* 0 omitted, 2 (PL1,PL2) or 3 (PL1,PL2,PL3) */
+    int pl1, pl2, pl3;               /* 0 omitted, >0 W */
     int cpu_temp;                    /* 0 omitted, 60..95 °C (Tctl ceiling) */
     int gpu_clock;                   /* -1 omitted, 0 reset, >0 MHz */
     int panel_od;                    /* -1 omitted, 0 off, 1 on */
@@ -78,12 +79,12 @@ typedef struct {
 
 void profile_meta_init(profile_meta_t *m);
 void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m);
-/* Pure: fold compatible per-core overrides into CCD + canonical-core tiers,
- * strip overrides equal to their effective parent tier (`ccd ?: freq`), and
- * stamp `m->topo` from `hw`. Leaves `m` untouched if any absent `ccd`/`core`
+/* Pure: fold compatible per-core overrides into group + canonical-core tiers,
+ * strip overrides equal to their effective parent tier (`group ?: freq`), and
+ * stamp `m->topo` from `hw`. Leaves `m` untouched if any absent `group`/`core`
  * entry or `# topo:` mismatch exists against `hw`. */
 void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m);
-/* Pure: true when `m` carries an absent `ccd` or `core` rule or a `# topo:`
+/* Pure: true when `m` carries an absent `group` or `core` rule or a `# topo:`
  * mismatch (with `core_n > 0`) against `hw` (`hw->cpu_n > 0`). */
 bool profile_freq_incompatible(const hw_state_t *hw, const profile_meta_t *m,
                                char *reason, size_t rlen);
@@ -109,7 +110,7 @@ int profile_aura_split(const char *aura, char *eff, size_t effn,
 bool profile_aura_differs(const hw_state_t *hw, const char *aura);
 
 /* Pure: apply CPU-ceiling rules to a snapshot model — "<mhz>", "core
- * <cpu-id> <mhz>" (its SMT sibling too), "ccd <n> <mhz>", "max" or
+ * <cpu-id> <mhz>" (its SMT sibling too), "group <name|n> <mhz>", "max" or
  * "clear" (drop the per-core list); several may be joined by ',' or
  * ';'. Everything is validated before anything is stored, so a bad rule
  * leaves *m untouched. 0 on success, -1 with a reason in err. */

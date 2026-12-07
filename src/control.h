@@ -47,24 +47,25 @@ bool ctrl_thermal_qos_latched(int req_khz, int info_khz,
 /* ---- power ------------------------------------------------------------ */
 
 /* Watts. Values are clamped to the resolved limits; invariant
- * fppt >= sppt >= spl is enforced. Returns true ONLY when BIOS
- * (asus-armoury) explicitly exposed all three max_value attributes
- * (safe for ctrl_ppt_off); false means generic clamp ceilings were used. */
-bool ctrl_ppt_limits(const hw_state_t *hw,
-                     int *spl_min, int *spl_max,
-                     int *sppt_min, int *sppt_max,
-                     int *fppt_min, int *fppt_max);
-/* Clamp each value into its window, then enforce fppt >= sppt >= spl —
+ * pl3 >= pl2 >= pl1 (or pl2 >= pl1 when hw->pl_n == 2) is enforced.
+ * Returns true ONLY when BIOS (asus-armoury) explicitly exposed all
+ * active max_value attributes (safe for ctrl_pl_off); false means
+ * generic clamp ceilings were used. */
+bool ctrl_pl_limits(const hw_state_t *hw,
+                    int *pl1_min, int *pl1_max,
+                    int *pl2_min, int *pl2_max,
+                    int *pl3_min, int *pl3_max);
+/* Clamp each value into its window, then enforce pl1 <= pl2 [<= pl3] —
  * exactly what the write path will do. Shared with the POWER staging
  * so what is staged is what gets written. */
-void ctrl_ppt_order(int *spl, int *sppt, int *fppt,
-                    int smin, int smax, int pmin, int pmax,
-                    int fmin, int fmax);
-int ctrl_set_ppt(hw_state_t *hw, int spl, int sppt, int fppt);
+void ctrl_pl_order(int pl_n, int *pl1, int *pl2, int *pl3,
+                   int smin, int smax, int pmin, int pmax,
+                   int fmin, int fmax);
+int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3);
 /* Remove the watt limits (write the platform maxima, remembering the
  * current values) and put them back afterwards. */
-int ctrl_ppt_off(hw_state_t *hw);
-int ctrl_ppt_restore(hw_state_t *hw);
+int ctrl_pl_off(hw_state_t *hw);
+int ctrl_pl_restore(hw_state_t *hw);
 /* Pure: the ryzenadj invocation for a watt triple (W in, mW out) as an
  * argv vector — no shell string anywhere. SECURITY INVARIANT: fixed
  * flag order, integers only — SPL→STAPM (-a), SPPT→SLOW (-c),

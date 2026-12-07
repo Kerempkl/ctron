@@ -24,27 +24,32 @@
 #include "util.h"
 #include "display/display.h"
 
-static void check_ppt_order(void)
+static void check_pl_order(void)
 {
-    /* staging SPL above the others pulls the chain up, like the write */
-    int spl = 80, sppt = 60, fppt = 60;
-    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
-    CHECK(spl == 80 && sppt == 80 && fppt == 80, "order pulls up");
+    /* staging PL1 above the others pulls the chain up, like the write */
+    int pl1 = 80, pl2 = 60, pl3 = 60;
+    ctrl_pl_order(3, &pl1, &pl2, &pl3, 15, 90, 35, 120, 35, 120);
+    CHECK(pl1 == 80 && pl2 == 80 && pl3 == 80, "order pulls up");
 
     /* out-of-window values clamp to the firmware limits */
-    spl = 5; sppt = 60; fppt = 200;
-    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
-    CHECK(spl == 15 && sppt == 60 && fppt == 120, "clamp to limits");
+    pl1 = 5; pl2 = 60; pl3 = 200;
+    ctrl_pl_order(3, &pl1, &pl2, &pl3, 15, 90, 35, 120, 35, 120);
+    CHECK(pl1 == 15 && pl2 == 60 && pl3 == 120, "clamp to limits");
 
     /* clamping happens before ordering: the chain stays sorted */
-    spl = 45; sppt = 30; fppt = 20;
-    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
-    CHECK(spl == 45 && sppt == 45 && fppt == 45, "clamp then order");
+    pl1 = 45; pl2 = 30; pl3 = 20;
+    ctrl_pl_order(3, &pl1, &pl2, &pl3, 15, 90, 35, 120, 35, 120);
+    CHECK(pl1 == 45 && pl2 == 45 && pl3 == 45, "clamp then order");
 
     /* an ordered triple inside the windows passes untouched */
-    spl = 45; sppt = 55; fppt = 55;
-    ctrl_ppt_order(&spl, &sppt, &fppt, 15, 90, 35, 120, 35, 120);
-    CHECK(spl == 45 && sppt == 55 && fppt == 55, "ordered stays");
+    pl1 = 45; pl2 = 55; pl3 = 55;
+    ctrl_pl_order(3, &pl1, &pl2, &pl3, 15, 90, 35, 120, 35, 120);
+    CHECK(pl1 == 45 && pl2 == 55 && pl3 == 55, "ordered stays");
+
+    /* 2-limit (Intel PL1/PL2) leaves pl3 untouched and enforces pl1 <= pl2 */
+    pl1 = 75; pl2 = 50; pl3 = -1;
+    ctrl_pl_order(2, &pl1, &pl2, &pl3, 15, 90, 35, 120, 0, 0);
+    CHECK(pl1 == 75 && pl2 == 75 && pl3 == -1, "2-limit order pulls pl2 up and leaves pl3=-1");
 }
 
 static void check_ppt_ryzen_argv(void)
@@ -94,29 +99,30 @@ static void check_no_sudo(void)
 
     hw_state_t hw;
     memset(&hw, 0, sizeof(hw));
-    hw.ppt_mode = HW_PPT_RYZENADJ;
+    hw.pl_n = 3;
+    hw.pl_mode = HW_PL_RYZENADJ;
     hw.has_nvidia_smi = true;
     hw.gpu_mhz_max = 2400;
 
-    CHECK(ctrl_set_ppt(&hw, 45, 55, 55) != 0, "no-sudo blocks ryzenadj ppt");
+    CHECK(ctrl_set_pl(&hw, 45, 55, 55) != 0, "no-sudo blocks ryzenadj pl");
     CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
-          "no-sudo ppt logs honest reason");
+          "no-sudo pl logs honest reason");
 
     {
         int smin, smax, pmin, pmax, fmin, fmax;
-        bool bios_lim = ctrl_ppt_limits(&hw, &smin, &smax, &pmin, &pmax,
-                                        &fmin, &fmax);
+        bool bios_lim = ctrl_pl_limits(&hw, &smin, &smax, &pmin, &pmax,
+                                       &fmin, &fmax);
         char perr[128] = "";
-        CHECK(ctrl_ppt_off(&hw) != 0, "ctrl_ppt_off blocked");
+        CHECK(ctrl_pl_off(&hw) != 0, "ctrl_pl_off blocked");
         if (bios_lim) {
             CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
-                  "no-sudo ppt_off logs honest reason");
+                  "no-sudo pl_off logs honest reason");
         } else {
             CHECK(strstr(ut_log_get(0), "BIOS exposes no safe maxima") != NULL,
-                  "ppt_off refuses without BIOS max_value");
-            CHECK(cmd_validate(&hw, "ppt", "off", perr, sizeof(perr)) != 0 &&
+                  "pl_off refuses without BIOS max_value");
+            CHECK(cmd_validate(&hw, "pl", "off", perr, sizeof(perr)) != 0 &&
                       strstr(perr, "BIOS exposes no safe maxima") != NULL,
-                  "dry-run ppt off refuses without BIOS max_value");
+                  "dry-run pl off refuses without BIOS max_value");
         }
     }
 
@@ -163,9 +169,10 @@ static void check_no_sudo(void)
         dhw.panel_od = true;
         dhw.cpu_boost = false;
         dhw.gpu_clock_lock = 1800;
-        dhw.ppt_spl = 60;
-        dhw.ppt_sppt = 75;
-        dhw.ppt_fppt = 75;
+        dhw.pl_n = 3;
+        dhw.pl1 = 60;
+        dhw.pl2 = 75;
+        dhw.pl3 = 75;
         dhw.cpu_mhz_limit = 4200;
         dhw.bat_limit = 80;
         fan_default(&dhw.fan_cpu);
@@ -182,7 +189,7 @@ static void check_no_sudo(void)
                   cmd_validate(&dhw, "gpu-clock", "reset", derr, sizeof(derr)) == 0 &&
                   cmd_validate(&dhw, "gpu-clock", "50", derr, sizeof(derr)) != 0,
               "cmd_validate gpu-clock bounds");
-        CHECK(mode_dry_run(&dhw, "profile quiet, epp power, ppt B60, gpu-clock 1800",
+        CHECK(mode_dry_run(&dhw, "profile quiet, epp power, pl B60, gpu-clock 1800",
                            NULL, derr, sizeof(derr)) == 0,
               "mode_dry_run accepts valid multi-step mode");
         CHECK(mode_dry_run(&dhw, "profile quiet, hz 99999",
@@ -199,15 +206,15 @@ static void check_no_sudo(void)
         CHECK(strstr(ebody, "panel-od = on\n") != NULL &&
                   strstr(ebody, "cpu-boost = off\n") != NULL &&
                   strstr(ebody, "gpu-clock = 1800\n") != NULL &&
-                  strstr(ebody, "ppt = 60,75,75\n") != NULL,
-              "ext export includes panel-od/cpu-boost/gpu-clock/ppt");
+                  strstr(ebody, "pl = 60,75,75\n") != NULL,
+              "ext export includes panel-od/cpu-boost/gpu-clock/pl");
         CHECK(profile_dry_run("ext", &dhw, NULL, derr, sizeof(derr)) == 0,
               "profile_dry_run passes on extended snapshot");
 
         profile_meta_t em;
         CHECK(profile_meta_parse("ext", &em) == 0 &&
                   em.panel_od == 1 && em.cpu_boost == 0 &&
-                  em.gpu_clock == 1800 && em.ppt_spl == 60,
+                  em.gpu_clock == 1800 && em.pl1 == 60,
               "ext meta parse captures new fields");
         char ediff[192];
         profile_meta_diff(&dhw, &em, ediff, sizeof(ediff));
@@ -215,26 +222,26 @@ static void check_no_sudo(void)
         dhw.panel_od = false;
         dhw.cpu_boost = true;
         dhw.gpu_clock_lock = 0;
-        dhw.ppt_spl = 45;
+        dhw.pl1 = 45;
         profile_meta_diff(&dhw, &em, ediff, sizeof(ediff));
         CHECK(strstr(ediff, "panel-od") != NULL &&
                   strstr(ediff, "cpu-boost") != NULL &&
                   strstr(ediff, "gpu-clock") != NULL &&
-                  strstr(ediff, "ppt") != NULL,
+                  strstr(ediff, "pl") != NULL,
               "ext diff detects all 4 new fields");
-        /* stale live PPT (-1) must NOT produce a false PPT diff */
-        dhw.ppt_spl = -1;
+        /* stale live PL (-1) must NOT produce a false PL diff */
+        dhw.pl1 = -1;
         profile_meta_diff(&dhw, &em, ediff, sizeof(ediff));
-        CHECK(strstr(ediff, "ppt") == NULL, "stale live PPT omitted from diff");
+        CHECK(strstr(ediff, "pl") == NULL, "stale live PL omitted from diff");
 
-        /* export with stale PPT (-1) & unlocked GPU (0) must NOT write them */
+        /* export with stale PL (-1) & unlocked GPU (0) must NOT write them */
         CHECK(profile_export("stale", &dhw) == 0, "stale export");
         char spth[460], sbody[2048] = {0};
         snprintf(spth, sizeof(spth), "%s/profiles/stale.ctr", tmpx);
         CHECK(ut_read_file_all(spth, sbody, sizeof(sbody)) == 0, "stale read");
-        CHECK(strstr(sbody, "ppt =") == NULL &&
+        CHECK(strstr(sbody, "pl =") == NULL &&
                   strstr(sbody, "gpu-clock =") == NULL,
-              "stale PPT and unlocked GPU omitted on export");
+              "stale PL and unlocked GPU omitted on export");
 
         unlink(epth);
         unlink(spth);
@@ -254,23 +261,37 @@ static void check_no_sudo(void)
     g_prefs.write_pref = saved;
 }
 
-static void check_ppt_on_honesty(void)
+static void check_pl_on_honesty(void)
 {
-    /* "ppt on" restores only what ctron applied earlier this boot: with
+    /* "pl on" restores only what ctron applied earlier this boot: with
      * nothing saved it must refuse — with the same verdict for --dry-run
-     * and the real write (both reach cmd_ppt before any hardware door) */
+     * and the real write (both reach cmd_pl before any hardware door) */
     hw_state_t hw;
     memset(&hw, 0, sizeof(hw));
+    hw.pl_n = 3;
     char err[192] = "";
-    CHECK(cmd_validate(&hw, "ppt", "on", err, sizeof(err)) != 0 &&
+    CHECK(cmd_validate(&hw, "pl", "on", err, sizeof(err)) != 0 &&
               strstr(err, "nothing to restore") != NULL,
-          "ppt on refuses without same-boot values");
-    hw.ppt_saved_spl = 45;
-    hw.ppt_saved_sppt = 55;
-    hw.ppt_saved_fppt = 55;
+          "pl on refuses without same-boot values");
+    hw.pl_saved_1 = 45;
+    hw.pl_saved_2 = 55;
+    hw.pl_saved_3 = 55;
     err[0] = '\0';
-    CHECK(cmd_validate(&hw, "ppt", "on", err, sizeof(err)) == 0,
-          "ppt on validates with saved values");
+    CHECK(cmd_validate(&hw, "pl", "on", err, sizeof(err)) == 0,
+          "pl on validates with saved values");
+
+    /* Strict 2-vs-3 arity check: 3-limit host rejects 2 values; 2-limit host rejects 3 */
+    CHECK(cmd_validate(&hw, "pl", "45,55,55", err, sizeof(err)) == 0,
+          "3-limit host accepts PL1,PL2,PL3");
+    CHECK(cmd_validate(&hw, "pl", "45,55", err, sizeof(err)) != 0 &&
+              strstr(err, "3 limits") != NULL,
+          "3-limit host rejects 2-value PL1,PL2");
+    hw.pl_n = 2;
+    CHECK(cmd_validate(&hw, "pl", "45,55", err, sizeof(err)) == 0,
+          "2-limit host accepts PL1,PL2");
+    CHECK(cmd_validate(&hw, "pl", "45,55,55", err, sizeof(err)) != 0 &&
+              strstr(err, "2 limits") != NULL,
+          "2-limit host rejects 3-value PL1,PL2,PL3");
 }
 
 static void check_epp_boost_and_thermal_qos(void)
@@ -434,6 +455,7 @@ static void build_mock_tuf(const char *root, bool with_armoury, bool with_smu)
                    "ASUS TUF Gaming A-series TUF001_TUF001\n");
     mock_write_str(root, "/proc/cpuinfo",
                    "processor\t: 0\n"
+                   "vendor_id\t: AuthenticAMD\n"
                    "model name\t: AMD Ryzen Mobile Processor with Radeon Graphics\n");
     mock_write_str(root, "/proc/sys/kernel/random/boot_id",
                    "11111111-2222-3333-4444-555555555555\n");
@@ -760,18 +782,20 @@ static void check_mock_sysfs_read_and_renumber(void)
     CHECK(strstr(hw.cpu, "Ryzen Mobile Processor") != NULL, "mock_rd: /proc/cpuinfo");
     CHECK(!hw.has_asusctl && !hw.has_nvidia_smi && hw.has_kbd_led && hw.has_fan_curve,
           "mock_rd: host daemons disabled, mock sysfs capabilities detected");
-    CHECK(hw.ppt_mode == HW_PPT_RYZEN_SMU && hw.smu_limits_live,
-          "mock_rd: ryzen_smu PPT mode resolved");
-    CHECK(hw.ppt_spl == 60 && hw.ppt_sppt == 75 && hw.ppt_fppt == 80 &&
+    CHECK(hw.cpu_vendor == HW_CPU_AMD && hw.cpu_temp_src == HW_TEMP_K10TEMP,
+          "mock_rd: AuthenticAMD + k10temp detected");
+    CHECK(hw.pl_mode == HW_PL_RYZEN_SMU && hw.pl_limits_live && hw.pl_n == 3,
+          "mock_rd: ryzen_smu PL mode resolved");
+    CHECK(hw.pl1 == 60 && hw.pl2 == 75 && hw.pl3 == 80 &&
           hw.cpu_temp_lim == 85,
-          "mock_rd: live ryzen_smu PPT + Tctl limits");
+          "mock_rd: live ryzen_smu PL1/2/3 + Tctl limits");
     CHECK(hw.cpu_pkg_mw == 42000 && hw.cpu_cores_mw == 28500 &&
           hw.cpu_core_sum_mw == 30000 &&
           hw.cpu_soc_mw == 9200 && hw.cpu_misc_mw == 3100 &&
           hw.cpu_iod_mw == 13500 &&
           hw.cpu_vdd_mv == 1180 && hw.cpu_soc_mv == 1050,
           "mock_rd: ryzen_smu power & voltage rails");
-    CHECK(hw.cpu_n == 8 && hw.core_n == 4 && hw.ccd_n == 2 && !hw.topo_odd,
+    CHECK(hw.cpu_n == 8 && hw.core_n == 4 && hw.grp_n == 2 && !hw.topo_odd,
           "mock_rd: 2-CCD 4c/8t topology");
     {
         char fp[64];
@@ -882,7 +906,7 @@ static void check_mock_sysfs_read_and_renumber(void)
         /* First refresh drops stale hwmon0 and read_telem_extras immediately
          * re-probes hwmon9 + Tccd channels; second refresh reads new Tctl. */
         hw_refresh_fast(&hw);
-        CHECK(strcmp(hw.paths.k10temp, "/sys/class/hwmon/hwmon9") == 0 &&
+        CHECK(strcmp(hw.paths.cpu_temp, "/sys/class/hwmon/hwmon9") == 0 &&
               strcmp(hw.paths.battery, "/sys/class/power_supply/BAT0") == 0 &&
               strcmp(hw.paths.amdgpu_dev, "/sys/class/drm/card1/device/") == 0 &&
               hw.cpu_temp_ccd1_mc == 66500 && hw.cpu_temp_ccd2_mc == 61200,
@@ -960,7 +984,7 @@ static void check_sys_path_edges(void)
               hw.pd_n == 2 && hw.pd_in_mw == 65000 &&
               hw.net_n == 1 && strcmp(hw.net_if[0], "wlan0") == 0,
               "sys_deep: >270-byte CTRON_SYSFS_ROOT reads all sensors cleanly");
-        CHECK(strcmp(hw.paths.k10temp, "/sys/class/hwmon/hwmon0") == 0 &&
+        CHECK(strcmp(hw.paths.cpu_temp, "/sys/class/hwmon/hwmon0") == 0 &&
               strcmp(hw.paths.battery, "/sys/class/power_supply/BAT0") == 0 &&
               strcmp(hw.paths.amdgpu_dev, "/sys/class/drm/card1/device/") == 0,
               "sys_deep: cached paths stay canonical /sys/...");
@@ -1013,7 +1037,8 @@ static void check_mock_sysfs_control_and_cmds(void)
     hw_state_t hw;
     hw_init(&hw);
     hw_refresh_live(&hw);
-    CHECK(hw.ppt_mode == HW_PPT_ARMOURY, "mock_wr: armoury PPT mode detected");
+    CHECK(hw.pl_mode == HW_PL_ARMOURY && hw.pl_n == 3,
+          "mock_wr: armoury 3-limit PL mode detected");
 
     /* 1. Direct control.c write + read-back chain across all sysfs domains */
     char buf[128] = {0};
@@ -1078,17 +1103,17 @@ static void check_mock_sysfs_control_and_cmds(void)
           ut_read_int("/sys/class/leds/asus::kbd_backlight/brightness") == 2,
           "mock_wr: ctrl_set_kbd med");
 
-    /* PPT write + off via asus-armoury */
-    CHECK(ctrl_set_ppt(&hw, 50, 65, 80) == 0 &&
+    /* PL write + off via asus-armoury */
+    CHECK(ctrl_set_pl(&hw, 50, 65, 80) == 0 &&
           ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 50 &&
           ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 65 &&
           ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/current_value") == 80,
-          "mock_wr: ctrl_set_ppt via asus-armoury");
-    CHECK(ctrl_ppt_off(&hw) == 0 && hw.ppt_off &&
+          "mock_wr: ctrl_set_pl via asus-armoury");
+    CHECK(ctrl_pl_off(&hw) == 0 && hw.pl_off &&
           ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 100 &&
           ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 115 &&
           ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/current_value") == 135,
-          "mock_wr: ctrl_ppt_off writes BIOS maxima");
+          "mock_wr: ctrl_pl_off writes BIOS maxima");
 
     /* Fan curve write + read-back verification */
     fan_from_csv(&hw.fan_cpu, "35,45,55,65,75,82,90,98", "30,60,90,125,160,195,230,255");
@@ -1110,10 +1135,10 @@ static void check_mock_sysfs_control_and_cmds(void)
           ut_read_int("/sys/devices/system/cpu/cpu2/cpufreq/scaling_max_freq") == 4000000 &&
           ut_read_int("/sys/devices/system/cpu/cpu6/cpufreq/scaling_max_freq") == 4000000,
           "mock_wr: cmd_run freq core expands SMT sibling");
-    CHECK(cmd_run(&hw, "freq", "ccd 0 3600", err, sizeof err) == 0 &&
+    CHECK(cmd_run(&hw, "freq", "group ccd0 3600", err, sizeof err) == 0 &&
           ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 3600000 &&
           ut_read_int("/sys/devices/system/cpu/cpu5/cpufreq/scaling_max_freq") == 3600000,
-          "mock_wr: cmd_run freq ccd writes whole CCD");
+          "mock_wr: cmd_run freq group ccd0 writes whole CCD");
 
     hw_refresh_live(&hw);
     CHECK(profile_export("baseline", &hw) == 0, "mock_wr: snapshot export baseline");
@@ -1161,14 +1186,401 @@ static void check_mock_sysfs_control_and_cmds(void)
     mock_rm_rf(cfg);
 }
 
+/* Helper: minimal procfs + platform stubs shared by the 4 hybrid mock profiles */
+static void mock_write_common_stubs(const char *root, const char *model,
+                                    const char *vendor_id, const char *cpu_name,
+                                    int n_cpus)
+{
+    char buf[2048];
+    mock_write_str(root, "/sys/devices/virtual/dmi/id/sys_vendor",
+                   "ASUSTeK COMPUTER INC.\n");
+    snprintf(buf, sizeof buf, "%s\n", model);
+    mock_write_str(root, "/sys/devices/virtual/dmi/id/product_name", buf);
+    snprintf(buf, sizeof buf,
+             "processor\t: 0\nvendor_id\t: %s\nmodel name\t: %s\n",
+             vendor_id, cpu_name);
+    mock_write_str(root, "/proc/cpuinfo", buf);
+    mock_write_str(root, "/proc/sys/kernel/random/boot_id",
+                   "22222222-3333-4444-5555-666666666666\n");
+    mock_write_str(root, "/proc/loadavg", "0.50 0.40 0.30 1/200 42\n");
+    mock_write_str(root, "/proc/meminfo",
+                   "MemTotal:       16384000 kB\n"
+                   "MemAvailable:   12288000 kB\n");
+    int pos = snprintf(buf, sizeof buf, "cpu  1000 0 500 8500 0 0 0 0 0 0\n");
+    for (int i = 0; i < n_cpus && pos < (int)sizeof(buf) - 48; i++)
+        pos += snprintf(buf + pos, sizeof(buf) - (size_t)pos,
+                        "cpu%d 100 0 50 850 0 0 0 0\n", i);
+    mock_write_str(root, "/proc/stat", buf);
+    snprintf(buf, sizeof buf, "0-%d\n", n_cpus - 1);
+    mock_write_str(root, "/sys/devices/system/cpu/present", buf);
+    mock_write_str(root, "/sys/firmware/acpi/platform_profile", "balanced\n");
+}
+
+static void check_mock_hybrid_profiles(void)
+{
+    char err[192] = "";
+    char fp[64] = "";
+
+    /* Profile 2: AMD Strix Point (24t/12c/4Z+8Zc, 2 L3 domains, 5100/3300 MHz) */
+    {
+        char tmpl[] = "/tmp/ctron-strix-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "strix: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming A14 FA401WV",
+                                    "AuthenticAMD", "AMD Ryzen AI 9 HX 370", 24);
+            mock_write_str(root, "/sys/devices/system/cpu/cpufreq/boost", "1\n");
+            for (int id = 0; id < 24; id++) {
+                char rel[160], val[32];
+                int phys = id % 12;
+                int maxk = (phys < 4) ? 5100000 : 3300000;
+                const char *l3 = (phys < 4) ? "0-3,12-15\n" : "4-11,16-23\n";
+                snprintf(val, sizeof val, "%d\n", maxk);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", id);
+                mock_write_str(root, rel, "400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/amd_pstate_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", id);
+                mock_write_str(root, rel, "2400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver", id);
+                mock_write_str(root, rel, "amd-pstate-epp\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", id);
+                mock_write_str(root, rel, "powersave\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference", id);
+                mock_write_str(root, rel, "balance_performance\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/boost", id);
+                mock_write_str(root, rel, "1\n");
+                snprintf(val, sizeof val, "%d,%d\n", phys, phys + 12);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", id);
+                mock_write_str(root, rel, val);
+                snprintf(val, sizeof val, "%d\n", phys);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/core_id", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/level", id);
+                mock_write_str(root, rel, "3\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", id);
+                mock_write_str(root, rel, l3);
+            }
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "k10temp\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_input", "59000\n");
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            hw_refresh_live(&hw);
+            hw_topology_fingerprint(&hw, fp, sizeof fp);
+            CHECK(hw.cpu_vendor == HW_CPU_AMD && hw.core_n == 12 && hw.grp_n == 2 &&
+                  hw.grp_kind[0] == HW_CORE_ZEN && hw.grp_kind[1] == HW_CORE_ZENC &&
+                  !strcmp(hw.grp_tok[0], "zen") && !strcmp(hw.grp_tok[1], "zenc") &&
+                  !strcmp(fp, "24t/12c/4Z+8Zc") && hw.cpu_mhz_max == 5100 &&
+                  hw.cpu_mhz_core_max[4] == 3300,
+                  "strix: 4Z+8Zc topology, per-core max (5100/3300), fingerprint");
+            /* Global --freq 5100 must clamp Zen5c cores to 3300 and verify cleanly */
+            CHECK(cmd_run(&hw, "freq", "5100", err, sizeof err) == 0 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 5100000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq") == 3300000,
+                  "strix: global freq 5100 clamps Zen5c to 3300 and verifies ok");
+            CHECK(cmd_run(&hw, "freq", "group zenc 2800", err, sizeof err) == 0 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 5100000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq") == 2800000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu16/cpufreq/scaling_max_freq") == 2800000,
+                  "strix: freq group zenc 2800 caps Zen5c cores+siblings only");
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+
+    /* Profile 3: AMD Phoenix 2 (12t/6c/2Z+4Zc, SINGLE shared L3, 4900/3500 MHz) */
+    {
+        char tmpl[] = "/tmp/ctron-phx2-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "phoenix2: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming A15 FA506",
+                                    "AuthenticAMD", "AMD Ryzen 5 8540U", 12);
+            mock_write_str(root, "/sys/devices/system/cpu/cpufreq/boost", "1\n");
+            for (int id = 0; id < 12; id++) {
+                char rel[160], val[32];
+                int phys = id % 6;
+                int maxk = (phys < 2) ? 4900000 : 3500000;
+                snprintf(val, sizeof val, "%d\n", maxk);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", id);
+                mock_write_str(root, rel, "400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", id);
+                mock_write_str(root, rel, "2200000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver", id);
+                mock_write_str(root, rel, "amd-pstate-epp\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", id);
+                mock_write_str(root, rel, "powersave\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference", id);
+                mock_write_str(root, rel, "balance_performance\n");
+                snprintf(val, sizeof val, "%d,%d\n", phys, phys + 6);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", id);
+                mock_write_str(root, rel, val);
+                snprintf(val, sizeof val, "%d\n", phys);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/core_id", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/level", id);
+                mock_write_str(root, rel, "3\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", id);
+                mock_write_str(root, rel, "0-11\n");
+            }
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "k10temp\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_input", "55000\n");
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            hw_refresh_live(&hw);
+            hw_topology_fingerprint(&hw, fp, sizeof fp);
+            CHECK(hw.core_n == 6 && hw.grp_n == 2 &&
+                  hw.grp_kind[0] == HW_CORE_ZEN && hw.grp_kind[1] == HW_CORE_ZENC &&
+                  !strcmp(fp, "12t/6c/2Z+4Zc"),
+                  "phoenix2: splits ZEN/ZEN-C despite single shared L3");
+            CHECK(cmd_run(&hw, "freq", "group zenc 3000", err, sizeof err) == 0 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu2/cpufreq/scaling_max_freq") == 3000000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu8/cpufreq/scaling_max_freq") == 3000000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 4900000,
+                  "phoenix2: freq group zenc 3000 verified");
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+
+    /* Profile 4: Intel Raptor Lake (20t/14c/6P+8E/adj, gapped core_id coretemp,
+     *            no_turbo, epp=default, 2-limit armoury PL1/PL2) */
+    {
+        char tmpl[] = "/tmp/ctron-raptor-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "raptor: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming F16 FX607",
+                                    "GenuineIntel", "13th Gen Intel(R) Core(TM) i7-13650HX", 20);
+            mock_write_str(root, "/sys/devices/cpu_core/cpus", "0-11\n");
+            mock_write_str(root, "/sys/devices/cpu_atom/cpus", "12-19\n");
+            mock_write_str(root, "/sys/devices/system/cpu/intel_pstate/no_turbo", "0\n");
+
+            /* Gapped Intel core_ids: P-cores 0,4,8,12,16,20; E-cores 24..31 */
+            for (int id = 0; id < 20; id++) {
+                char rel[160], val[32];
+                bool is_p = (id < 12);
+                int maxk = is_p ? 5000000 : 3700000;
+                int core_id = is_p ? (id / 2) * 4 : 24 + (id - 12);
+                snprintf(val, sizeof val, "%d\n", maxk);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", id);
+                mock_write_str(root, rel, "400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", id);
+                mock_write_str(root, rel, is_p ? "3200000\n" : "2400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver", id);
+                mock_write_str(root, rel, "intel_pstate\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", id);
+                mock_write_str(root, rel, "performance\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference", id);
+                mock_write_str(root, rel, "default\n");
+                if (is_p)
+                    snprintf(val, sizeof val, "%d,%d\n", (id / 2) * 2, (id / 2) * 2 + 1);
+                else
+                    snprintf(val, sizeof val, "%d\n", id);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", id);
+                mock_write_str(root, rel, val);
+                snprintf(val, sizeof val, "%d\n", core_id);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/core_id", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/level", id);
+                mock_write_str(root, rel, "3\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", id);
+                mock_write_str(root, rel, "0-19\n");
+            }
+            /* coretemp with Package id 0 + gapped Core <core_id> labels */
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "coretemp\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_label", "Package id 0\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_input", "68000\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_crit", "100000\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_max", "90000\n");
+            for (int k = 0; k < 14; k++) {
+                char rel[160], lbl[32], tv[32];
+                int cid = (k < 6) ? (k * 4) : (24 + (k - 6));
+                int ch = k + 2;
+                snprintf(lbl, sizeof lbl, "Core %d\n", cid);
+                snprintf(tv, sizeof tv, "%d\n", 54000 + k * 1000);
+                snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon0/temp%d_label", ch);
+                mock_write_str(root, rel, lbl);
+                snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon0/temp%d_input", ch);
+                mock_write_str(root, rel, tv);
+            }
+            /* 2-limit asus-armoury (PL1 + PL2 only, no PL3) */
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "55\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/min_value", "15\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/max_value", "95\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "80\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/min_value", "35\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/max_value", "115\n");
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            hw_refresh_live(&hw);
+            hw_refresh_fast(&hw);
+            hw_topology_fingerprint(&hw, fp, sizeof fp);
+
+            CHECK(hw.cpu_vendor == HW_CPU_INTEL && hw.cpu_temp_src == HW_TEMP_CORETEMP &&
+                  hw.cpu_temp == 68 && hw.cpu_tjmax_c == 100 && hw.cpu_temp_max_c == 90,
+                  "raptor: GenuineIntel + coretemp Package/TjMax/max");
+            CHECK(hw.has_core_temp && hw.core_temp_mc[0] == 54000 &&
+                  hw.core_temp_mc[5] == 59000 && hw.core_temp_mc[6] == 60000 &&
+                  hw.core_temp_mc[13] == 67000,
+                  "raptor: gapped core_id per-core coretemp matched exactly");
+            CHECK(hw.core_n == 14 && hw.grp_n == 2 &&
+                  !strcmp(hw.grp_tok[0], "p") && !strcmp(hw.grp_tok[1], "e") &&
+                  !strcmp(fp, "20t/14c/6P+8E/adj"),
+                  "raptor: 6P+8E topology + v3 fingerprint");
+            CHECK(hw.has_epp && hw.epp == HW_EPP_DEFAULT && hw.cpu_boost,
+                  "raptor: epp=default + intel_pstate/no_turbo=0 -> boost on");
+            CHECK(hw.pl_mode == HW_PL_ARMOURY && hw.pl_n == 2 &&
+                  hw.pl1 == 55 && hw.pl2 == 80 && hw.pl3 == -1,
+                  "raptor: 2-limit armoury PL1/PL2 read cleanly");
+
+            /* Intel boost write via intel_pstate/no_turbo */
+            CHECK(ctrl_set_cpu_boost(&hw, false) == 0 && !hw.cpu_boost &&
+                  ut_read_int("/sys/devices/system/cpu/intel_pstate/no_turbo") == 1,
+                  "raptor: boost off writes no_turbo=1");
+            CHECK(ctrl_set_cpu_boost(&hw, true) == 0 && hw.cpu_boost &&
+                  ut_read_int("/sys/devices/system/cpu/intel_pstate/no_turbo") == 0,
+                  "raptor: boost on writes no_turbo=0");
+
+            /* Intel EPP unlock from performance governor to balance_performance */
+            CHECK(ctrl_set_epp(&hw, HW_EPP_BAL_PERF) == 0 && hw.epp == HW_EPP_BAL_PERF,
+                  "raptor: EPP unlocks performance governor -> balance_performance");
+
+            /* Hybrid ceilings: global 5000 clamps E to 3700; group e 3000 caps E only */
+            CHECK(cmd_run(&hw, "freq", "5000", err, sizeof err) == 0 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 5000000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu12/cpufreq/scaling_max_freq") == 3700000,
+                  "raptor: global freq 5000 clamps E-cores to 3700 cleanly");
+            CHECK(cmd_run(&hw, "freq", "group e 3000", err, sizeof err) == 0 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq") == 5000000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu12/cpufreq/scaling_max_freq") == 3000000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu19/cpufreq/scaling_max_freq") == 3000000,
+                  "raptor: freq group e 3000 caps E-cores only");
+
+            /* 2-limit PL write & off; Intel cpu-temp refused honestly */
+            CHECK(cmd_run(&hw, "pl", "45,65", err, sizeof err) == 0 &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 45 &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 65,
+                  "raptor: 2-limit pl 45,65 writes armoury PL1/PL2");
+            CHECK(ctrl_pl_off(&hw) == 0 && hw.pl_off &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 95 &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 115,
+                  "raptor: ctrl_pl_off writes 2-limit BIOS maxima");
+            CHECK(ctrl_set_cpu_temp(&hw, 85) != 0,
+                  "raptor: AMD Tctl cpu-temp write honestly refused on Intel");
+
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+
+    /* Profile 5: Intel Core Ultra (22t/16c/6P+8E+2L/adj, LP-E no L3, 2-limit arity) */
+    {
+        char tmpl[] = "/tmp/ctron-ultra-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "ultra: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming F16 Ultra",
+                                    "GenuineIntel", "Intel(R) Core(TM) Ultra 7 155H", 22);
+            mock_write_str(root, "/sys/devices/cpu_core/cpus", "0-11\n");
+            mock_write_str(root, "/sys/devices/cpu_atom/cpus", "12-21\n");
+            mock_write_str(root, "/sys/devices/system/cpu/intel_pstate/no_turbo", "0\n");
+
+            for (int id = 0; id < 22; id++) {
+                char rel[160], val[32];
+                int maxk = (id < 12) ? 4800000 : ((id < 20) ? 3800000 : 2500000);
+                snprintf(val, sizeof val, "%d\n", maxk);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", id);
+                mock_write_str(root, rel, "400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", id);
+                mock_write_str(root, rel, "1800000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver", id);
+                mock_write_str(root, rel, "intel_pstate\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", id);
+                mock_write_str(root, rel, "powersave\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference", id);
+                mock_write_str(root, rel, "balance_performance\n");
+                if (id < 12)
+                    snprintf(val, sizeof val, "%d,%d\n", (id / 2) * 2, (id / 2) * 2 + 1);
+                else
+                    snprintf(val, sizeof val, "%d\n", id);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", id);
+                mock_write_str(root, rel, val);
+                snprintf(val, sizeof val, "%d\n", id);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/core_id", id);
+                mock_write_str(root, rel, val);
+                if (id < 20) {
+                    /* LP-E cores 20..21 intentionally have NO L3 cache dir */
+                    snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/level", id);
+                    mock_write_str(root, rel, "3\n");
+                    snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", id);
+                    mock_write_str(root, rel, "0-19\n");
+                }
+            }
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "coretemp\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_label", "Package id 0\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_input", "57000\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_crit", "110000\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "45\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "65\n");
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            hw_refresh_live(&hw);
+            hw_topology_fingerprint(&hw, fp, sizeof fp);
+
+            CHECK(hw.core_n == 16 && hw.grp_n == 3 &&
+                  hw.grp_kind[0] == HW_CORE_P && hw.grp_kind[1] == HW_CORE_E &&
+                  hw.grp_kind[2] == HW_CORE_LPE &&
+                  !strcmp(hw.grp_tok[2], "lpe") && !strcmp(hw.grp_label[2], "LP-E") &&
+                  !strcmp(fp, "22t/16c/6P+8E+2L/adj") && hw.pl_n == 2,
+                  "ultra: 3 groups (6P+8E+2L), LP-E detected, 2-limit PL");
+            CHECK(cmd_run(&hw, "freq", "group lpe 2000", err, sizeof err) == 0 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu20/cpufreq/scaling_max_freq") == 2000000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu21/cpufreq/scaling_max_freq") == 2000000 &&
+                  ut_read_int("/sys/devices/system/cpu/cpu12/cpufreq/scaling_max_freq") == 3800000,
+                  "ultra: freq group lpe 2000 caps LP-E cores only");
+            CHECK(cmd_validate(&hw, "pl", "45,55,55", err, sizeof err) != 0 &&
+                  cmd_validate(&hw, "pl", "45,55", err, sizeof err) == 0,
+                  "ultra: 2-limit strict arity rejects 3 values and accepts 2");
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+}
+
 void test_sysfs_mock_run(void)
 {
-    check_ppt_order();
+    check_pl_order();
     check_ppt_ryzen_argv();
     check_no_sudo();
-    check_ppt_on_honesty();
+    check_pl_on_honesty();
     check_epp_boost_and_thermal_qos();
     check_sys_path_edges();
     check_mock_sysfs_read_and_renumber();
     check_mock_sysfs_control_and_cmds();
+    check_mock_hybrid_profiles();
 }

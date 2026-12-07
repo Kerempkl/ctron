@@ -74,6 +74,7 @@ class MockSysfsRoot:
         self._w("/sys/devices/virtual/dmi/id/product_name", "ASUS TUF Gaming A-series TUF001_TUF001\n")
         self._w("/proc/cpuinfo",
                 "processor\t: 0\n"
+                "vendor_id\t: AuthenticAMD\n"
                 "model name\t: AMD Ryzen Mobile Processor with Radeon Graphics\n")
         self._w("/proc/sys/kernel/random/boot_id", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n")
         self._w("/proc/loadavg", "0.85 0.72 0.64 1/350 1000\n")
@@ -1087,11 +1088,11 @@ def flow_snapshots():
             s.key(b"e")
             time.sleep(0.2)
             s.key(b"\x15")         # Ctrl+U: drop the seeded aggregate
-            s.key(b"ccd 0 3000")   # exact rule replaces that CCD's staged value
+            s.key(b"group 0 3000") # exact rule replaces group 0's staged value
             s.key(b"\r")
             time.sleep(0.2)
-            # PPT row: type exact watts, then a manual 5 W step (no preset snap)
-            s.key(b"j")            # PPT (SPL/SPPT/FPPT) row
+            # PL row: type exact watts, then a manual 5 W step (no preset snap)
+            s.key(b"j")            # PL (PL1/PL2/PL3) row
             m_p = s.mark()
             s.key(b"e")
             time.sleep(0.2)
@@ -1100,9 +1101,9 @@ def flow_snapshots():
             s.key(b"\r")
             s.key(b"l")            # +5 W on all three -> 67,82,82
             if not s.wait_for(b"67", since=m_p, timeout=6.0):
-                fail("snapshots", "manual watts + step did not land on the PPT row")
+                fail("snapshots", "manual watts + step did not land on the PL row")
                 return
-            ok("snapshots", "PPT row takes typed watts and steps 5 W (no preset snap)")
+            ok("snapshots", "PL row takes typed watts and steps 5 W (no preset snap)")
             # CPU temp limit row (field 5): type 85 °C
             s.key(b"j")
             s.key(b"e")
@@ -1126,20 +1127,20 @@ def flow_snapshots():
             core_lines = [ln for ln in cbody3.splitlines() if ln.startswith("freq = core ")]
             if ccd_n >= 2:
                 freq_ok = (f"\nfreq = {live_lim}\n" in cbody3 and
-                           "\nfreq = ccd 0 3000\n" in cbody3 and
+                           "\nfreq = group ccd0 3000\n" in cbody3 and
                            len(core_lines) == 0)
             else:
                 freq_ok = ("\nfreq = 3000\n" in cbody3 and
-                           "\nfreq = ccd " not in cbody3 and
+                           "\nfreq = group " not in cbody3 and
                            len(core_lines) == 0)
             if (not freq_ok or
                     "# topo: " not in cbody3 or
-                    "\nppt = 67,82,82\n" not in cbody3 or
+                    "\npl = 67,82,82\n" not in cbody3 or
                     "\ncpu-temp = 85\n" not in cbody3 or
                     "\naura = static ff0000\n" not in cbody3):
-                fail("snapshots", f"ccd rule / topo / watts / cpu-temp / colour not saved: {cbody3!r}")
+                fail("snapshots", f"group rule / topo / watts / cpu-temp / colour not saved: {cbody3!r}")
                 return
-            ok("snapshots", "v2 ccd rule + # topo: + watts + cpu-temp + colour saved to .ctr")
+            ok("snapshots", "v3 group rule + # topo: + watts + cpu-temp + colour saved to .ctr")
             s.key(b"\x1b")         # Esc returns focus to Snapshot list
             time.sleep(0.2)
             # double-u overwrite from live hardware (preserves note 'n1')
@@ -1194,7 +1195,7 @@ def flow_snapshots():
                 "# topo: 20t/10c/5+5\n"
                 "[perf]\n"
                 f"freq = {live_lim}\n"
-                "freq = ccd 9 3300\n"
+                "freq = group ccd9 3300\n"
                 "freq = core 99 3100\n"
             )
         s2 = Session("snapshots")
@@ -1224,7 +1225,7 @@ def flow_snapshots():
             with open(foreign_path, "r") as ff:
                 fbody1 = ff.read()
             if ("# topo: 20t/10c/5+5\n" not in fbody1 or
-                    "freq = ccd 9 3300\n" not in fbody1 or
+                    "freq = group ccd9 3300\n" not in fbody1 or
                     "freq = core 99 3100\n" not in fbody1):
                 fail("snapshots", f"untouched foreign rules were lost: {fbody1!r}")
                 return
@@ -1233,14 +1234,14 @@ def flow_snapshots():
             time.sleep(0.25)
             s2.key(b"k")                               # wrap to last unmapped entry
             s2.key(b"x")                               # drop core 99
-            s2.key(b"x")                               # drop ccd 9
+            s2.key(b"x")                               # drop group ccd9
             s2.key(b"\x1b")                            # back to fields
             time.sleep(0.2)
             s2.key(b"w")
             time.sleep(0.6)
             with open(foreign_path, "r") as ff:
                 fbody2 = ff.read()
-            if ("ccd 9" in fbody2 or "core 99" in fbody2 or
+            if ("group ccd9" in fbody2 or "core 99" in fbody2 or
                     "# topo: 20t/10c/5+5\n" in fbody2 or
                     "# topo: " not in fbody2):
                 fail("snapshots", f"'x' did not drop unmapped rules / refresh topo: {fbody2!r}")
@@ -1618,10 +1619,10 @@ def flow_power_revert_and_boot_snap():
     seed_ini = (
         "poll_ms = 250\n"
         f"last_boot_id = {boot_id}\n"
-        "last_ppt_spl = 60\n"
-        "last_ppt_sppt = 75\n"
-        "last_ppt_fppt = 75\n"
-        "last_ppt_off = 0\n"
+        "last_pl1 = 60\n"
+        "last_pl2 = 75\n"
+        "last_pl3 = 75\n"
+        "last_pl_off = 0\n"
         "last_gpu_clock = 1400\n"
     )
     with IsolatedConfig(seed_ini) as cfg:
@@ -1631,7 +1632,7 @@ def flow_power_revert_and_boot_snap():
             pf.write(
                 "# ctron snapshot\n"
                 "[perf]\nprofile = balanced\nepp = balance_performance\n"
-                "[power]\nppt = 60,75,75\n"
+                "[power]\npl = 60,75,75\n"
             )
         ccd_n, _, _ = host_cpu_info()
         s = Session("power_boot")
@@ -1713,10 +1714,173 @@ def flow_power_revert_and_boot_snap():
             [BIN, "--config-dir", cfg, "--apply-startup", "--dry-run"],
             capture_output=True, text=True, timeout=10,
         )
-        if proc.returncode != 0 or "boot snapshot: daily" not in proc.stdout or "ppt = 60,75,75" not in proc.stdout:
+        if proc.returncode != 0 or "boot snapshot: daily" not in proc.stdout or "pl = 60,75,75" not in proc.stdout:
             fail("power_boot", f"--apply-startup --dry-run failed: rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}")
             return
         ok("power_boot", "--apply-startup --dry-run validates configured Boot snapshot")
+
+
+def _write_tree(root, rel, text):
+    full = root + rel
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as f:
+        f.write(text)
+
+
+def flow_offline_hybrid_tui():
+    """Verify Intel Raptor Lake (6P+8E, coretemp, 2-limit PL hiding PL3) and
+    AMD Strix Point (4Z+8Zc, ZEN/ZEN-C) render cleanly in Power & Telemetry."""
+    old_root = os.environ.get("CTRON_SYSFS_ROOT")
+
+    # 1. Intel Raptor Lake (6P+8E, coretemp, 2-limit PL)
+    raptor = tempfile.mkdtemp(prefix="ctron-tui-raptor-")
+    try:
+        _write_tree(raptor, "/sys/devices/virtual/dmi/id/sys_vendor", "ASUSTeK COMPUTER INC.\n")
+        _write_tree(raptor, "/sys/devices/virtual/dmi/id/product_name", "ASUS TUF Gaming F16 FX607\n")
+        _write_tree(raptor, "/proc/cpuinfo",
+                    "processor\t: 0\nvendor_id\t: GenuineIntel\n"
+                    "model name\t: 13th Gen Intel(R) Core(TM) i7-13650HX\n")
+        _write_tree(raptor, "/proc/sys/kernel/random/boot_id", "bbbbbbbb-cccc-dddd-eeee-ffffffffffff\n")
+        _write_tree(raptor, "/proc/loadavg", "0.50 0.40 0.30 1/200 100\n")
+        _write_tree(raptor, "/proc/meminfo", "MemTotal: 16384000 kB\nMemAvailable: 12000000 kB\n")
+        _write_tree(raptor, "/proc/stat",
+                    "cpu  1000 0 500 8500 0 0 0 0 0 0\n" +
+                    "".join(f"cpu{i} 100 0 50 850 0 0 0 0\n" for i in range(20)))
+        _write_tree(raptor, "/sys/devices/system/cpu/present", "0-19\n")
+        _write_tree(raptor, "/sys/devices/cpu_core/cpus", "0-11\n")
+        _write_tree(raptor, "/sys/devices/cpu_atom/cpus", "12-19\n")
+        _write_tree(raptor, "/sys/devices/system/cpu/intel_pstate/no_turbo", "0\n")
+        for cid in range(20):
+            is_p = cid < 12
+            maxk = "5000000\n" if is_p else "3700000\n"
+            base = f"/sys/devices/system/cpu/cpu{cid}"
+            _write_tree(raptor, f"{base}/cpufreq/cpuinfo_min_freq", "400000\n")
+            _write_tree(raptor, f"{base}/cpufreq/cpuinfo_max_freq", maxk)
+            _write_tree(raptor, f"{base}/cpufreq/scaling_max_freq", maxk)
+            _write_tree(raptor, f"{base}/cpufreq/scaling_cur_freq", "2800000\n")
+            _write_tree(raptor, f"{base}/cpufreq/scaling_driver", "intel_pstate\n")
+            _write_tree(raptor, f"{base}/cpufreq/scaling_governor", "powersave\n")
+            _write_tree(raptor, f"{base}/cpufreq/energy_performance_preference", "balance_performance\n")
+            sib = f"{(cid // 2) * 2},{(cid // 2) * 2 + 1}\n" if is_p else f"{cid}\n"
+            core_id = (cid // 2) * 4 if is_p else 24 + (cid - 12)
+            _write_tree(raptor, f"{base}/topology/thread_siblings_list", sib)
+            _write_tree(raptor, f"{base}/topology/core_id", f"{core_id}\n")
+            _write_tree(raptor, f"{base}/cache/index3/level", "3\n")
+            _write_tree(raptor, f"{base}/cache/index3/shared_cpu_list", "0-19\n")
+        _write_tree(raptor, "/sys/firmware/acpi/platform_profile", "balanced\n")
+        _write_tree(raptor, "/sys/class/hwmon/hwmon0/name", "coretemp\n")
+        _write_tree(raptor, "/sys/class/hwmon/hwmon0/temp1_label", "Package id 0\n")
+        _write_tree(raptor, "/sys/class/hwmon/hwmon0/temp1_input", "66000\n")
+        _write_tree(raptor, "/sys/class/hwmon/hwmon0/temp1_crit", "100000\n")
+        _write_tree(raptor, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "55\n")
+        _write_tree(raptor, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "80\n")
+
+        os.environ["CTRON_SYSFS_ROOT"] = raptor
+        with IsolatedConfig():
+            s = Session("hybrid_intel")
+            try:
+                if not s.wait_render(6.0):
+                    fail("hybrid_intel", "no frame rendered")
+                    return
+                f_pow = s.bytes_since(0)
+                if b"CPU POWER LIMITS" not in f_pow or b"P-CORES" not in f_pow or b"E-CORES" not in f_pow:
+                    fail("hybrid_intel", "Power view missing CPU POWER LIMITS / P-CORES / E-CORES")
+                    return
+                if b"PL3" in f_pow:
+                    fail("hybrid_intel", "2-limit Intel Power view must hide PL3 row")
+                    return
+                m_t = s.mark()
+                s.key(b"5")
+                if not s.wait_for(b"TELEMETRY", since=m_t, timeout=6.0):
+                    fail("hybrid_intel", "'5' did not open Telemetry")
+                    return
+                m_c = s.mark()
+                s.key(b"\r")
+                if not s.wait_for(b"P-CORES", since=m_c, timeout=6.0):
+                    fail("hybrid_intel", "Intel CPU telemetry detail missing P-CORES")
+                    return
+                tf = s.bytes_since(m_c)
+                if b"E-CORES" not in tf or b"PKG" not in tf:
+                    fail("hybrid_intel", "Intel CPU telemetry detail missing E-CORES or PKG")
+                    return
+                ok("hybrid_intel", "Intel Raptor Lake 6P+8E renders P-CORES/E-CORES, hides PL3, shows PKG")
+                rc = s.quit_expect0()
+                if rc != 0:
+                    fail("hybrid_intel", f"q exit {rc!r}")
+            finally:
+                s.close()
+    finally:
+        shutil.rmtree(raptor, ignore_errors=True)
+
+    # 2. AMD Strix Point (4Z+8Zc, ZEN/ZEN-C)
+    strix = tempfile.mkdtemp(prefix="ctron-tui-strix-")
+    try:
+        _write_tree(strix, "/sys/devices/virtual/dmi/id/sys_vendor", "ASUSTeK COMPUTER INC.\n")
+        _write_tree(strix, "/sys/devices/virtual/dmi/id/product_name", "ASUS TUF Gaming A14 FA401WV\n")
+        _write_tree(strix, "/proc/cpuinfo",
+                    "processor\t: 0\nvendor_id\t: AuthenticAMD\n"
+                    "model name\t: AMD Ryzen AI 9 HX 370\n")
+        _write_tree(strix, "/proc/sys/kernel/random/boot_id", "cccccccc-dddd-eeee-ffff-000000000000\n")
+        _write_tree(strix, "/proc/loadavg", "0.50 0.40 0.30 1/200 100\n")
+        _write_tree(strix, "/proc/meminfo", "MemTotal: 16384000 kB\nMemAvailable: 12000000 kB\n")
+        _write_tree(strix, "/proc/stat",
+                    "cpu  1000 0 500 8500 0 0 0 0 0 0\n" +
+                    "".join(f"cpu{i} 100 0 50 850 0 0 0 0\n" for i in range(24)))
+        _write_tree(strix, "/sys/devices/system/cpu/present", "0-23\n")
+        _write_tree(strix, "/sys/devices/system/cpu/cpufreq/boost", "1\n")
+        for cid in range(24):
+            phys = cid % 12
+            maxk = "5100000\n" if phys < 4 else "3300000\n"
+            l3 = "0-3,12-15\n" if phys < 4 else "4-11,16-23\n"
+            base = f"/sys/devices/system/cpu/cpu{cid}"
+            _write_tree(strix, f"{base}/cpufreq/cpuinfo_min_freq", "400000\n")
+            _write_tree(strix, f"{base}/cpufreq/cpuinfo_max_freq", maxk)
+            _write_tree(strix, f"{base}/cpufreq/scaling_max_freq", maxk)
+            _write_tree(strix, f"{base}/cpufreq/scaling_cur_freq", "2400000\n")
+            _write_tree(strix, f"{base}/cpufreq/scaling_driver", "amd-pstate-epp\n")
+            _write_tree(strix, f"{base}/cpufreq/scaling_governor", "powersave\n")
+            _write_tree(strix, f"{base}/cpufreq/energy_performance_preference", "balance_performance\n")
+            _write_tree(strix, f"{base}/topology/thread_siblings_list", f"{phys},{phys + 12}\n")
+            _write_tree(strix, f"{base}/topology/core_id", f"{phys}\n")
+            _write_tree(strix, f"{base}/cache/index3/level", "3\n")
+            _write_tree(strix, f"{base}/cache/index3/shared_cpu_list", l3)
+        _write_tree(strix, "/sys/firmware/acpi/platform_profile", "balanced\n")
+        _write_tree(strix, "/sys/class/hwmon/hwmon0/name", "k10temp\n")
+        _write_tree(strix, "/sys/class/hwmon/hwmon0/temp1_input", "58000\n")
+
+        os.environ["CTRON_SYSFS_ROOT"] = strix
+        with IsolatedConfig():
+            s = Session("hybrid_strix")
+            try:
+                if not s.wait_render(6.0):
+                    fail("hybrid_strix", "no frame rendered")
+                    return
+                f_pow = s.bytes_since(0)
+                if b"ZEN" not in f_pow or b"ZEN-C" not in f_pow:
+                    fail("hybrid_strix", "Power view missing ZEN / ZEN-C headers")
+                    return
+                m_t = s.mark()
+                s.key(b"5")
+                if not s.wait_for(b"TELEMETRY", since=m_t, timeout=6.0):
+                    fail("hybrid_strix", "'5' did not open Telemetry")
+                    return
+                m_c = s.mark()
+                s.key(b"\r")
+                if not s.wait_for(b"ZEN-C", since=m_c, timeout=6.0):
+                    fail("hybrid_strix", "AMD Strix CPU telemetry detail missing ZEN-C")
+                    return
+                ok("hybrid_strix", "AMD Strix Point 4Z+8Zc renders ZEN/ZEN-C in Power and Telemetry")
+                rc = s.quit_expect0()
+                if rc != 0:
+                    fail("hybrid_strix", f"q exit {rc!r}")
+            finally:
+                s.close()
+    finally:
+        shutil.rmtree(strix, ignore_errors=True)
+        if old_root is None:
+            os.environ.pop("CTRON_SYSFS_ROOT", None)
+        else:
+            os.environ["CTRON_SYSFS_ROOT"] = old_root
 
 
 def main():
@@ -1760,6 +1924,8 @@ def main():
         flow_terminal_hangup,
         flow_poll_ceiling,
     ]
+    if offline:
+        flows.append(flow_offline_hybrid_tui)
     total = len(flows)
     if wanted:
         flows = [f for f in flows if any(w in f.__name__ for w in wanted)]

@@ -49,7 +49,7 @@ enum {
     SF_EPP,
     SF_BOOST,
     SF_FREQ,
-    SF_PPT,
+    SF_PL,
     SF_CPU_TEMP,
     SF_GPU_CLOCK,
     SF_ASUSD_AC,
@@ -77,7 +77,7 @@ static const char *const SF_LABELS[SF_COUNT] = {
     "Energy perf (EPP)",
     "CPU boost",
     "CPU ceiling",
-    "PPT (SPL/SPPT/FPPT)",
+    "Power limits (PL)",
     "CPU temp limit",
     "GPU clock lock",
     "Asusd AC profile",
@@ -425,8 +425,8 @@ static bool field_is_omitted(const profile_meta_t *m, int f)
     case SF_PROFILE:   return m->profile[0] == '\0';
     case SF_EPP:       return m->epp[0] == '\0';
     case SF_BOOST:     return m->cpu_boost < 0;
-    case SF_FREQ:      return m->freq <= 0 && m->ccd_n <= 0 && m->core_n <= 0;
-    case SF_PPT:       return m->ppt_off != 1 && m->ppt_spl <= 0;
+    case SF_FREQ:      return m->freq <= 0 && m->grp_n <= 0 && m->core_n <= 0;
+    case SF_PL:        return m->pl_off != 1 && m->pl1 <= 0;
     case SF_CPU_TEMP:  return m->cpu_temp <= 0;
     case SF_GPU_CLOCK: return m->gpu_clock < 0;
     case SF_HZ:        return m->hz <= 0;
@@ -505,7 +505,7 @@ static void field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
     case SF_EPP:
         snprintf(sv, sizeof(sv), "%s", m->epp);
         snprintf(lv, sizeof(lv), "%s", hw_epp_name(hw->epp));
-        *differs = strcasecmp(sv, lv) != 0;
+        *differs = hw->epp != HW_EPP_UNKNOWN && strcasecmp(sv, lv) != 0;
         break;
     case SF_BOOST:
         snprintf(sv, sizeof(sv), "%s", m->cpu_boost ? "on" : "off");
@@ -514,26 +514,30 @@ static void field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
         break;
     case SF_FREQ: {
         char base[64] = "";
-        if (m->freq > 0 && m->ccd_n == 1 && m->core_n == 0)
-            snprintf(base, sizeof(base), "%d MHz · CCD%d %d",
-                     m->freq, m->ccd_ids[0] + 1, m->ccd_mhz[0]);
-        else if (m->freq > 0 && m->ccd_n > 0 && m->core_n > 0)
-            snprintf(base, sizeof(base), "%d MHz (+%d CCD, +%d core)",
-                     m->freq, m->ccd_n, m->core_n);
-        else if (m->freq > 0 && m->ccd_n > 0)
-            snprintf(base, sizeof(base), "%d MHz (+%d CCD)", m->freq, m->ccd_n);
+        const char *g1lab = NULL;
+        if (m->grp_n == 1) {
+            int g = hw_grp_resolve(hw, m->grp_tok[0]);
+            g1lab = g >= 0 ? hw_grp_label(hw, g) : m->grp_tok[0];
+        }
+        if (m->freq > 0 && m->grp_n == 1 && m->core_n == 0)
+            snprintf(base, sizeof(base), "%d MHz · %s %d",
+                     m->freq, g1lab, m->grp_mhz[0]);
+        else if (m->freq > 0 && m->grp_n > 0 && m->core_n > 0)
+            snprintf(base, sizeof(base), "%d MHz (+%d grp, +%d core)",
+                     m->freq, m->grp_n, m->core_n);
+        else if (m->freq > 0 && m->grp_n > 0)
+            snprintf(base, sizeof(base), "%d MHz (+%d grp)", m->freq, m->grp_n);
         else if (m->freq > 0 && m->core_n > 0)
             snprintf(base, sizeof(base), "%d MHz (+%d core)", m->freq, m->core_n);
         else if (m->freq > 0)
             snprintf(base, sizeof(base), "%d MHz", m->freq);
-        else if (m->ccd_n == 1 && m->core_n == 0)
-            snprintf(base, sizeof(base), "CCD%d %d MHz",
-                     m->ccd_ids[0] + 1, m->ccd_mhz[0]);
-        else if (m->ccd_n > 0 && m->core_n > 0)
-            snprintf(base, sizeof(base), "%d CCD · %d core cap(s)",
-                     m->ccd_n, m->core_n);
-        else if (m->ccd_n > 0)
-            snprintf(base, sizeof(base), "%d CCD cap(s)", m->ccd_n);
+        else if (m->grp_n == 1 && m->core_n == 0)
+            snprintf(base, sizeof(base), "%s %d MHz", g1lab, m->grp_mhz[0]);
+        else if (m->grp_n > 0 && m->core_n > 0)
+            snprintf(base, sizeof(base), "%d grp · %d core cap(s)",
+                     m->grp_n, m->core_n);
+        else if (m->grp_n > 0)
+            snprintf(base, sizeof(base), "%d group cap(s)", m->grp_n);
         else
             snprintf(base, sizeof(base), "%d core cap(s)", m->core_n);
 
@@ -552,23 +556,28 @@ static void field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
                    profile_cores_differ(hw, m);
         break;
     }
-    case SF_PPT:
-        if (m->ppt_off == 1) {
+    case SF_PL:
+        if (m->pl_off == 1) {
             snprintf(sv, sizeof(sv), "off (unconstrained)");
-            *differs = !hw->ppt_off;
+            *differs = !hw->pl_off;
+        } else if (m->pl_n == 2) {
+            snprintf(sv, sizeof(sv), "%d / %d W", m->pl1, m->pl2);
+            *differs = hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
+                       (m->pl1 != hw->pl1 || m->pl2 != hw->pl2);
         } else {
-            snprintf(sv, sizeof(sv), "%d / %d / %d W",
-                      m->ppt_spl, m->ppt_sppt, m->ppt_fppt);
-            *differs = hw->ppt_spl > 0 &&
-                       (m->ppt_spl != hw->ppt_spl ||
-                        m->ppt_sppt != hw->ppt_sppt ||
-                        m->ppt_fppt != hw->ppt_fppt);
+            snprintf(sv, sizeof(sv), "%d / %d / %d W", m->pl1, m->pl2, m->pl3);
+            *differs = hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
+                       (m->pl1 != hw->pl1 || m->pl2 != hw->pl2 ||
+                        (hw->pl_n != 2 && m->pl3 != hw->pl3));
         }
-        if (hw->ppt_off)
+        if (hw->pl_off)
             snprintf(lv, sizeof(lv), "off");
-        else if (hw->ppt_spl > 0)
-            snprintf(lv, sizeof(lv), "%d/%d/%dW",
-                     hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt);
+        else if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
+            if (hw->pl_n == 2)
+                snprintf(lv, sizeof(lv), "%d/%dW", hw->pl1, hw->pl2);
+            else
+                snprintf(lv, sizeof(lv), "%d/%d/%dW", hw->pl1, hw->pl2, hw->pl3);
+        }
         break;
     case SF_CPU_TEMP: {
         snprintf(sv, sizeof(sv), "%d °C", m->cpu_temp);
@@ -676,18 +685,20 @@ static void seed_field_from_live(profile_meta_t *m, const hw_state_t *hw, int f)
         m->freq = live.freq > 0 ? live.freq
                 : (hw->cpu_mhz_max > 0 ? hw->cpu_mhz_max : 4500);
         break;
-    case SF_PPT:
-        if (live.ppt_off == 1) {
-            m->ppt_off = 1;
-            m->ppt_spl = m->ppt_sppt = m->ppt_fppt = 0;
-        } else if (live.ppt_spl > 0) {
-            m->ppt_off = -1;
-            m->ppt_spl = live.ppt_spl;
-            m->ppt_sppt = live.ppt_sppt;
-            m->ppt_fppt = live.ppt_fppt;
+    case SF_PL:
+        if (live.pl_off == 1) {
+            m->pl_off = 1;
+            m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0;
+        } else if (live.pl1 > 0) {
+            m->pl_off = -1;
+            m->pl_n = live.pl_n;
+            m->pl1 = live.pl1;
+            m->pl2 = live.pl2;
+            m->pl3 = live.pl3;
         } else {
-            m->ppt_off = -1;
-            m->ppt_spl = 60; m->ppt_sppt = 75; m->ppt_fppt = 75;
+            m->pl_off = -1;
+            m->pl_n = (hw->pl_n == 2) ? 2 : 3;
+            m->pl1 = 60; m->pl2 = 75; m->pl3 = (m->pl_n == 2) ? 0 : 75;
         }
         break;
     case SF_CPU_TEMP:
@@ -743,8 +754,8 @@ static void toggle_skip_field(profile_meta_t *m, const hw_state_t *hw, int f)
         case SF_PROFILE:   m->profile[0] = '\0'; break;
         case SF_EPP:       m->epp[0] = '\0'; break;
         case SF_BOOST:     m->cpu_boost = -1; break;
-        case SF_FREQ:      m->freq = 0; m->ccd_n = 0; m->core_n = 0; break;
-        case SF_PPT:       m->ppt_off = -1; m->ppt_spl = m->ppt_sppt = m->ppt_fppt = 0; break;
+        case SF_FREQ:      m->freq = 0; m->grp_n = 0; m->core_n = 0; break;
+        case SF_PL:        m->pl_off = -1; m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0; break;
         case SF_CPU_TEMP:  m->cpu_temp = 0; break;
         case SF_GPU_CLOCK: m->gpu_clock = -1; break;
         case SF_ASUSD_AC:  m->asusd_ac = -2; break;
@@ -808,20 +819,25 @@ static void step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir)
         m->freq = ut_clamp_i(m->freq + dir * 100, lo, hi);
         break;
     }
-    case SF_PPT: {
+    case SF_PL: {
         int smin, smax, pmin, pmax, fmin, fmax;
-        ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
-        if (m->ppt_off == 1 || m->ppt_spl <= 0) {
-            m->ppt_off = -1;
-            m->ppt_spl = 60;
-            m->ppt_sppt = 75;
-            m->ppt_fppt = 75;
+        int n = (hw->pl_n == 2) ? 2 : 3;
+        ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+        if (m->pl_off == 1 || m->pl1 <= 0) {
+            m->pl_off = -1;
+            m->pl_n = n;
+            m->pl1 = 60;
+            m->pl2 = 75;
+            m->pl3 = (n == 2) ? 0 : 75;
+        } else if (m->pl_n == 0) {
+            m->pl_n = n;
         }
-        m->ppt_spl  += 5 * dir;
-        m->ppt_sppt += 5 * dir;
-        m->ppt_fppt += 5 * dir;
-        ctrl_ppt_order(&m->ppt_spl, &m->ppt_sppt, &m->ppt_fppt,
-                       smin, smax, pmin, pmax, fmin, fmax);
+        m->pl1 += 5 * dir;
+        m->pl2 += 5 * dir;
+        if (m->pl_n != 2)
+            m->pl3 += 5 * dir;
+        ctrl_pl_order(m->pl_n, &m->pl1, &m->pl2, &m->pl3,
+                      smin, smax, pmin, pmax, fmin, fmax);
         break;
     }
     case SF_CPU_TEMP:
@@ -920,16 +936,16 @@ static void capture_live_curve(profile_meta_t *m, const hw_state_t *hw, int f)
         profile_meta_t live;
         profile_meta_from_hw(hw, &live);
         m->freq = live.freq;
-        m->ccd_n = live.ccd_n;
-        memcpy(m->ccd_ids, live.ccd_ids, sizeof(m->ccd_ids));
-        memcpy(m->ccd_mhz, live.ccd_mhz, sizeof(m->ccd_mhz));
+        m->grp_n = live.grp_n;
+        memcpy(m->grp_tok, live.grp_tok, sizeof(m->grp_tok));
+        memcpy(m->grp_mhz, live.grp_mhz, sizeof(m->grp_mhz));
         m->core_n = live.core_n;
         memcpy(m->core_ids, live.core_ids, sizeof(m->core_ids));
         memcpy(m->core_mhz, live.core_mhz, sizeof(m->core_mhz));
         snprintf(m->topo, sizeof(m->topo), "%s", live.topo);
         g_ui.prof_edit_dirty = true;
-        ut_log("snapshot editor: captured live ceilings (%d CCD · %d core)",
-               m->ccd_n, m->core_n);
+        ut_log("snapshot editor: captured live ceilings (%d group · %d core)",
+               m->grp_n, m->core_n);
         return;
     }
     fan_curve_t c8, g8;
@@ -961,17 +977,20 @@ static void start_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
                  m->freq > 0 ? m->freq
                : (hw->cpu_mhz_limit > 0 ? hw->cpu_mhz_limit : 4500));
         break;
-    case SF_PPT:
-        if (m->ppt_off == 1)
+    case SF_PL:
+        if (m->pl_off == 1)
             snprintf(seed, sizeof(seed), "off");
-        else if (m->ppt_spl > 0)
-            snprintf(seed, sizeof(seed), "%d,%d,%d",
-                     m->ppt_spl, m->ppt_sppt, m->ppt_fppt);
-        else if (hw->ppt_spl > 0)
-            snprintf(seed, sizeof(seed), "%d,%d,%d",
-                     hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt);
-        else
-            snprintf(seed, sizeof(seed), "60,75,75");
+        else if (m->pl_n == 2 && m->pl1 > 0 && m->pl2 > 0)
+            snprintf(seed, sizeof(seed), "%d,%d", m->pl1, m->pl2);
+        else if (m->pl1 > 0 && m->pl2 > 0 && m->pl3 > 0)
+            snprintf(seed, sizeof(seed), "%d,%d,%d", m->pl1, m->pl2, m->pl3);
+        else if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
+            if (hw->pl_n == 2)
+                snprintf(seed, sizeof(seed), "%d,%d", hw->pl1, hw->pl2);
+            else
+                snprintf(seed, sizeof(seed), "%d,%d,%d", hw->pl1, hw->pl2, hw->pl3);
+        } else
+            snprintf(seed, sizeof(seed), hw->pl_n == 2 ? "60,75" : "60,75,75");
         break;
     case SF_CPU_TEMP:
         snprintf(seed, sizeof(seed), "%d",
@@ -1092,37 +1111,50 @@ static void commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
             ut_log("note: '%s' is not supported by this keyboard", eff);
         break;
     }
-    case SF_PPT: {
+    case SF_PL: {
         int a = 0, b = 0, c = 0;
+        int n = (hw->pl_n == 2) ? 2 : 3;
         if (ut_ascii_ieq(s, "off")) {
             int smin, smax, pmin, pmax, fmin, fmax;
-            m->ppt_off = 1; m->ppt_spl = m->ppt_sppt = m->ppt_fppt = 0;
+            m->pl_off = 1; m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0;
             g_ui.prof_edit_dirty = true;
-            if (!ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax))
-                ut_log("note: 'ppt = off' needs BIOS max_value (unavailable on this machine)");
+            if (!ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax))
+                ut_log("note: 'pl = off' needs BIOS max_value (unavailable on this machine)");
         } else if (ut_ascii_ieq(s, "Q45")) {
-            m->ppt_off = -1; m->ppt_spl = 45; m->ppt_sppt = 55; m->ppt_fppt = 55;
+            m->pl_off = -1; m->pl_n = n; m->pl1 = 45; m->pl2 = 55; m->pl3 = n == 2 ? 0 : 55;
             g_ui.prof_edit_dirty = true;
         } else if (ut_ascii_ieq(s, "B60")) {
-            m->ppt_off = -1; m->ppt_spl = 60; m->ppt_sppt = 75; m->ppt_fppt = 75;
+            m->pl_off = -1; m->pl_n = n; m->pl1 = 60; m->pl2 = 75; m->pl3 = n == 2 ? 0 : 75;
             g_ui.prof_edit_dirty = true;
         } else if (ut_ascii_ieq(s, "P80")) {
-            m->ppt_off = -1; m->ppt_spl = 80; m->ppt_sppt = 80; m->ppt_fppt = 80;
+            m->pl_off = -1; m->pl_n = n; m->pl1 = 80; m->pl2 = 80; m->pl3 = n == 2 ? 0 : 80;
             g_ui.prof_edit_dirty = true;
         } else if (sscanf(s, "%d,%d,%d", &a, &b, &c) == 3 &&
                    a >= 5 && b >= 5 && c >= 5) {
-            m->ppt_off = -1;
-            m->ppt_spl  = ut_clamp_i(a, 5, 250);
-            m->ppt_sppt = ut_clamp_i(b, m->ppt_spl, 250);
-            m->ppt_fppt = ut_clamp_i(c, m->ppt_sppt, 250);
+            m->pl_off = -1;
+            m->pl_n = 3;
+            m->pl1 = ut_clamp_i(a, 5, 250);
+            m->pl2 = ut_clamp_i(b, m->pl1, 250);
+            m->pl3 = ut_clamp_i(c, m->pl2, 250);
+            g_ui.prof_edit_dirty = true;
+        } else if (sscanf(s, "%d,%d", &a, &b) == 2 && a >= 5 && b >= 5) {
+            m->pl_off = -1;
+            m->pl_n = 2;
+            m->pl1 = ut_clamp_i(a, 5, 250);
+            m->pl2 = ut_clamp_i(b, m->pl1, 250);
+            m->pl3 = 0;
             g_ui.prof_edit_dirty = true;
         } else if (sscanf(s, "%d", &a) == 1 && a >= 5) {
-            m->ppt_off = -1;
+            m->pl_off = -1;
             a = ut_clamp_i(a, 5, 250);
-            m->ppt_spl = m->ppt_sppt = m->ppt_fppt = a;
+            m->pl_n = n;
+            m->pl1 = m->pl2 = a;
+            m->pl3 = (n == 2) ? 0 : a;
             g_ui.prof_edit_dirty = true;
         } else {
-            ut_log("ppt expects watts SPL,SPPT,FPPT (e.g. 60,75,75; one value = all three) or off");
+            ut_log("pl expects watts %s (e.g. %s; one value = all) or off",
+                   n == 2 ? "PL1,PL2" : "PL1,PL2,PL3",
+                   n == 2 ? "60,75" : "60,75,75");
         }
         break;
     }
@@ -1465,12 +1497,12 @@ static void save_edited_fcurve(bool exit_to_list)
 
 /* ---- per-core grid (snapshot mode) -------------------------------------- */
 
-static void absent_push(int kind, int id, int mhz)
+static void absent_push_core(int id, int mhz)
 {
     if (mhz <= 0)
         return;
     for (int i = 0; i < g_ui.prof_cf_absent_n; i++) {
-        if (g_ui.prof_cf_absent_kind[i] == kind &&
+        if (g_ui.prof_cf_absent_kind[i] == 0 &&
             g_ui.prof_cf_absent_id[i] == id) {
             g_ui.prof_cf_absent_mhz[i] = mhz;
             return;
@@ -1478,18 +1510,40 @@ static void absent_push(int kind, int id, int mhz)
     }
     if (g_ui.prof_cf_absent_n < CF_ABSENT_MAX) {
         int p = g_ui.prof_cf_absent_n++;
-        g_ui.prof_cf_absent_kind[p] = kind;
+        g_ui.prof_cf_absent_kind[p] = 0;
         g_ui.prof_cf_absent_id[p] = id;
+        g_ui.prof_cf_absent_tok[p][0] = '\0';
         g_ui.prof_cf_absent_mhz[p] = mhz;
     }
 }
 
-static bool ccd_present_on_hw(const hw_state_t *hw, int g)
+static void absent_push_grp(const char *tok, int mhz)
 {
-    if (!hw || hw->topo_odd || hw->core_n <= 0 || g < 0 || g >= hw->ccd_n)
+    if (!tok || !tok[0] || mhz <= 0)
+        return;
+    for (int i = 0; i < g_ui.prof_cf_absent_n; i++) {
+        if (g_ui.prof_cf_absent_kind[i] == 1 &&
+            ut_ascii_ieq(g_ui.prof_cf_absent_tok[i], tok)) {
+            g_ui.prof_cf_absent_mhz[i] = mhz;
+            return;
+        }
+    }
+    if (g_ui.prof_cf_absent_n < CF_ABSENT_MAX) {
+        int p = g_ui.prof_cf_absent_n++;
+        g_ui.prof_cf_absent_kind[p] = 1;
+        g_ui.prof_cf_absent_id[p] = -1;
+        snprintf(g_ui.prof_cf_absent_tok[p], sizeof(g_ui.prof_cf_absent_tok[0]),
+                 "%s", tok);
+        g_ui.prof_cf_absent_mhz[p] = mhz;
+    }
+}
+
+static bool grp_present_on_hw(const hw_state_t *hw, int g)
+{
+    if (!hw || hw->topo_odd || hw->core_n <= 0 || g < 0 || g >= hw->grp_n)
         return false;
     for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-        if (hw->core_ccd[k] == g && hw_cpu_present(hw, hw->core_cpu[k]))
+        if (hw->core_grp[k] == g && hw_cpu_present(hw, hw->core_cpu[k]))
             return true;
     }
     return false;
@@ -1508,14 +1562,15 @@ static void prof_cores_load(void)
                           live_topo[0] != '\0' &&
                           strcmp(m->topo, live_topo) != 0);
 
-    /* 1. Per-CCD rules: expand onto present CCD cores, else keep as unmapped */
-    for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
-        int g = m->ccd_ids[i], v = m->ccd_mhz[i];
-        if (v <= 0)
+    /* 1. Per-group rules: expand onto present group cores, else keep symbolic token */
+    for (int i = 0; i < m->grp_n && i < PROFILE_GRP_MAX; i++) {
+        int v = m->grp_mhz[i];
+        if (v <= 0 || !m->grp_tok[i][0])
             continue;
-        if (ccd_present_on_hw(hw, g)) {
+        int g = hw_grp_resolve(hw, m->grp_tok[i]);
+        if (g >= 0 && grp_present_on_hw(hw, g)) {
             for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-                if (hw->core_ccd[k] != g)
+                if (hw->core_grp[k] != g)
                     continue;
                 int a = hw->core_cpu[k], b = hw->core_sib[k];
                 if (a >= 0 && a < HW_CPU_MAX && hw_cpu_present(hw, a))
@@ -1524,7 +1579,7 @@ static void prof_cores_load(void)
                     g_ui.prof_cf_staged[b] = v;
             }
         } else {
-            absent_push(1, g, v);
+            absent_push_grp(m->grp_tok[i], v);
         }
     }
 
@@ -1542,7 +1597,7 @@ static void prof_cores_load(void)
             if (sib >= 0 && sib < HW_CPU_MAX && hw_cpu_present(hw, sib))
                 g_ui.prof_cf_staged[sib] = v;
         } else {
-            absent_push(0, id, v);
+            absent_push_core(id, v);
         }
     }
 }
@@ -1588,9 +1643,9 @@ void panel_profiles_cores_close(int keep)
         }
         profile_meta_compact(hw, &live_part);
 
-        res.ccd_n = live_part.ccd_n;
-        memcpy(res.ccd_ids, live_part.ccd_ids, sizeof(res.ccd_ids));
-        memcpy(res.ccd_mhz, live_part.ccd_mhz, sizeof(res.ccd_mhz));
+        res.grp_n = live_part.grp_n;
+        memcpy(res.grp_tok, live_part.grp_tok, sizeof(res.grp_tok));
+        memcpy(res.grp_mhz, live_part.grp_mhz, sizeof(res.grp_mhz));
 
         res.core_n = live_part.core_n;
         memcpy(res.core_ids, live_part.core_ids, sizeof(res.core_ids));
@@ -1599,10 +1654,11 @@ void panel_profiles_cores_close(int keep)
         int absent_cores = 0;
         for (int i = 0; i < g_ui.prof_cf_absent_n && i < CF_ABSENT_MAX; i++) {
             if (g_ui.prof_cf_absent_kind[i] == 1) {
-                if (res.ccd_n < PROFILE_CCD_MAX) {
-                    res.ccd_ids[res.ccd_n] = g_ui.prof_cf_absent_id[i];
-                    res.ccd_mhz[res.ccd_n] = g_ui.prof_cf_absent_mhz[i];
-                    res.ccd_n++;
+                if (res.grp_n < PROFILE_GRP_MAX) {
+                    snprintf(res.grp_tok[res.grp_n], sizeof(res.grp_tok[0]),
+                             "%s", g_ui.prof_cf_absent_tok[i]);
+                    res.grp_mhz[res.grp_n] = g_ui.prof_cf_absent_mhz[i];
+                    res.grp_n++;
                 }
             } else {
                 absent_cores++;
@@ -1619,23 +1675,25 @@ void panel_profiles_cores_close(int keep)
         if (absent_cores == 0)
             snprintf(res.topo, sizeof(res.topo), "%s", live_part.topo);
 
-        changed = res.ccd_n != g_ui.prof_core_undo.ccd_n ||
-                  memcmp(res.ccd_ids, g_ui.prof_core_undo.ccd_ids,
-                         (size_t)res.ccd_n * sizeof(int)) != 0 ||
-                  memcmp(res.ccd_mhz, g_ui.prof_core_undo.ccd_mhz,
-                         (size_t)res.ccd_n * sizeof(int)) != 0 ||
+        changed = res.grp_n != g_ui.prof_core_undo.grp_n ||
+                  memcmp(res.grp_mhz, g_ui.prof_core_undo.grp_mhz,
+                         (size_t)res.grp_n * sizeof(int)) != 0 ||
                   res.core_n != g_ui.prof_core_undo.core_n ||
                   memcmp(res.core_ids, g_ui.prof_core_undo.core_ids,
                          (size_t)res.core_n * sizeof(int)) != 0 ||
                   memcmp(res.core_mhz, g_ui.prof_core_undo.core_mhz,
                          (size_t)res.core_n * sizeof(int)) != 0 ||
                   strcmp(res.topo, g_ui.prof_core_undo.topo) != 0;
+        for (int i = 0; !changed && i < res.grp_n; i++) {
+            if (strcmp(res.grp_tok[i], g_ui.prof_core_undo.grp_tok[i]) != 0)
+                changed = true;
+        }
     }
     g_ui.prof_edit = res;
     if (changed) {
         g_ui.prof_edit_dirty = true;
-        ut_log("core grid: %d CCD · %d core rule(s) in snapshot",
-               res.ccd_n, res.core_n);
+        ut_log("core grid: %d group · %d core rule(s) in snapshot",
+               res.grp_n, res.core_n);
     }
     memset(g_ui.prof_cf_staged, 0, sizeof(g_ui.prof_cf_staged));
     g_ui.prof_cf_absent_n = 0;
@@ -2184,12 +2242,12 @@ static void draw_editor_pane(struct ncplane *n, const rect_t *r)
     if (hy > y) {
         if (g_ui.prof_in_edit && g_ui.prof_val_typing) {
             const char *fmt_hint =
-                g_ui.prof_edit_sel == SF_PPT
-                    ? "Enter ok · Esc cancel · watts SPL,SPPT,FPPT (e.g. 60,75,75 · one value = all three) or off"
+                g_ui.prof_edit_sel == SF_PL
+                    ? "Enter ok · Esc cancel · watts PL1,PL2[,PL3] (e.g. 60,75,75 · one value = all) or off"
                 : g_ui.prof_edit_sel == SF_GPU_CLOCK
                     ? "Enter ok · Esc cancel · MHz (180..3000) or 'reset' to unlock"
                 : g_ui.prof_edit_sel == SF_FREQ
-                    ? "Enter ok · Esc cancel · <mhz> | core <cpu-id> <mhz> | ccd <n> <mhz> | max | clear"
+                    ? "Enter ok · Esc cancel · <mhz> | core <cpu-id> <mhz> | group <name|n> <mhz> | max | clear"
                 : g_ui.prof_edit_sel == SF_AURA
                     ? "Enter ok · Esc cancel · <effect> <colour|hex>, e.g. static 1a2b3c"
                 : g_ui.prof_edit_sel == SF_ASUSD_AC || g_ui.prof_edit_sel == SF_ASUSD_BAT

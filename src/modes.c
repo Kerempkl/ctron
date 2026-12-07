@@ -19,11 +19,11 @@ const char *modes_path(char *out, size_t n)
 }
 
 static const struct { const char *name, *steps; } default_modes[] = {
-    { "turbo",      "profile performance, ppt P80, fan cool, hz max" },
+    { "turbo",      "profile performance, pl P80, fan cool, hz max" },
     { "performance","profile performance, fan stock, hz max" },
     { "balanced",   "profile balanced, fan stock" },
     { "quiet",      "profile quiet, fan stock, epp balance_power" },
-    { "silent",     "profile quiet, ppt Q45, fan silent, hz 60, epp power" },
+    { "silent",     "profile quiet, pl Q45, fan silent, hz 60, epp power" },
 };
 
 void modes_write_defaults(void)
@@ -164,7 +164,7 @@ static unsigned key_to_mask(const char *key, const char *val)
 {
     if (!strcasecmp(key, "profile"))       return MS_PROFILE;
     if (!strcasecmp(key, "epp"))           return MS_EPP;
-    if (!strcasecmp(key, "ppt"))           return MS_PPT;
+    if (!strcasecmp(key, "pl"))            return MS_PL;
     if (!strcasecmp(key, "hz"))            return MS_HZ;
     if (!strcasecmp(key, "battery"))       return MS_BAT;
     if (!strcasecmp(key, "kbd"))           return MS_KBD;
@@ -293,14 +293,19 @@ unsigned mode_snapshot(const hw_state_t *hw, unsigned want, mode_snap_t *snap)
 
     memset(snap, 0, sizeof(*snap));
     if (want & MS_PROFILE) { kept |= MS_PROFILE; snap->profile = hw->profile; }
-    if (want & MS_EPP)     { kept |= MS_EPP;     snap->epp = hw->epp; }
-    if (want & MS_PPT) {
-        /* a stale read (0) cannot be tracked: drop the whole triple */
-        if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0) {
-            kept |= MS_PPT;
-            snap->spl = hw->ppt_spl;
-            snap->sppt = hw->ppt_sppt;
-            snap->fppt = hw->ppt_fppt;
+    if (want & MS_EPP) {
+        if (hw->epp != HW_EPP_UNKNOWN) {
+            kept |= MS_EPP;
+            snap->epp = hw->epp;
+        }
+    }
+    if (want & MS_PL) {
+        /* a stale read (<= 0) cannot be tracked: drop the whole set */
+        if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
+            kept |= MS_PL;
+            snap->pl1 = hw->pl1;
+            snap->pl2 = hw->pl2;
+            snap->pl3 = (hw->pl_n == 2) ? 0 : hw->pl3;
         }
     }
     if (want & MS_HZ) {
@@ -363,14 +368,14 @@ int mode_drift_count(const hw_state_t *hw, unsigned mask,
             drift++;
     }
     if (mask & MS_EPP) {
-        if ((int)hw->epp != snap->epp)
+        if (hw->epp != HW_EPP_UNKNOWN && (int)hw->epp != snap->epp)
             drift++;
     }
-    if (mask & MS_PPT) {
-        /* unknown/stale live values (0) are not drift */
-        if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0 &&
-            (hw->ppt_spl != snap->spl || hw->ppt_sppt != snap->sppt ||
-             hw->ppt_fppt != snap->fppt))
+    if (mask & MS_PL) {
+        /* unknown/stale live values (<= 0) are not drift */
+        if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
+            (hw->pl1 != snap->pl1 || hw->pl2 != snap->pl2 ||
+             (hw->pl_n != 2 && hw->pl3 != snap->pl3)))
             drift++;
     }
     if (mask & MS_HZ) {
@@ -445,7 +450,7 @@ int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
     }
 
     bool profile_switched = false;
-    char ppt_replay[64] = "";
+    char pl_replay[64] = "";
     char cputemp_replay[32] = "";
 
     for (int i = 0; i < n; i++) {
@@ -461,11 +466,11 @@ int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
         bool is_prof = ut_ascii_ieq(key, "profile") ||
                        ut_ascii_ieq(key, "ac-profile") ||
                        ut_ascii_ieq(key, "battery-profile");
-        bool is_ppt = ut_ascii_ieq(key, "ppt");
+        bool is_pl  = ut_ascii_ieq(key, "pl");
         bool is_ct  = ut_ascii_ieq(key, "cpu-temp");
 
-        /* Let EC finish applying profile limits before overriding SMU caps */
-        if (profile_switched && (is_ppt || is_ct))
+        /* Let EC finish applying profile limits before overriding PL/SMU caps */
+        if (profile_switched && (is_pl || is_ct))
             usleep(250000);
 
         char serr[128];
@@ -479,19 +484,19 @@ int mode_apply(hw_state_t *hw, const char *steps, char *err, size_t errn)
             profile_switched = true;
             if (i + 1 < n)
                 usleep(300000);
-        } else if (is_ppt) {
-            snprintf(ppt_replay, sizeof(ppt_replay), "%s", val);
+        } else if (is_pl) {
+            snprintf(pl_replay, sizeof(pl_replay), "%s", val);
         } else if (is_ct) {
             snprintf(cputemp_replay, sizeof(cputemp_replay), "%s", val);
         }
     }
 
-    /* Re-assert SMU limits if a profile switch ran after or alongside them */
-    if (profile_switched && (ppt_replay[0] || cputemp_replay[0])) {
+    /* Re-assert power/temp limits if a profile switch ran after or alongside them */
+    if (profile_switched && (pl_replay[0] || cputemp_replay[0])) {
         usleep(250000);
         char serr[128];
-        if (ppt_replay[0])
-            cmd_run(hw, "ppt", ppt_replay, serr, sizeof(serr));
+        if (pl_replay[0])
+            cmd_run(hw, "pl", pl_replay, serr, sizeof(serr));
         if (cputemp_replay[0])
             cmd_run(hw, "cpu-temp", cputemp_replay, serr, sizeof(serr));
     }

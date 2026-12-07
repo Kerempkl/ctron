@@ -52,11 +52,12 @@ CASES = [
     ("ctron --ac-profile ", {"off", "quiet", "balanced", "performance"}),
     ("ctron --battery-profile ", {"off", "quiet", "balanced", "performance"}),
     ("ctron --epp b", {"balance_power", "balance_performance"}),
-    ("ctron --freq ", {"core", "ccd"}),
+    ("ctron --epp d", {"default"}),
+    ("ctron --freq ", {"core", "group"}),
     ("ctron --hz ", {"max"}),
-    ("ctron --ppt ", {"Q45", "B60", "P80", "45,55,55", "60,75,75",
-                      "80,80,80", "off", "on"}),
-    ("ctron --ppt=o", {"off", "on"}),
+    ("ctron --pl ", {"Q45", "B60", "P80", "45,55", "60,75", "45,55,55",
+                     "60,75,75", "80,80,80", "off", "on"}),
+    ("ctron --pl=o", {"off", "on"}),
     ("ctron --gpu-clock ", {"reset"}),
     ("ctron --panel-od ", {"on", "off"}),
     ("ctron --cpu-boost ", {"on", "off"}),
@@ -126,7 +127,7 @@ def seed_config(parent):
     # mirrors what ctron itself lists: a section needs a `steps =` line,
     # repeated sections count once, names are cut at 23 characters
     with open(os.path.join(cfg, "modes.ini"), "w") as f:
-        f.write("[turbo]\nsteps = profile performance, ppt P80\n"
+        f.write("[turbo]\nsteps = profile performance, pl P80\n"
                 "# [commented]\n; steps = nothing\n"
                 "[no-steps]\nname = nothing here\n"
                 "[dup]\nSTEPS = profile quiet\n[dup]\nsteps = profile balanced\n"
@@ -209,16 +210,18 @@ class Zsh:
                   "BUFFER=; zle reset-prompt }; "
                   "zle -N ctron-dump; bindkey '^G' ctron-dump\n"
                   % (sh_quote(COMP), sh_quote(dump)))
-        self.wait()
+        self.wait(expect=PROMPT)
 
     def send(self, text):
         os.write(self.fd, text.encode())
 
-    def wait(self, idle=0.35, limit=8.0):
+    def wait(self, idle=0.35, limit=8.0, expect=None):
         out = b""
         quiet = 0.0
         start = time.time()
-        while quiet < idle and time.time() - start < limit:
+        while time.time() - start < limit:
+            if quiet >= idle and (expect is None or expect.encode() in out):
+                break
             r, _, _ = select.select([self.fd], [], [], 0.05)
             if r:
                 try:

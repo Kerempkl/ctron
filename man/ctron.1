@@ -157,7 +157,7 @@ Add a mode. The steps are the remaining arguments joined by spaces, in
 the same \fIkey value\fP syntax as a mode file, so quote them:
 .RS
 .nf
-ctron mode add silent \(dqprofile quiet, ppt Q45, fan silent, hz 60\(dq
+ctron mode add silent \(dqprofile quiet, pl Q45, fan silent, hz 60\(dq
 .fi
 .RE
 With \fB\-\-dry\-run\fP validate the name and steps and print the mode
@@ -175,7 +175,7 @@ Apply a snapshot. Every line (and the \fB# topo:\fP topology fingerprint
 when per\-core \fBfreq = core\fP rules are present) is validated before
 any hardware write begins, so a bad or topology\-mismatched rule refuses
 the apply cleanly instead of leaving partial writes. CPU ceilings use
-three tiers (\fBfreq\fP aggregate, \fBfreq = ccd\fP \fIn mhz\fP, and
+three tiers (\fBfreq\fP aggregate, \fBfreq = group\fP \fIname|n mhz\fP, and
 physical\-core \fBfreq = core\fP \fIcpu\-id mhz\fP). Fields the snapshot
 leaves out are not touched. With \fB\-\-dry\-run\fP validate and print
 the steps instead.
@@ -213,19 +213,21 @@ changed.
 .BI \-\-battery\-profile " off|quiet|balanced|performance"
 The same for battery power.
 .TP
-.BI \-\-epp " power|balance_power|balance_performance|performance"
+.BI \-\-epp " power|balance_power|balance_performance|performance|default"
 Energy performance preference of the CPU.
 .TP
 .BI \-\-freq " mhz"
-Frequency ceiling for every thread (\fImhz\fP is 100..10000).
+Frequency ceiling for every thread (\fImhz\fP is 100..10000; on hybrid CPUs
+each core clamps to its own hardware maximum).
 .TP
 .BI \-\-freq " core " cpu\-id " " mhz
 Ceiling for one physical core (both SMT threads when topology is known;
 otherwise the single thread), \fIcpu\-id\fP being any present kernel cpu
 number of that core.
 .TP
-.BI \-\-freq " ccd " n " " mhz
-Ceiling for every thread of CCD \fIn\fP.
+.BI \-\-freq " group " name|n " " mhz
+Ceiling for every thread of core group \fIname|n\fP (e.g. \fBccd0\fP, \fBccd1\fP,
+\fBzen\fP, \fBzenc\fP, \fBp\fP, \fBe\fP, \fBlpe\fP, or 0\-based index).
 .TP
 .BI \-\-hz " rate|max"
 Display refresh rate; the nearest mode the compositor offers is used.
@@ -238,9 +240,11 @@ Battery charge limit in percent.
 Charge to 100 % once through \fBasusctl battery oneshot\fP. It needs
 asusctl, as there is no sysfs path for it.
 .TP
-.BI \-\-ppt " Q45|B60|P80|spl,sppt,fppt|off|on"
-CPU watt limits (SPL, SPPT, FPPT): \fBQ45\fP is 45/55/55 W, \fBB60\fP is
-60/75/75 W, \fBP80\fP is 80/80/80 W; or give the three values in watts.
+.BI \-\-pl " Q45|B60|P80|pl1,pl2[,pl3]|off|on"
+CPU power limits (PL1/PL2 on 2\-limit Intel platforms; PL1/PL2/PL3 on
+3\-limit AMD platforms): \fBQ45\fP is 45/55[/55] W, \fBB60\fP is
+60/75[/75] W, \fBP80\fP is 80/80[/80] W; or give the exact watt values
+matching the platform limit count.
 \fBoff\fP lifts the limits to what the BIOS reports as maximum and
 remembers the previous values; it is refused when the BIOS does not
 report them. \fBon\fP writes the remembered values back; without limits
@@ -248,7 +252,7 @@ applied this boot it refuses with an error (exit 1, same under
 \fB\-\-dry\-run\fP).
 .TP
 .BI \-\-cpu\-temp " 60..95|off"
-CPU thermal ceiling (SMU \fBTHM_LIMIT_CORE\fP / Tctl) in \(deC; \fBoff\fP
+CPU thermal ceiling (on AMD: SMU \fBTHM_LIMIT_CORE\fP / Tctl) in \(deC; \fBoff\fP
 (or \fBreset\fP) restores the 95 \(deC stock ceiling. Written natively
 through \fB/sys/kernel/ryzen_smu_drv\fP (read\-back verified via
 \fBpm_table\fP) when \fBryzen_smu\fP is loaded, falling back to
@@ -421,10 +425,10 @@ Single\-instance lock of the TUI.
 ctron                               # the TUI
 ctron \-\-status                     # everything ctron can read, once
 ctron \-\-doctor                     # what will work on this machine
-ctron \-\-ppt 45,55,65 \-\-dry\-run     # check three watt values, write nothing
+ctron \-\-pl 45,55,65 \-\-dry\-run      # check watt limits, write nothing
 ctron \-\-mode turbo                 # a bundle from modes.ini
 ctron \-\-gpu\-clock 1400             # lock the GPU core clock
-ctron \-\-freq ccd 1 3500            # ceiling for one CCD
+ctron \-\-freq group ccd1 3500       # ceiling for one core group (or p/e/zen/zenc/0)
 ctron \-\-hz 165                      # refresh rate through the compositor
 ctron \-\-fan\-curve cpu 40,60,80 80,140,220 \-\-fan\-write
 ctron \-\-apply\-startup              # the Boot snapshot, if one is selected

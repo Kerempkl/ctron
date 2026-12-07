@@ -176,10 +176,10 @@ enum {
     PW_EPP,
     PW_MODE,            /* shortcut bundle from modes.ini */
     PW_PRESET,          /* Q45 / B60 / P80 */
-    PW_SPL,
-    PW_SPPT,
-    PW_FPPT,
-    PW_PPT_LIMITS,
+    PW_PL1,
+    PW_PL2,
+    PW_PL3,
+    PW_PL_LIMITS,
     PW_GPUCLOCK,
     PW_CPUBOOST,
     PW_CPUFREQ,
@@ -197,7 +197,7 @@ static const int PW_GPU_STEPS[] = { 0, 800, 1000, 1200, 1400, 1600, 1800, 2100 }
 
 static const struct { int first; const char *name; } PW_GROUPS[] = {
     { PW_PROFILE,  "PLATFORM" },
-    { PW_PRESET,   "POWER LIMITS (PPT)" },
+    { PW_PRESET,   "CPU POWER LIMITS" },
     { PW_GPUCLOCK, "CLOCKS & BOOST" },
 };
 #define PW_GROUPS_N ((int)(sizeof(PW_GROUPS) / sizeof(PW_GROUPS[0])))
@@ -206,18 +206,34 @@ static const char *const PW_DESCS[PW_ROWS] = {
     "firmware power profile — fan, clock and EPP defaults follow it",
     "asusd re-applies this profile on AC power events (off = no takeover)",
     "asusd re-applies this profile on battery events (off = no takeover)",
-    "scheduler energy-vs-performance hint (amd-pstate)",
+    "scheduler energy-vs-performance hint (pstate EPP)",
     "modes.ini shortcut bundle — h/l pick, Enter applies bundle",
-    "one pick stages the whole watt triple; custom = anything else",
-    "long-term watt ceiling — main knob for thermals and battery",
-    "watt ceiling during longer boosts (seconds-scale)",
-    "watt ceiling for short bursts (sub-second)",
-    "off lifts SMU caps to BIOS-reported maxima (requires asus-armoury limits)",
+    "one pick stages the power-limit set; custom = anything else",
+    "PL1 sustained watt ceiling — main knob for thermals and battery",
+    "PL2 short-term boost watt ceiling (seconds-scale)",
+    "PL3 fast burst watt ceiling (sub-second; AMD only)",
+    "off lifts CPU power limits to BIOS maxima (requires asus-armoury limits)",
     "dGPU clock lock; driver default = no lock (session-only)",
-    "off disables turbo frequencies entirely",
-    "MHz ceiling for all cores; per-core / CCD ceilings via 'c' or Enter",
-    "SMU Tctl thermal ceiling (60–95 °C; 95 °C = stock default)",
+    "off disables turbo/boost frequencies entirely",
+    "MHz ceiling for all cores; per-core / group ceilings via 'c' or Enter",
+    "CPU thermal ceiling (60–95 °C; 95 °C = stock default)",
 };
+
+static bool pw_row_hidden(int row)
+{
+    return row == PW_PL3 && g_ui.hw && g_ui.hw->pl_n == 2;
+}
+
+static int pw_step_sel(int cur, int dir)
+{
+    int r = cur;
+    for (int i = 0; i < PW_ROWS; i++) {
+        r = (r + (dir > 0 ? 1 : PW_ROWS - 1)) % PW_ROWS;
+        if (!pw_row_hidden(r))
+            return r;
+    }
+    return cur;
+}
 
 static const char *pw_group_name(int row)
 {
@@ -229,7 +245,10 @@ static const char *pw_group_name(int row)
 
 static int pw_slot(int row)
 {
-    int s = row;
+    int s = 0;
+    for (int i = 0; i < row; i++)
+        if (!pw_row_hidden(i))
+            s++;
     for (int g = 0; g < PW_GROUPS_N; g++)
         if (PW_GROUPS[g].first <= row)
             s++;
@@ -238,7 +257,8 @@ static int pw_slot(int row)
 
 static void pw_view_clamp(int budget)
 {
-    int total = PW_ROWS + PW_GROUPS_N;
+    int vis_rows = PW_ROWS - (pw_row_hidden(PW_PL3) ? 1 : 0);
+    int total = vis_rows + PW_GROUPS_N;
     if (budget >= total) {
         g_ui.pw_top = 0;
         return;
@@ -255,6 +275,8 @@ static void pw_view_clamp(int budget)
             break;
     }
     for (int t = PW_ROWS - 1; t >= 0; t--) {
+        if (pw_row_hidden(t))
+            continue;
         int tl = pw_slot(t) - (pw_group_name(t) ? 1 : 0);
         if (tl + budget - 1 >= total - 1 || t == 0) {
             if (top > t)
@@ -265,11 +287,11 @@ static void pw_view_clamp(int budget)
     g_ui.pw_top = top;
 }
 
-static int pw_preset_match(int spl, int sppt, int fppt)
+static int pw_preset_match(int pl_n, int pl1, int pl2, int pl3)
 {
     for (int i = 0; i < 3; i++)
-        if (spl == PW_PRESET_WATTS[i][0] && sppt == PW_PRESET_WATTS[i][1] &&
-            fppt == PW_PRESET_WATTS[i][2])
+        if (pl1 == PW_PRESET_WATTS[i][0] && pl2 == PW_PRESET_WATTS[i][1] &&
+            (pl_n == 2 || pl3 == PW_PRESET_WATTS[i][2]))
             return i;
     return -1;
 }
@@ -279,8 +301,8 @@ enum {
     PW_W_AC      = 1 << 1,
     PW_W_BAT     = 1 << 2,
     PW_W_EPP     = 1 << 3,
-    PW_W_PPT_OFF = 1 << 4,
-    PW_W_PPT     = 1 << 5,
+    PW_W_PL_OFF  = 1 << 4,
+    PW_W_PL      = 1 << 5,
     PW_W_GPU     = 1 << 6,
     PW_W_BOOST   = 1 << 8,
     PW_W_CPUFREQ = 1 << 9,
@@ -292,7 +314,7 @@ static int pw_smin, pw_smax, pw_pmin, pw_pmax, pw_fmin, pw_fmax;
 static bool pw_lim_known;
 static long pw_lim_ms;
 
-static void pw_ppt_base(const hw_state_t *hw, int *spl, int *sppt, int *fppt);
+static void pw_pl_base(const hw_state_t *hw, int *pl1, int *pl2, int *pl3);
 static int pw_cputemp_base(const hw_state_t *hw);
 
 static void pw_sync_untouched(const hw_state_t *hw)
@@ -301,9 +323,9 @@ static void pw_sync_untouched(const hw_state_t *hw)
         return;
     if (!(g_ui.pw_touched & PW_T_PROFILE))
         g_ui.pwv_profile = (int)hw->profile;
-    if (!(g_ui.pw_touched & (PW_T_PPT | PW_T_PPT_OFF))) {
-        pw_ppt_base(hw, &g_ui.pwv_spl, &g_ui.pwv_sppt, &g_ui.pwv_fppt);
-        int m = pw_preset_match(g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+    if (!(g_ui.pw_touched & (PW_T_PL | PW_T_PL_OFF))) {
+        pw_pl_base(hw, &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3);
+        int m = pw_preset_match(hw->pl_n, g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3);
         g_ui.pw_preset_sel = m >= 0 ? m : -1;
     }
     if (!(g_ui.pw_touched & PW_T_CPUFREQ))
@@ -317,8 +339,8 @@ static void pw_refresh_limits(void)
     long t = ut_mono_ms();
     if (pw_lim_ms != 0 && t - pw_lim_ms <= 1000)
         return;
-    pw_lim_known = ctrl_ppt_limits(g_ui.hw, &pw_smin, &pw_smax,
-                                   &pw_pmin, &pw_pmax, &pw_fmin, &pw_fmax);
+    pw_lim_known = ctrl_pl_limits(g_ui.hw, &pw_smin, &pw_smax,
+                                  &pw_pmin, &pw_pmax, &pw_fmin, &pw_fmax);
     pw_lim_ms = t;
 }
 
@@ -331,17 +353,17 @@ static unsigned pw_write_mask(const hw_state_t *hw)
         m |= PW_W_AC;
     if (hw->asusd_bat != -2 && g_ui.pwv_asusd_bat != hw->asusd_bat)
         m |= PW_W_BAT;
-    if (g_ui.pwv_epp != (int)hw->epp)
+    if (g_ui.pwv_epp >= 0 && g_ui.pwv_epp != (int)hw->epp)
         m |= PW_W_EPP;
-    if (pw_lim_known && g_ui.pwv_ppt_off != hw->ppt_off)
-        m |= PW_W_PPT_OFF;
-    if (!g_ui.pwv_ppt_off &&
-        g_ui.pwv_spl > 0 && g_ui.pwv_sppt > 0 && g_ui.pwv_fppt > 0 &&
-        ((g_ui.pw_touched & PW_T_PPT) ||
-         (hw->ppt_spl > 0 && g_ui.pwv_spl != hw->ppt_spl) ||
-         (hw->ppt_sppt > 0 && g_ui.pwv_sppt != hw->ppt_sppt) ||
-         (hw->ppt_fppt > 0 && g_ui.pwv_fppt != hw->ppt_fppt)))
-        m |= PW_W_PPT;
+    if (pw_lim_known && g_ui.pwv_pl_off != hw->pl_off)
+        m |= PW_W_PL_OFF;
+    if (!g_ui.pwv_pl_off &&
+        hw_pl_vals_valid(hw->pl_n, g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3) &&
+        ((g_ui.pw_touched & PW_T_PL) ||
+         (hw->pl1 > 0 && g_ui.pwv_pl1 != hw->pl1) ||
+         (hw->pl2 > 0 && g_ui.pwv_pl2 != hw->pl2) ||
+         (hw->pl_n != 2 && hw->pl3 > 0 && g_ui.pwv_pl3 != hw->pl3)))
+        m |= PW_W_PL;
     if (g_ui.pwv_gpuclock != hw->gpu_clock_lock)
         m |= PW_W_GPU;
     if (g_ui.pwv_cpuboost != hw->cpu_boost)
@@ -374,23 +396,23 @@ const char *pw_selected_desc(void)
     return PW_DESCS[ut_clamp_i(g_ui.pw_sel, 0, PW_ROWS - 1)];
 }
 
-static void pw_ppt_base(const hw_state_t *hw, int *spl, int *sppt, int *fppt)
+static void pw_pl_base(const hw_state_t *hw, int *pl1, int *pl2, int *pl3)
 {
-    if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0) {
-        *spl = hw->ppt_spl;
-        *sppt = hw->ppt_sppt;
-        *fppt = hw->ppt_fppt;
-    } else if (hw->ppt_set_valid && hw->ppt_set_spl > 0 &&
-               hw->ppt_set_sppt > 0 && hw->ppt_set_fppt > 0) {
-        *spl = hw->ppt_set_spl;
-        *sppt = hw->ppt_set_sppt;
-        *fppt = hw->ppt_set_fppt;
+    if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
+        *pl1 = hw->pl1;
+        *pl2 = hw->pl2;
+        *pl3 = (hw->pl_n == 2) ? 0 : hw->pl3;
+    } else if (hw->pl_set_valid &&
+               hw_pl_vals_valid(hw->pl_n, hw->pl_set_1, hw->pl_set_2, hw->pl_set_3)) {
+        *pl1 = hw->pl_set_1;
+        *pl2 = hw->pl_set_2;
+        *pl3 = (hw->pl_n == 2) ? 0 : hw->pl_set_3;
     } else {
         /* Never fabricate watt values when kernel read-back is unknown and
-         * no PPT limit has been applied in this boot. */
-        *spl = 0;
-        *sppt = 0;
-        *fppt = 0;
+         * no power limit has been applied in this boot. */
+        *pl1 = 0;
+        *pl2 = 0;
+        *pl3 = 0;
     }
 }
 
@@ -413,19 +435,21 @@ void pw_sync_from_hw(void)
     if (hw->asusd_bat != -2)
         g_ui.pwv_asusd_bat = hw->asusd_bat;
     g_ui.pwv_epp = (int)hw->epp;
-    pw_ppt_base(hw, &g_ui.pwv_spl, &g_ui.pwv_sppt, &g_ui.pwv_fppt);
+    pw_pl_base(hw, &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3);
     g_ui.pwv_gpuclock = hw->gpu_clock_lock;
     g_ui.pwv_mhz = hw->cpu_mhz_limit > 0 ? hw->cpu_mhz_limit : hw->cpu_mhz_max;
     g_ui.pwv_cputemp = pw_cputemp_base(hw);
     g_ui.pwv_cpuboost = hw->cpu_boost;
-    g_ui.pwv_ppt_off = pw_lim_known ? hw->ppt_off : false;
+    g_ui.pwv_pl_off = pw_lim_known ? hw->pl_off : false;
     g_ui.ctl_mode_pick = false;
     g_ui.pw_quit_warned = false;
     g_ui.pw_touched = 0;
     {
-        int m = pw_preset_match(g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+        int m = pw_preset_match(hw->pl_n, g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3);
         g_ui.pw_preset_sel = m >= 0 ? m : -1;
     }
+    if (pw_row_hidden(g_ui.pw_sel))
+        g_ui.pw_sel = PW_PL2;
     pw_recompute_dirty();
 }
 
@@ -441,16 +465,16 @@ void pw_revert_all(void)
     ut_log("power settings reverted");
 }
 
-static void pw_stage_preset(int spl, int sppt, int fppt)
+static void pw_stage_preset(int pl1, int pl2, int pl3)
 {
     int smin, smax, pmin, pmax, fmin, fmax;
-    ctrl_ppt_limits(g_ui.hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
-    ctrl_ppt_order(&spl, &sppt, &fppt, smin, smax, pmin, pmax, fmin, fmax);
-    g_ui.pwv_spl = spl;
-    g_ui.pwv_sppt = sppt;
-    g_ui.pwv_fppt = fppt;
-    g_ui.pwv_ppt_off = false;
-    g_ui.pw_touched |= PW_T_PPT;
+    ctrl_pl_limits(g_ui.hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+    ctrl_pl_order(g_ui.hw->pl_n, &pl1, &pl2, &pl3, smin, smax, pmin, pmax, fmin, fmax);
+    g_ui.pwv_pl1 = pl1;
+    g_ui.pwv_pl2 = pl2;
+    g_ui.pwv_pl3 = (g_ui.hw->pl_n == 2) ? 0 : pl3;
+    g_ui.pwv_pl_off = false;
+    g_ui.pw_touched |= PW_T_PL;
     pw_recompute_dirty();
 }
 
@@ -489,8 +513,15 @@ static void pw_nudge_row(int row, int dir)
         break;
     }
     case PW_EPP:
-        g_ui.pwv_epp = (g_ui.pwv_epp +
-                        (dir > 0 ? 1 : HW_EPP_COUNT - 1)) % HW_EPP_COUNT;
+        if (!hw->has_epp) {
+            ut_log("epp: energy_performance_preference unavailable on this CPU");
+            return;
+        }
+        if (g_ui.pwv_epp < 0)
+            g_ui.pwv_epp = dir > 0 ? HW_EPP_POWER : HW_EPP_DEFAULT;
+        else
+            g_ui.pwv_epp = (g_ui.pwv_epp +
+                            (dir > 0 ? 1 : HW_EPP_COUNT - 1)) % HW_EPP_COUNT;
         g_ui.pw_touched |= PW_T_EPP;
         break;
     case PW_MODE:
@@ -500,25 +531,25 @@ static void pw_nudge_row(int row, int dir)
             g_ui.ctl_mode_pick = true;
         }
         return;
-    case PW_SPL: case PW_SPPT: case PW_FPPT: {
+    case PW_PL1: case PW_PL2: case PW_PL3: {
         int smin, smax, pmin, pmax, fmin, fmax;
-        ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
-        if (g_ui.pwv_spl <= 0 || g_ui.pwv_sppt <= 0 || g_ui.pwv_fppt <= 0) {
-            /* First step from unset ("--"): seed a conservative triple */
-            g_ui.pwv_spl = 45;
-            g_ui.pwv_sppt = 55;
-            g_ui.pwv_fppt = 55;
-        } else if (row == PW_SPL) {
-            g_ui.pwv_spl += 5 * dir;
-        } else if (row == PW_SPPT) {
-            g_ui.pwv_sppt += 5 * dir;
+        ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+        if (!hw_pl_vals_valid(hw->pl_n, g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3)) {
+            /* First step from unset ("--"): seed a conservative set */
+            g_ui.pwv_pl1 = 45;
+            g_ui.pwv_pl2 = 55;
+            g_ui.pwv_pl3 = hw->pl_n == 2 ? 0 : 55;
+        } else if (row == PW_PL1) {
+            g_ui.pwv_pl1 += 5 * dir;
+        } else if (row == PW_PL2) {
+            g_ui.pwv_pl2 += 5 * dir;
         } else {
-            g_ui.pwv_fppt += 5 * dir;
+            g_ui.pwv_pl3 += 5 * dir;
         }
-        g_ui.pwv_ppt_off = false;
-        ctrl_ppt_order(&g_ui.pwv_spl, &g_ui.pwv_sppt, &g_ui.pwv_fppt,
-                       smin, smax, pmin, pmax, fmin, fmax);
-        g_ui.pw_touched |= PW_T_PPT;
+        g_ui.pwv_pl_off = false;
+        ctrl_pl_order(hw->pl_n, &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3,
+                      smin, smax, pmin, pmax, fmin, fmax);
+        g_ui.pw_touched |= PW_T_PL;
         break;
     }
     case PW_PRESET:
@@ -528,32 +559,32 @@ static void pw_nudge_row(int row, int dir)
             g_ui.pw_preset_sel = (g_ui.pw_preset_sel + (dir > 0 ? 1 : 2)) % 3;
         pw_stage_preset_idx(g_ui.pw_preset_sel);
         return;
-    case PW_PPT_LIMITS:
+    case PW_PL_LIMITS:
         pw_refresh_limits();
         if (!pw_lim_known) {
-            ut_log("ppt limits: unavailable — BIOS exposes no safe maxima "
-                   "(set SPL/SPPT/FPPT manually)");
+            ut_log("pl limits: unavailable — BIOS exposes no safe maxima "
+                   "(set %s manually)", hw->pl_n == 2 ? "PL1/PL2" : "PL1/PL2/PL3");
             return;
         }
-        if (!g_ui.pwv_ppt_off) {
+        if (!g_ui.pwv_pl_off) {
             int smin, smax, pmin, pmax, fmin, fmax;
-            ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
-            g_ui.pwv_spl = smax;
-            g_ui.pwv_sppt = pmax;
-            g_ui.pwv_fppt = fmax;
-            g_ui.pwv_ppt_off = true;
+            ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+            g_ui.pwv_pl1 = smax;
+            g_ui.pwv_pl2 = pmax;
+            g_ui.pwv_pl3 = hw->pl_n == 2 ? 0 : fmax;
+            g_ui.pwv_pl_off = true;
         } else {
-            g_ui.pwv_ppt_off = false;
-            if (!hw->ppt_off) {
-                pw_ppt_base(hw, &g_ui.pwv_spl, &g_ui.pwv_sppt, &g_ui.pwv_fppt);
-            } else if (hw->ppt_saved_spl > 0 && hw->ppt_saved_sppt > 0 &&
-                       hw->ppt_saved_fppt > 0) {
-                g_ui.pwv_spl = hw->ppt_saved_spl;
-                g_ui.pwv_sppt = hw->ppt_saved_sppt;
-                g_ui.pwv_fppt = hw->ppt_saved_fppt;
+            g_ui.pwv_pl_off = false;
+            if (!hw->pl_off) {
+                pw_pl_base(hw, &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3);
+            } else if (hw_pl_vals_valid(hw->pl_n, hw->pl_saved_1,
+                                        hw->pl_saved_2, hw->pl_saved_3)) {
+                g_ui.pwv_pl1 = hw->pl_saved_1;
+                g_ui.pwv_pl2 = hw->pl_saved_2;
+                g_ui.pwv_pl3 = hw->pl_n == 2 ? 0 : hw->pl_saved_3;
             }
         }
-        g_ui.pw_touched |= PW_T_PPT_OFF;
+        g_ui.pw_touched |= PW_T_PL_OFF;
         break;
     case PW_GPUCLOCK: {
         int n = (int)(sizeof(PW_GPU_STEPS) / sizeof(PW_GPU_STEPS[0]));
@@ -623,31 +654,34 @@ static void pw_diff_summary(char *out, size_t n)
         snprintf(e, sizeof(e), "EPP %s", hw_epp_name((hw_epp_t)g_ui.pwv_epp));
         sum_app(out, n, &off, e);
     }
-    if (wm & PW_W_PPT_OFF) {
-        sum_app(out, n, &off, g_ui.pwv_ppt_off ? "PPT limits off" : "PPT limits on");
-    } else if (wm & PW_W_PPT) {
+    if (wm & PW_W_PL_OFF) {
+        sum_app(out, n, &off, g_ui.pwv_pl_off ? "PL limits off" : "PL limits on");
+    } else if (wm & PW_W_PL) {
         int watts = 0;
-        int bspl  = hw->ppt_spl  > 0 ? hw->ppt_spl  : (hw->ppt_set_valid ? hw->ppt_set_spl  : 0);
-        int bsppt = hw->ppt_sppt > 0 ? hw->ppt_sppt : (hw->ppt_set_valid ? hw->ppt_set_sppt : 0);
-        int bfppt = hw->ppt_fppt > 0 ? hw->ppt_fppt : (hw->ppt_set_valid ? hw->ppt_set_fppt : 0);
-        if (bspl > 0 && g_ui.pwv_spl != bspl) {
-            snprintf(e, sizeof(e), "SPL %d→%d W", bspl, g_ui.pwv_spl);
+        int b1 = hw->pl1 > 0 ? hw->pl1 : (hw->pl_set_valid ? hw->pl_set_1 : 0);
+        int b2 = hw->pl2 > 0 ? hw->pl2 : (hw->pl_set_valid ? hw->pl_set_2 : 0);
+        int b3 = hw->pl_n == 2 ? 0 : (hw->pl3 > 0 ? hw->pl3 : (hw->pl_set_valid ? hw->pl_set_3 : 0));
+        if (b1 > 0 && g_ui.pwv_pl1 != b1) {
+            snprintf(e, sizeof(e), "PL1 %d→%d W", b1, g_ui.pwv_pl1);
             sum_app(out, n, &off, e); watts++;
-        } else if (bspl <= 0 && g_ui.pwv_spl > 0) {
-            snprintf(e, sizeof(e), "SPL →%d W", g_ui.pwv_spl);
-            sum_app(out, n, &off, e); watts++;
-        }
-        if (bsppt > 0 && g_ui.pwv_sppt != bsppt) {
-            snprintf(e, sizeof(e), "SPPT %d→%d W", bsppt, g_ui.pwv_sppt);
+        } else if (b1 <= 0 && g_ui.pwv_pl1 > 0) {
+            snprintf(e, sizeof(e), "PL1 →%d W", g_ui.pwv_pl1);
             sum_app(out, n, &off, e); watts++;
         }
-        if (bfppt > 0 && g_ui.pwv_fppt != bfppt) {
-            snprintf(e, sizeof(e), "FPPT %d→%d W", bfppt, g_ui.pwv_fppt);
+        if (b2 > 0 && g_ui.pwv_pl2 != b2) {
+            snprintf(e, sizeof(e), "PL2 %d→%d W", b2, g_ui.pwv_pl2);
+            sum_app(out, n, &off, e); watts++;
+        }
+        if (hw->pl_n != 2 && b3 > 0 && g_ui.pwv_pl3 != b3) {
+            snprintf(e, sizeof(e), "PL3 %d→%d W", b3, g_ui.pwv_pl3);
             sum_app(out, n, &off, e); watts++;
         }
         if (!watts) {
-            snprintf(e, sizeof(e), "PPT %d/%d/%d W",
-                     g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+            if (hw->pl_n == 2)
+                snprintf(e, sizeof(e), "PL %d/%d W", g_ui.pwv_pl1, g_ui.pwv_pl2);
+            else
+                snprintf(e, sizeof(e), "PL %d/%d/%d W",
+                         g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3);
             sum_app(out, n, &off, e);
         }
     }
@@ -714,7 +748,7 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
     /* 2. Let power-profiles-daemon / asusd / EC settle after a profile write */
     if (prof_changed &&
         (wm & (PW_W_EPP | PW_W_BOOST | PW_W_CPUFREQ | PW_W_CORES |
-               PW_W_PPT_OFF | PW_W_PPT | PW_W_CPUTEMP)))
+               PW_W_PL_OFF | PW_W_PL | PW_W_CPUTEMP)))
         usleep(300000);
 
     if (wm & PW_W_BOOST) {
@@ -752,15 +786,15 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
         fails += cfails;
     }
 
-    if (wm & PW_W_PPT_OFF) {
-        if (g_ui.pwv_ppt_off ? ctrl_ppt_off(hw) != 0 : ctrl_ppt_restore(hw) != 0)
+    if (wm & PW_W_PL_OFF) {
+        if (g_ui.pwv_pl_off ? ctrl_pl_off(hw) != 0 : ctrl_pl_restore(hw) != 0)
             fails++;
     }
-    if (wm & PW_W_PPT) {
-        int prc = ctrl_set_ppt(hw, g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+    if (wm & PW_W_PL) {
+        int prc = ctrl_set_pl(hw, g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3);
         if (prc != 0 && prof_changed) {
             usleep(200000);
-            prc = ctrl_set_ppt(hw, g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+            prc = ctrl_set_pl(hw, g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3);
         }
         if (prc != 0)
             fails++;
@@ -781,9 +815,9 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
 static void pw_row_range(int row, char *out, size_t n)
 {
     switch (row) {
-    case PW_SPL:  snprintf(out, n, "%d–%d", pw_smin, pw_smax); break;
-    case PW_SPPT: snprintf(out, n, "%d–%d", pw_pmin, pw_pmax); break;
-    case PW_FPPT: snprintf(out, n, "%d–%d", pw_fmin, pw_fmax); break;
+    case PW_PL1: snprintf(out, n, "%d–%d", pw_smin, pw_smax); break;
+    case PW_PL2: snprintf(out, n, "%d–%d", pw_pmin, pw_pmax); break;
+    case PW_PL3: snprintf(out, n, "%d–%d", pw_fmin, pw_fmax); break;
     case PW_GPUCLOCK:
         if (g_ui.hw->gpu_mhz_max > 0)
             snprintf(out, n, "0=reset | 800–%d", g_ui.hw->gpu_mhz_max);
@@ -806,16 +840,16 @@ static void pw_row_range(int row, char *out, size_t n)
 
 static bool pw_row_numeric(int row)
 {
-    return row == PW_SPL || row == PW_SPPT || row == PW_FPPT ||
+    return row == PW_PL1 || row == PW_PL2 || row == PW_PL3 ||
            row == PW_GPUCLOCK || row == PW_CPUFREQ || row == PW_CPUTEMP;
 }
 
 static int pw_staged_value(int row)
 {
     switch (row) {
-    case PW_SPL:      return g_ui.pwv_spl;
-    case PW_SPPT:     return g_ui.pwv_sppt;
-    case PW_FPPT:     return g_ui.pwv_fppt;
+    case PW_PL1:      return g_ui.pwv_pl1;
+    case PW_PL2:      return g_ui.pwv_pl2;
+    case PW_PL3:      return g_ui.pwv_pl3;
     case PW_GPUCLOCK: return g_ui.pwv_gpuclock;
     case PW_CPUFREQ:  return g_ui.pwv_mhz;
     case PW_CPUTEMP:  return g_ui.pwv_cputemp > 0 ? g_ui.pwv_cputemp : 85;
@@ -835,19 +869,19 @@ static void pw_commit_typed(void)
     int v = atoi(g_ui.pw_input.buf);
     g_ui.pw_msg_ms = 0;
     switch (g_ui.pw_sel) {
-    case PW_SPL: case PW_SPPT: case PW_FPPT: {
+    case PW_PL1: case PW_PL2: case PW_PL3: {
         int smin, smax, pmin, pmax, fmin, fmax;
-        ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
-        if (g_ui.pwv_spl <= 0)  g_ui.pwv_spl = v;
-        if (g_ui.pwv_sppt <= 0) g_ui.pwv_sppt = v;
-        if (g_ui.pwv_fppt <= 0) g_ui.pwv_fppt = v;
-        if (g_ui.pw_sel == PW_SPL) g_ui.pwv_spl = v;
-        else if (g_ui.pw_sel == PW_SPPT) g_ui.pwv_sppt = v;
-        else g_ui.pwv_fppt = v;
-        g_ui.pwv_ppt_off = false;
-        ctrl_ppt_order(&g_ui.pwv_spl, &g_ui.pwv_sppt, &g_ui.pwv_fppt,
-                       smin, smax, pmin, pmax, fmin, fmax);
-        g_ui.pw_touched |= PW_T_PPT;
+        ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+        if (g_ui.pwv_pl1 <= 0) g_ui.pwv_pl1 = v;
+        if (g_ui.pwv_pl2 <= 0) g_ui.pwv_pl2 = v;
+        if (hw->pl_n != 2 && g_ui.pwv_pl3 <= 0) g_ui.pwv_pl3 = v;
+        if (g_ui.pw_sel == PW_PL1) g_ui.pwv_pl1 = v;
+        else if (g_ui.pw_sel == PW_PL2) g_ui.pwv_pl2 = v;
+        else g_ui.pwv_pl3 = v;
+        g_ui.pwv_pl_off = false;
+        ctrl_pl_order(hw->pl_n, &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3,
+                      smin, smax, pmin, pmax, fmin, fmax);
+        g_ui.pw_touched |= PW_T_PL;
         break;
     }
     case PW_GPUCLOCK:
@@ -899,14 +933,14 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
         rcfq[0] = '\0';
     snprintf(rctmp, sizeof(rctmp), "%d–%d", CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
 
-    bool ppt_touch = (g_ui.pw_touched & PW_T_PPT) != 0;
-    bool ct_touch  = (g_ui.pw_touched & PW_T_CPUTEMP) != 0;
-    fmt_val_ppt(spl,  sizeof(spl),  hw->ppt_spl,  hw->ppt_set_spl,
-                hw->ppt_set_valid, g_ui.pwv_spl,  ppt_touch, rspl);
-    fmt_val_ppt(sppt, sizeof(sppt), hw->ppt_sppt, hw->ppt_set_sppt,
-                hw->ppt_set_valid, g_ui.pwv_sppt, ppt_touch, rsppt);
-    fmt_val_ppt(fppt, sizeof(fppt), hw->ppt_fppt, hw->ppt_set_fppt,
-                hw->ppt_set_valid, g_ui.pwv_fppt, ppt_touch, rfppt);
+    bool pl_touch = (g_ui.pw_touched & PW_T_PL) != 0;
+    bool ct_touch = (g_ui.pw_touched & PW_T_CPUTEMP) != 0;
+    fmt_val_ppt(spl,  sizeof(spl),  hw->pl1, hw->pl_set_1,
+                hw->pl_set_valid, g_ui.pwv_pl1, pl_touch, rspl);
+    fmt_val_ppt(sppt, sizeof(sppt), hw->pl2, hw->pl_set_2,
+                hw->pl_set_valid, g_ui.pwv_pl2, pl_touch, rsppt);
+    fmt_val_ppt(fppt, sizeof(fppt), hw->pl3, hw->pl_set_3,
+                hw->pl_set_valid, g_ui.pwv_pl3, pl_touch, rfppt);
     fmt_val_mem_int(ctmp, sizeof(ctmp), hw->cpu_temp_lim, hw->cpu_temp_set_c,
                     hw->cpu_temp_set_valid, g_ui.pwv_cputemp, ct_touch,
                     " °C", rctmp);
@@ -940,14 +974,14 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
     fmt_val_bool(cb, sizeof(cb), hw->cpu_boost, g_ui.pwv_cpuboost);
     if (!pw_lim_known)
         snprintf(lim, sizeof(lim), "-- (BIOS limits unavailable)");
-    else if (g_ui.pwv_ppt_off != hw->ppt_off)
+    else if (g_ui.pwv_pl_off != hw->pl_off)
         snprintf(lim, sizeof(lim), "%s → %s ●",
-                 hw->ppt_off ? "removed (max)" : "on",
-                 g_ui.pwv_ppt_off ? "removed (max)" : "on");
-    else if (hw->ppt_off && hw->ppt_set_valid && hw->ppt_set_off)
+                 hw->pl_off ? "removed (max)" : "on",
+                 g_ui.pwv_pl_off ? "removed (max)" : "on");
+    else if (hw->pl_off && hw->pl_set_valid && hw->pl_set_off)
         snprintf(lim, sizeof(lim), "removed (max) (set)");
     else
-        snprintf(lim, sizeof(lim), "%s", hw->ppt_off ? "removed (max)" : "on");
+        snprintf(lim, sizeof(lim), "%s", hw->pl_off ? "removed (max)" : "on");
 
     char prof[64], epp[64];
     fmt_val_enum(prof, sizeof(prof), hw_profile_name(hw->profile),
@@ -989,18 +1023,22 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
                  hw_epp_name((hw_epp_t)g_ui.pwv_epp));
     pw_mode_val(modev, sizeof(modev));
 
-    int armed = pw_preset_match(g_ui.pwv_spl, g_ui.pwv_sppt, g_ui.pwv_fppt);
+    int armed = pw_preset_match(hw->pl_n, g_ui.pwv_pl1, g_ui.pwv_pl2, g_ui.pwv_pl3);
 
     const char *vals[PW_ROWS] = {
         prof, acv, bav, epp, modev,
         "", spl, sppt, fppt, lim,
         gclk, cb, cfq, ctmp,
     };
-    static const char *const labels[PW_ROWS] = {
+    bool is_two = (hw->pl_n == 2);
+    const char *labels[PW_ROWS] = {
         "Platform profile", "AC auto-profile", "Battery auto-profile",
         "EPP preference", "Quick mode",
-        "Presets", "SPL (sustained)", "SPPT (slow boost)", "FPPT (fast boost)",
-        "PPT limits",
+        "Presets",
+        is_two ? "PL1 (sustained)" : "PL1 (SPL)",
+        is_two ? "PL2 (short boost)" : "PL2 (SPPT)",
+        "PL3 (FPPT)",
+        "Power limits",
         "GPU clock limit", "CPU boost", "CPU clock limit", "CPU temp limit",
     };
 
@@ -1030,6 +1068,8 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
 
     int ln = 0;
     for (int i = g_ui.pw_top; i < PW_ROWS && ln < budget; i++) {
+        if (pw_row_hidden(i))
+            continue;
         int y = y0 + ln;
         const char *gn = pw_group_name(i);
         if (gn) {
@@ -1053,7 +1093,7 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
                                          TGT(TGT_PANEL_WORKSPACE,
                                              ACT_WS_PW_PRESET_BASE + b) };
             int cx = ui_btn_row(n, y, x + lw, w - lw, btns, 3);
-            if (armed < 0 && g_ui.pwv_spl > 0 && cx + 7 <= x + w)
+            if (armed < 0 && g_ui.pwv_pl1 > 0 && cx + 7 <= x + w)
                 ui_putln(n, cx, y, 7, "custom", pal->muted, false);
             tgt_register(x, y, lw, 1, TGT(TGT_PANEL_WORKSPACE, ACT_WS_PW_BASE + i));
         } else {
@@ -1063,7 +1103,8 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
         ln++;
     }
 
-    bool more_below = top_line + budget - 1 < PW_ROWS + PW_GROUPS_N - 1;
+    int vis_rows = PW_ROWS - (pw_row_hidden(PW_PL3) ? 1 : 0);
+    bool more_below = top_line + budget - 1 < vis_rows + PW_GROUPS_N - 1;
     if (g_ui.pw_top > 0 || more_below) {
         char mk[8] = "";
         if (g_ui.pw_top > 0) strcat(mk, "▲");
@@ -1605,8 +1646,8 @@ void panel_workspace_key(uint32_t key)
             return;
         }
         switch (key) {
-        case 'j': case NCKEY_DOWN: g_ui.pw_sel = (g_ui.pw_sel + 1) % PW_ROWS; return;
-        case 'k': case NCKEY_UP:   g_ui.pw_sel = (g_ui.pw_sel + PW_ROWS - 1) % PW_ROWS; return;
+        case 'j': case NCKEY_DOWN: g_ui.pw_sel = pw_step_sel(g_ui.pw_sel, +1); return;
+        case 'k': case NCKEY_UP:   g_ui.pw_sel = pw_step_sel(g_ui.pw_sel, -1); return;
         case 'h': case NCKEY_LEFT: pw_nudge_row(g_ui.pw_sel, -1); return;
         case 'l': case NCKEY_RIGHT: pw_nudge_row(g_ui.pw_sel, +1); return;
         case 'w': case 'W':

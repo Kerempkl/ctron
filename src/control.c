@@ -365,7 +365,12 @@ static bool any_cpu_boost_enabled(const int *ids, int n)
     }
     if (seen > 0)
         return on > 0;
-    return g > 0;
+    if (g > 0)
+        return true;
+    int nt = ut_read_int("/sys/devices/system/cpu/intel_pstate/no_turbo");
+    if (nt >= 0)
+        return nt == 0;
+    return false;
 }
 
 static void recompute_cpu_mhz_limit(hw_state_t *hw)
@@ -543,13 +548,23 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
     if (!hw || !ids || !mhz_vals || n <= 0 || n > HW_CPU_MAX)
         return -1;
 
+    int eff_vals[HW_CPU_MAX];
     int max_req = 0;
     bool uniform = true;
     for (int i = 0; i < n; i++) {
         if (ids[i] < 0 || ids[i] >= HW_CPU_MAX || !hw_cpu_present(hw, ids[i]))
             return -1;
-        if (mhz_vals[i] > max_req)
-            max_req = mhz_vals[i];
+        int req = mhz_vals[i];
+        int cmax = hw->cpu_mhz_core_max[ids[i]];
+        /* On hybrid / heterogeneous CPUs (e.g. P+E, Zen+Zen-c, X3D), a core
+         * whose known hardware ceiling is below the package peak clamps to
+         * its own ceiling so global requests (--freq 5000) verify honestly. */
+        if (cmax > 0 && hw->cpu_mhz_max > 0 && cmax < hw->cpu_mhz_max &&
+            req > cmax)
+            req = cmax;
+        eff_vals[i] = req;
+        if (req > max_req)
+            max_req = req;
         if (mhz_vals[i] != mhz_vals[0])
             uniform = false;
     }
@@ -584,12 +599,14 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
         }
         if (ok_streak == 0) {
             int info_khz = 0;
+            int per_info[HW_CPU_MAX] = {0};
             for (int i = 0; i < n; i++) {
                 char ip[96];
                 snprintf(ip, sizeof(ip),
                          "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq",
                          ids[i]);
                 int iv = ut_read_int(ip);
+                per_info[i] = iv;
                 if (iv > info_khz)
                     info_khz = iv;
             }
@@ -599,33 +616,40 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
                  * When boost is off and no profile switch occurred, sleeping
                  * 6.3 s will never raise cpuinfo_max_freq above nominal. */
                 if (!profile_switched && !any_cpu_boost_enabled(ids, n)) {
-                    rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
+                    rc = write_ceiling_buckets(ids, eff_vals, n, &werr);
                     if (rc == 0)
-                        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+                        bad = verify_ceiling_map(ids, eff_vals, n, &back_khz);
                     boost_off_clamp = true;
                     break;
                 }
                 continue; /* ceiling not open yet: writing would clamp */
             }
+            /* Refine per-CPU targets against live heterogeneous cpuinfo_max_freq
+             * once the fastest core's window is open. */
+            for (int i = 0; i < n; i++) {
+                if (per_info[i] > 0 && per_info[i] < info_khz - 2000 &&
+                    eff_vals[i] * 1000 > per_info[i] + 2000)
+                    eff_vals[i] = per_info[i] / 1000;
+            }
             if (writes_done >= 3)
                 continue; /* storm cap: verify-only from here on */
 
-            rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
+            rc = write_ceiling_buckets(ids, eff_vals, n, &werr);
             if (rc != 0)
                 break;
             writes_done++;
             ut_progress("CPU ceiling: wrote %d MHz, verifying", max_req);
             wrote_at_ms = waited_ms;
         }
-        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+        bad = verify_ceiling_map(ids, eff_vals, n, &back_khz);
         if (bad > 0 && !thermal_refreshed) {
-            int trc = refresh_thermal_qos_if_latched(ids, n, mhz_vals);
+            int trc = refresh_thermal_qos_if_latched(ids, n, eff_vals);
             if (trc > 0) {
                 thermal_refreshed = true;
-                rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
+                rc = write_ceiling_buckets(ids, eff_vals, n, &werr);
                 if (rc != 0)
                     break;
-                bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+                bad = verify_ceiling_map(ids, eff_vals, n, &back_khz);
             }
         }
         if (bad == 0) {
@@ -643,25 +667,25 @@ int ctrl_apply_cpu_ceilings(hw_state_t *hw, const int *ids,
         ut_progress("freq re-assert after the profile-switch window");
         usleep(1500000);
         waited_ms += 1500;
-        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+        bad = verify_ceiling_map(ids, eff_vals, n, &back_khz);
         if (bad != 0) {
             if (!thermal_refreshed)
-                (void)refresh_thermal_qos_if_latched(ids, n, mhz_vals);
-            rc = write_ceiling_buckets(ids, mhz_vals, n, &werr);
+                (void)refresh_thermal_qos_if_latched(ids, n, eff_vals);
+            rc = write_ceiling_buckets(ids, eff_vals, n, &werr);
             if (rc == 0) {
                 wrote_at_ms = waited_ms;
                 usleep(250000);
-                bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+                bad = verify_ceiling_map(ids, eff_vals, n, &back_khz);
             }
         }
     }
 
     if (rc == 0 && bad != 0 && back_khz == 0)
-        bad = verify_ceiling_map(ids, mhz_vals, n, &back_khz);
+        bad = verify_ceiling_map(ids, eff_vals, n, &back_khz);
 
     if (rc == 0 && bad == 0) {
         for (int i = 0; i < n; i++)
-            hw->cpu_mhz_core[ids[i]] = mhz_vals[i];
+            hw->cpu_mhz_core[ids[i]] = eff_vals[i];
         recompute_cpu_mhz_limit(hw);
         if (uniform && n == hw->cpu_n) {
             if (wrote_at_ms > 0)
@@ -701,24 +725,28 @@ int ctrl_set_cpu_max_mhz_list(hw_state_t *hw, const int *ids, int nids, int mhz)
 {
     if (!hw || !ids || nids <= 0 || nids > HW_CPU_MAX)
         return -1;
+    int vals_arr[HW_CPU_MAX];
+    int peak_eff = 0;
     for (int i = 0; i < nids; i++) {
         if (ids[i] < 0 || ids[i] >= HW_CPU_MAX || !hw_cpu_present(hw, ids[i]))
             return -1;
+        int eff = mhz;
+        int cmax = hw->cpu_mhz_core_max[ids[i]];
+        if (cmax > 0 && hw->cpu_mhz_max > 0 && cmax < hw->cpu_mhz_max &&
+            eff > cmax)
+            eff = cmax;
+        vals_arr[i] = eff;
+        if (eff > peak_eff)
+            peak_eff = eff;
     }
 
-    char val[24];
-    snprintf(val, sizeof(val), "%d", mhz * 1000);
     cpu_write_err_t werr = CPU_W_OK;
-    int rc = cpufreq_write_ids_ex(ids, nids, "scaling_max_freq", val, &werr);
+    int rc = write_ceiling_buckets(ids, vals_arr, nids, &werr);
     if (rc != 0) {
         ut_log("cpu %d%s max: FAILED (%s)",
                ids[0], nids > 1 ? "+" : "", cpu_write_err_reason(werr));
         return rc;
     }
-
-    int vals_arr[HW_CPU_MAX];
-    for (int i = 0; i < nids; i++)
-        vals_arr[i] = mhz;
 
     int bad = 0, last_back = -1;
     for (int pass = 0; pass < 2; pass++) {
@@ -731,9 +759,10 @@ int ctrl_set_cpu_max_mhz_list(hw_state_t *hw, const int *ids, int nids, int mhz)
                      ids[i]);
             int back_khz = ut_read_int(rp);
             int back = back_khz > 0 ? back_khz / 1000 : -1;
+            int want = vals_arr[i];
             last_back = back;
-            if (back > 0 && back - mhz <= 2 && mhz - back <= 2) {
-                hw->cpu_mhz_core[ids[i]] = mhz;
+            if (back > 0 && back - want <= 2 && want - back <= 2) {
+                hw->cpu_mhz_core[ids[i]] = want;
             } else {
                 if (back > 0)
                     hw->cpu_mhz_core[ids[i]] = back;
@@ -744,25 +773,25 @@ int ctrl_set_cpu_max_mhz_list(hw_state_t *hw, const int *ids, int nids, int mhz)
             break;
         if (refresh_thermal_qos_if_latched(ids, nids, vals_arr) <= 0)
             break;
-        if (cpufreq_write_ids_ex(ids, nids, "scaling_max_freq", val, &werr) != 0)
+        if (write_ceiling_buckets(ids, vals_arr, nids, &werr) != 0)
             break;
     }
     recompute_cpu_mhz_limit(hw);
 
     if (bad == 0) {
         if (nids == 1)
-            ut_log("cpu %d max: %d MHz (verified)", ids[0], mhz);
+            ut_log("cpu %d max: %d MHz (verified)", ids[0], vals_arr[0]);
         else if (nids == 2)
-            ut_log("cpu %d·%d max: %d MHz (verified)", ids[0], ids[1], mhz);
+            ut_log("cpu %d·%d max: %d MHz (verified)", ids[0], ids[1], peak_eff);
         else
-            ut_log("cpu batch (%d threads) max: %d MHz (verified)", nids, mhz);
+            ut_log("cpu batch (%d threads) max: %d MHz (verified)", nids, peak_eff);
     } else {
         if (nids == 1)
             ut_log("cpu %d max: %d MHz (VERIFY FAILED: reads %d)",
-                   ids[0], mhz, last_back);
+                   ids[0], vals_arr[0], last_back);
         else
             ut_log("cpu batch (%d/%d failed) max: %d MHz (VERIFY FAILED: reads %d)",
-                   bad, nids, mhz, last_back);
+                   bad, nids, peak_eff, last_back);
         rc = -1;
     }
     return rc;
@@ -899,38 +928,52 @@ int ctrl_set_cpu_boost(hw_state_t *hw, bool on)
             per_ids[per_n++] = hw->cpu_ids[c];
     }
 
-    if (!has_global && per_n == 0) {
+    bool has_intel_no_turbo = (!has_global && per_n == 0 &&
+        ut_path_exists("/sys/devices/system/cpu/intel_pstate/no_turbo"));
+
+    if (!has_global && per_n == 0 && !has_intel_no_turbo) {
         ut_log("cpu boost: FAILED (sysfs boost node unavailable)");
         return -1;
     }
 
-    char gpath[1][112];
-    snprintf(gpath[0], sizeof gpath[0], "/sys/devices/system/cpu/cpufreq/boost");
     cpu_write_err_t werr = CPU_W_OK;
-
-    if (on) {
-        /* Global boost MUST be enabled before per-policy store_local_boost("1"),
-         * otherwise drivers/cpufreq/cpufreq.c rejects per-CPU "1" with -EINVAL. */
-        if (has_global && sysfs_write_paths(gpath, 1, vstr, &werr) != 0) {
+    if (has_intel_no_turbo) {
+        /* intel_pstate/no_turbo is inverted: "0" = turbo enabled, "1" = disabled */
+        char ipath[1][112];
+        snprintf(ipath[0], sizeof ipath[0],
+                 "/sys/devices/system/cpu/intel_pstate/no_turbo");
+        if (sysfs_write_paths(ipath, 1, on ? "0" : "1", &werr) != 0) {
             ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
             return -1;
         }
-        if (per_n > 0 && cpufreq_write_ids_ex(per_ids, per_n, "boost",
-                                              vstr, &werr) != 0) {
-            ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
-            return -1;
-        }
-        if (per_n > 0)
-            (void)refresh_thermal_qos_if_latched(per_ids, per_n, NULL);
     } else {
-        if (per_n > 0 && cpufreq_write_ids_ex(per_ids, per_n, "boost",
-                                              vstr, &werr) != 0) {
-            ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
-            return -1;
-        }
-        if (has_global && sysfs_write_paths(gpath, 1, vstr, &werr) != 0) {
-            ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
-            return -1;
+        char gpath[1][112];
+        snprintf(gpath[0], sizeof gpath[0], "/sys/devices/system/cpu/cpufreq/boost");
+
+        if (on) {
+            /* Global boost MUST be enabled before per-policy store_local_boost("1"),
+             * otherwise drivers/cpufreq/cpufreq.c rejects per-CPU "1" with -EINVAL. */
+            if (has_global && sysfs_write_paths(gpath, 1, vstr, &werr) != 0) {
+                ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+                return -1;
+            }
+            if (per_n > 0 && cpufreq_write_ids_ex(per_ids, per_n, "boost",
+                                                  vstr, &werr) != 0) {
+                ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+                return -1;
+            }
+            if (per_n > 0)
+                (void)refresh_thermal_qos_if_latched(per_ids, per_n, NULL);
+        } else {
+            if (per_n > 0 && cpufreq_write_ids_ex(per_ids, per_n, "boost",
+                                                  vstr, &werr) != 0) {
+                ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+                return -1;
+            }
+            if (has_global && sysfs_write_paths(gpath, 1, vstr, &werr) != 0) {
+                ut_log("cpu boost: FAILED (%s)", cpu_write_err_reason(werr));
+                return -1;
+            }
         }
     }
 
@@ -1167,17 +1210,18 @@ static int smu_verify_tctl(int celsius, int *lt_out)
     return -1;
 }
 
-/* one PPT write through the resolved interface (hw->ppt_mode). Values
+/* one PL write through the resolved interface (hw->pl_mode). Values
  * arrive already clamped and ordered. */
-static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
+static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
 {
-    switch (hw->ppt_mode) {
-    case HW_PPT_ARMOURY: {
+    int n = (hw->pl_n == 2) ? 2 : 3;
+    switch (hw->pl_mode) {
+    case HW_PL_ARMOURY: {
         const char *attrs[3] = { "ppt_pl1_spl", "ppt_pl2_sppt", "ppt_pl3_fppt" };
         int vals[3];
         int rc = 0;
-        vals[0] = spl; vals[1] = sppt; vals[2] = fppt;
-        for (int i = 0; i < 3; i++) {
+        vals[0] = pl1; vals[1] = pl2; vals[2] = pl3;
+        for (int i = 0; i < n; i++) {
             char path[384], val[16];
             snprintf(path, sizeof(path), "%s/%s/current_value",
                      ARMOURY_ATTR, attrs[i]);
@@ -1187,15 +1231,15 @@ static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
         }
         return rc;
     }
-    case HW_PPT_RYZEN_SMU: {
+    case HW_PL_RYZEN_SMU: {
         unsigned op_spl, op_sppt, op_fppt;
         if (hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
                                  &op_spl, &op_sppt, &op_fppt, NULL) != 0)
             return -1;
         /* 1. Direct group-writable sysfs (ctron.tmpfiles.conf: 0 forks) */
-        if (smu_mp1_send_direct(op_spl,  (unsigned)(spl  * 1000)) == 0 &&
-            smu_mp1_send_direct(op_sppt, (unsigned)(sppt * 1000)) == 0 &&
-            smu_mp1_send_direct(op_fppt, (unsigned)(fppt * 1000)) == 0)
+        if (smu_mp1_send_direct(op_spl,  (unsigned)(pl1 * 1000)) == 0 &&
+            smu_mp1_send_direct(op_sppt, (unsigned)(pl2 * 1000)) == 0 &&
+            smu_mp1_send_direct(op_fppt, (unsigned)(pl3 * 1000)) == 0)
             return 0;
         if (!ut_sudo_fallback_allowed()) {
             ut_priv_denied_mark();
@@ -1205,23 +1249,23 @@ static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
         if (access(CTRON_PPT_WRAPPER, X_OK) == 0) {
             const char *av[7];
             char bufs[3][16];
-            ctrl_ppt_wrapper_argv(CTRON_PPT_WRAPPER, spl, sppt, fppt,
+            ctrl_ppt_wrapper_argv(CTRON_PPT_WRAPPER, pl1, pl2, pl3,
                                   av, bufs);
             if (ut_exec_argv(av, NULL, 0) == 0)
                 return 0;
         }
         /* 3. Binary-safe sudo -n tee to ryzen_smu_drv/{smu_args,mp1_smu_cmd} */
-        if (smu_mp1_send_tee(op_spl,  (unsigned)(spl  * 1000)) == 0 &&
-            smu_mp1_send_tee(op_sppt, (unsigned)(sppt * 1000)) == 0 &&
-            smu_mp1_send_tee(op_fppt, (unsigned)(fppt * 1000)) == 0)
+        if (smu_mp1_send_tee(op_spl,  (unsigned)(pl1 * 1000)) == 0 &&
+            smu_mp1_send_tee(op_sppt, (unsigned)(pl2 * 1000)) == 0 &&
+            smu_mp1_send_tee(op_fppt, (unsigned)(pl3 * 1000)) == 0)
             return 0;
         /* 4. Legacy sudoers fallback to ryzenadj when installed */
-        if (ppt_try_ryzenadj(spl, sppt, fppt) == 0)
+        if (ppt_try_ryzenadj(pl1, pl2, pl3) == 0)
             return 0;
         ut_priv_denied_mark();
         return -1;
     }
-    case HW_PPT_RYZENADJ: {
+    case HW_PL_RYZENADJ: {
         if (!ut_sudo_fallback_allowed()) {
             ut_priv_denied_mark();
             return -1;
@@ -1229,141 +1273,160 @@ static int ppt_write(hw_state_t *hw, int spl, int sppt, int fppt)
         if (access(CTRON_PPT_WRAPPER, X_OK) == 0) {
             const char *av[7];
             char bufs[3][16];
-            ctrl_ppt_wrapper_argv(CTRON_PPT_WRAPPER, spl, sppt, fppt,
+            ctrl_ppt_wrapper_argv(CTRON_PPT_WRAPPER, pl1, pl2, pl3,
                                   av, bufs);
             if (ut_exec_argv(av, NULL, 0) == 0)
                 return 0;
         }
-        if (ppt_try_ryzenadj(spl, sppt, fppt) == 0)
+        if (ppt_try_ryzenadj(pl1, pl2, pl3) == 0)
             return 0;
         ut_priv_denied_mark();
         return -1;
     }
+    case HW_PL_INTEL_RAPL:
+        /* Phase B: MSR + MMIO powercap write path */
+        return -1;
     default: {
         int rc = 0;
-        if (nbwmi_write("ppt_pl1_spl", spl) != 0)   rc = -1;
-        if (nbwmi_write("ppt_pl2_sppt", sppt) != 0) rc = -1;
-        if (nbwmi_write("ppt_fppt", fppt) != 0)     rc = -1;
+        if (nbwmi_write("ppt_pl1_spl", pl1) != 0)  rc = -1;
+        if (nbwmi_write("ppt_pl2_sppt", pl2) != 0) rc = -1;
+        if (n >= 3 && nbwmi_write("ppt_fppt", pl3) != 0) rc = -1;
         return rc;
     }
     }
 }
 
-static void ppt_log_ok(const hw_state_t *hw, int spl, int sppt, int fppt,
-                       bool verified)
+static void pl_log_ok(const hw_state_t *hw, int pl1, int pl2, int pl3,
+                      bool verified)
 {
-    switch (hw->ppt_mode) {
-    case HW_PPT_ARMOURY:
-        ut_log("ppt: %d/%d/%d W via armoury", spl, sppt, fppt);
+    char wbuf[40];
+    if (hw->pl_n == 2)
+        snprintf(wbuf, sizeof wbuf, "%d/%d W", pl1, pl2);
+    else
+        snprintf(wbuf, sizeof wbuf, "%d/%d/%d W", pl1, pl2, pl3);
+
+    switch (hw->pl_mode) {
+    case HW_PL_ARMOURY:
+        ut_log("pl: %s via armoury", wbuf);
         break;
-    case HW_PPT_RYZEN_SMU:
+    case HW_PL_RYZEN_SMU:
         if (verified)
-            ut_log("ppt: %d/%d/%d W via ryzen_smu (verified)", spl, sppt, fppt);
+            ut_log("pl: %s via ryzen_smu (verified)", wbuf);
         else
-            ut_log("ppt: %d/%d/%d W via ryzen_smu (re-apply after reboot/profile change)",
-                   spl, sppt, fppt);
+            ut_log("pl: %s via ryzen_smu (re-apply after reboot/profile change)", wbuf);
         break;
-    case HW_PPT_RYZENADJ:
+    case HW_PL_RYZENADJ:
         if (verified)
-            ut_log("ppt: %d/%d/%d W via ryzenadj (verified)", spl, sppt, fppt);
+            ut_log("pl: %s via ryzenadj (verified)", wbuf);
         else
-            ut_log("ppt: %d/%d/%d W via ryzenadj (no read-back on this platform "
-                   "— re-apply after reboot/profile change)", spl, sppt, fppt);
+            ut_log("pl: %s via ryzenadj (no read-back on this platform "
+                   "— re-apply after reboot/profile change)", wbuf);
         break;
     default:
-        ut_log("ppt: %d/%d/%d W via legacy nb-wmi (unverifiable on this "
-               "platform)", spl, sppt, fppt);
+        ut_log("pl: %s via legacy nb-wmi (unverifiable on this platform)", wbuf);
     }
 }
 
-bool ctrl_ppt_limits(const hw_state_t *hw,
-                     int *spl_min, int *spl_max,
-                     int *sppt_min, int *sppt_max,
-                     int *fppt_min, int *fppt_max)
+bool ctrl_pl_limits(const hw_state_t *hw,
+                    int *pl1_min, int *pl1_max,
+                    int *pl2_min, int *pl2_max,
+                    int *pl3_min, int *pl3_max)
 {
-    (void)hw;
     /* Try firmware-attributes limits first; generic fallback maxima cover
      * Dragon Range stock Performance limits (100/115/135 W on ASUS TUF A-series). */
     struct { const char *attr; int *min, *max; int dmin, dmax; } req[] = {
-        { "ppt_pl1_spl",  spl_min,  spl_max,  15, 120 },
-        { "ppt_pl2_sppt", sppt_min, sppt_max, 35, 135 },
-        { "ppt_pl3_fppt", fppt_min, fppt_max, 35, 150 },
+        { "ppt_pl1_spl",  pl1_min, pl1_max, 15, 120 },
+        { "ppt_pl2_sppt", pl2_min, pl2_max, 35, 135 },
+        { "ppt_pl3_fppt", pl3_min, pl3_max, 35, 150 },
     };
+    int need = (hw && hw->pl_n == 2) ? 2 : 3;
     int fw_max_n = 0;
     for (size_t i = 0; i < sizeof(req) / sizeof(req[0]); i++) {
         char path[384], buf[32];
-        *req[i].min = req[i].dmin;
-        *req[i].max = req[i].dmax;
-        /* real firmware-attribute file names are min_value/max_value
-         * (the earlier "min"/"max" reads never existed → silently fell
-         * back to these defaults everywhere) */
+        int vmin = req[i].dmin;
+        int vmax = req[i].dmax;
         snprintf(path, sizeof(path), "%s/%s/min_value", ARMOURY_ATTR, req[i].attr);
         if (ut_read_file(path, buf, sizeof(buf)) == 0 && atoi(buf) > 0)
-            *req[i].min = atoi(buf);
+            vmin = atoi(buf);
         snprintf(path, sizeof(path), "%s/%s/max_value", ARMOURY_ATTR, req[i].attr);
         if (ut_read_file(path, buf, sizeof(buf)) == 0 && atoi(buf) > 0) {
-            *req[i].max = atoi(buf);
-            fw_max_n++;
+            vmax = atoi(buf);
+            if ((int)i < need)
+                fw_max_n++;
         }
+        if (req[i].min) *req[i].min = vmin;
+        if (req[i].max) *req[i].max = vmax;
     }
-    return fw_max_n == 3;
+    return fw_max_n == need;
 }
 
-void ctrl_ppt_order(int *spl, int *sppt, int *fppt,
-                    int smin, int smax, int pmin, int pmax, int fmin, int fmax)
+void ctrl_pl_order(int pl_n, int *pl1, int *pl2, int *pl3,
+                   int smin, int smax, int pmin, int pmax, int fmin, int fmax)
 {
-    *spl  = ut_clamp_i(*spl,  smin, smax);
-    *sppt = ut_clamp_i(*sppt, pmin, pmax);
-    *fppt = ut_clamp_i(*fppt, fmin, fmax);
-    if (*sppt < *spl)
-        *sppt = *spl;
-    if (*fppt < *sppt)
-        *fppt = *sppt;
+    *pl1 = ut_clamp_i(*pl1, smin, smax);
+    *pl2 = ut_clamp_i(*pl2, pmin, pmax);
+    if (*pl2 < *pl1)
+        *pl2 = *pl1;
+    if (pl_n == 2)
+        return;
+    if (pl3) {
+        *pl3 = ut_clamp_i(*pl3, fmin, fmax);
+        if (*pl3 < *pl2)
+            *pl3 = *pl2;
+    }
 }
 
-int ctrl_set_ppt(hw_state_t *hw, int spl, int sppt, int fppt)
+int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)
 {
+    int n = (hw->pl_n == 2) ? 2 : 3;
     int smin, smax, pmin, pmax, fmin, fmax;
-    ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
-    ctrl_ppt_order(&spl, &sppt, &fppt, smin, smax, pmin, pmax, fmin, fmax);
+    ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+    ctrl_pl_order(n, &pl1, &pl2, &pl3, smin, smax, pmin, pmax, fmin, fmax);
 
-    int rc = ppt_write(hw, spl, sppt, fppt);
+    int rc = pl_write(hw, pl1, pl2, pl3);
     if (rc == 0) {
         int ls = -1, lp = -1, lf = -1;
-        int vrc = smu_verify_ppt(spl, sppt, fppt, &ls, &lp, &lf);
+        int vrc = 0;
+        if (hw->cpu_vendor != HW_CPU_INTEL &&
+            (hw->pl_mode == HW_PL_RYZEN_SMU || hw->pl_mode == HW_PL_RYZENADJ))
+            vrc = smu_verify_ppt(pl1, pl2, pl3, &ls, &lp, &lf);
         if (vrc < 0) {
             if (ls > 0 && lp > 0 && lf > 0) {
-                hw->ppt_spl = ls;
-                hw->ppt_sppt = lp;
-                hw->ppt_fppt = lf;
-                hw->smu_limits_live = true;
+                hw->pl1 = ls;
+                hw->pl2 = lp;
+                hw->pl3 = lf;
+                hw->pl_limits_live = true;
             }
-            ut_log("ppt: %d/%d/%d W verify FAILED (SMU live %d/%d/%d W)",
-                   spl, sppt, fppt, ls, lp, lf);
+            ut_log("pl: %d/%d/%d W verify FAILED (SMU live %d/%d/%d W)",
+                   pl1, pl2, pl3, ls, lp, lf);
             return -1;
         }
-        hw->ppt_spl  = (vrc > 0 && ls > 0) ? ls : spl;
-        hw->ppt_sppt = (vrc > 0 && lp > 0) ? lp : sppt;
-        hw->ppt_fppt = (vrc > 0 && lf > 0) ? lf : fppt;
+        hw->pl1 = (vrc > 0 && ls > 0) ? ls : pl1;
+        hw->pl2 = (vrc > 0 && lp > 0) ? lp : pl2;
+        hw->pl3 = (n == 2) ? -1 : ((vrc > 0 && lf > 0) ? lf : pl3);
         if (vrc > 0)
-            hw->smu_limits_live = true;
-        hw->ppt_off = false;
-        hw->ppt_set_valid = true;
-        hw->ppt_set_spl = hw->ppt_spl;
-        hw->ppt_set_sppt = hw->ppt_sppt;
-        hw->ppt_set_fppt = hw->ppt_fppt;
-        hw->ppt_set_off = false;
-        ppt_log_ok(hw, hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt, vrc > 0);
+            hw->pl_limits_live = true;
+        hw->pl_off = false;
+        hw->pl_set_valid = true;
+        hw->pl_set_1 = hw->pl1;
+        hw->pl_set_2 = hw->pl2;
+        hw->pl_set_3 = hw->pl3;
+        hw->pl_set_off = false;
+        pl_log_ok(hw, hw->pl1, hw->pl2, hw->pl3, vrc > 0);
+    } else if (hw->pl_mode == HW_PL_INTEL_RAPL) {
+        ut_log("pl: FAILED (Intel RAPL powercap write not yet available)");
     } else if (!ut_sudo_fallback_allowed()) {
-        ut_log("ppt: FAILED (disabled by write_pref=no sudo)");
+        ut_log("pl: FAILED (disabled by write_pref=no sudo)");
     } else {
-        ut_log("ppt: FAILED (needs the sudoers rule for the write path — see --doctor)");
+        ut_log("pl: FAILED (needs the sudoers rule for the write path — see --doctor)");
     }
     return rc;
 }
 
 static int tctl_write(hw_state_t *hw, int celsius)
 {
+    if (hw->cpu_vendor == HW_CPU_INTEL)
+        return -1;
     unsigned op_tctl = 0;
     bool have_smu = ut_path_exists(RYZEN_SMU_MP1) &&
                     ut_path_exists(RYZEN_SMU_ARGS) &&
@@ -1405,7 +1468,7 @@ int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
         if (vrc < 0) {
             if (lt > 0) {
                 hw->cpu_temp_lim = lt;
-                hw->smu_limits_live = true;
+                hw->pl_limits_live = true;
             }
             ut_log("cpu temp limit: %d°C verify FAILED (SMU live %d°C)",
                    celsius, lt);
@@ -1413,7 +1476,7 @@ int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
         }
         hw->cpu_temp_lim = (vrc > 0 && lt > 0) ? lt : celsius;
         if (vrc > 0)
-            hw->smu_limits_live = true;
+            hw->pl_limits_live = true;
         hw->cpu_temp_set_valid = true;
         hw->cpu_temp_set_c = hw->cpu_temp_lim;
         if (vrc > 0)
@@ -1422,9 +1485,11 @@ int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
         else
             ut_log("cpu temp limit: %d°C (re-apply after reboot/profile change)",
                    celsius);
+    } else if (hw->cpu_vendor == HW_CPU_INTEL) {
+        ut_log("cpu temp limit: FAILED (Intel TCC Offset not yet supported)");
     } else if (!ut_sudo_fallback_allowed()) {
         ut_log("cpu temp limit: FAILED (disabled by write_pref=no sudo)");
-    } else if (hw->ppt_mode != HW_PPT_RYZEN_SMU && !ut_have_cmd("ryzenadj")) {
+    } else if (hw->pl_mode != HW_PL_RYZEN_SMU && !ut_have_cmd("ryzenadj")) {
         ut_log("cpu temp limit: FAILED (needs ryzen_smu kernel module or ryzenadj)");
     } else {
         ut_log("cpu temp limit: FAILED (needs the sudoers rule — see --doctor)");
@@ -1432,58 +1497,65 @@ int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
     return rc;
 }
 
-int ctrl_ppt_off(hw_state_t *hw)
+int ctrl_pl_off(hw_state_t *hw)
 {
+    int n = (hw->pl_n == 2) ? 2 : 3;
     int smin, smax, pmin, pmax, fmin, fmax;
-    if (!ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
-        ut_log("ppt: cannot remove limits — BIOS exposes no safe maxima "
-               "(set SPL/SPPT/FPPT manually)");
+    if (!ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
+        ut_log("pl: cannot remove limits — BIOS exposes no safe maxima "
+               "(set %s manually)", n == 2 ? "PL1/PL2" : "PL1/PL2/PL3");
         return -1;
     }
 
-    if (!hw->ppt_off) {
-        hw->ppt_saved_spl  = hw->ppt_spl  > 0 ? hw->ppt_spl  : (hw->ppt_set_valid ? hw->ppt_set_spl  : 0);
-        hw->ppt_saved_sppt = hw->ppt_sppt > 0 ? hw->ppt_sppt : (hw->ppt_set_valid ? hw->ppt_set_sppt : 0);
-        hw->ppt_saved_fppt = hw->ppt_fppt > 0 ? hw->ppt_fppt : (hw->ppt_set_valid ? hw->ppt_set_fppt : 0);
+    if (!hw->pl_off) {
+        hw->pl_saved_1 = hw->pl1 > 0 ? hw->pl1 : (hw->pl_set_valid ? hw->pl_set_1 : 0);
+        hw->pl_saved_2 = hw->pl2 > 0 ? hw->pl2 : (hw->pl_set_valid ? hw->pl_set_2 : 0);
+        hw->pl_saved_3 = n == 2 ? 0 : (hw->pl3 > 0 ? hw->pl3 : (hw->pl_set_valid ? hw->pl_set_3 : 0));
     }
 
-    int rc = ppt_write(hw, smax, pmax, fmax);
+    int rc = pl_write(hw, smax, pmax, n == 2 ? 0 : fmax);
 
     if (rc == 0) {
-        hw->ppt_spl = smax;
-        hw->ppt_sppt = pmax;
-        hw->ppt_fppt = fmax;
-        hw->ppt_off = true;
-        hw->ppt_set_valid = true;
-        hw->ppt_set_spl = smax;
-        hw->ppt_set_sppt = pmax;
-        hw->ppt_set_fppt = fmax;
-        hw->ppt_set_off = true;
-        ut_log("ppt: limits removed (%d/%d/%d W maxima — now actually enforced "
-               "where the interface works)", smax, pmax, fmax);
+        hw->pl1 = smax;
+        hw->pl2 = pmax;
+        hw->pl3 = (n == 2) ? -1 : fmax;
+        hw->pl_off = true;
+        hw->pl_set_valid = true;
+        hw->pl_set_1 = smax;
+        hw->pl_set_2 = pmax;
+        hw->pl_set_3 = hw->pl3;
+        hw->pl_set_off = true;
+        if (n == 2)
+            ut_log("pl: limits removed (%d/%d W maxima — now actually enforced "
+                   "where the interface works)", smax, pmax);
+        else
+            ut_log("pl: limits removed (%d/%d/%d W maxima — now actually enforced "
+                   "where the interface works)", smax, pmax, fmax);
     } else if (!ut_sudo_fallback_allowed()) {
-        ut_log("ppt: removing limits FAILED (disabled by write_pref=no sudo)");
+        ut_log("pl: removing limits FAILED (disabled by write_pref=no sudo)");
     } else {
-        ut_log("ppt: removing limits FAILED (needs the sudoers rule)");
+        ut_log("pl: removing limits FAILED (needs the sudoers rule)");
     }
     return rc;
 }
 
-int ctrl_ppt_restore(hw_state_t *hw)
+int ctrl_pl_restore(hw_state_t *hw)
 {
-    if (hw->ppt_saved_spl <= 0 && hw->ppt_saved_sppt <= 0 && hw->ppt_saved_fppt <= 0) {
-        hw->ppt_off = false;
-        hw->ppt_set_off = false;
-        hw->ppt_set_valid = false;
-        ut_log("ppt: no previous values — pick a preset (Q45/B60/P80)");
+    int n = (hw->pl_n == 2) ? 2 : 3;
+    if (hw->pl_saved_1 <= 0 && hw->pl_saved_2 <= 0 &&
+        (n == 2 || hw->pl_saved_3 <= 0)) {
+        hw->pl_off = false;
+        hw->pl_set_off = false;
+        hw->pl_set_valid = false;
+        ut_log("pl: no previous values — pick a preset (Q45/B60/P80)");
         return 0;
     }
-    int rc = ctrl_set_ppt(hw,
-                          hw->ppt_saved_spl  > 0 ? hw->ppt_saved_spl  : 45,
-                          hw->ppt_saved_sppt > 0 ? hw->ppt_saved_sppt : 55,
-                          hw->ppt_saved_fppt > 0 ? hw->ppt_saved_fppt : 55);
+    int rc = ctrl_set_pl(hw,
+                         hw->pl_saved_1 > 0 ? hw->pl_saved_1 : 45,
+                         hw->pl_saved_2 > 0 ? hw->pl_saved_2 : 55,
+                         n == 2 ? 0 : (hw->pl_saved_3 > 0 ? hw->pl_saved_3 : 55));
     if (rc == 0)
-        hw->ppt_off = false;
+        hw->pl_off = false;
     return rc;
 }
 

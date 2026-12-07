@@ -33,6 +33,55 @@ int hw_profile_from_name(const char *s)
     return -1;
 }
 
+const char *hw_cpu_vendor_name(hw_cpu_vendor_t v)
+{
+    switch (v) {
+    case HW_CPU_AMD:   return "amd";
+    case HW_CPU_INTEL: return "intel";
+    default:           return "unknown";
+    }
+}
+
+hw_cpu_vendor_t hw_parse_cpu_vendor(const char *cpuinfo)
+{
+    if (!cpuinfo)
+        return HW_CPU_UNKNOWN;
+    const char *p = cpuinfo;
+    while (*p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len > 9 && strncmp(p, "vendor_id", 9) == 0) {
+            const char *colon = memchr(p, ':', len);
+            if (colon) {
+                const char *v = colon + 1;
+                const char *end = p + len;
+                while (v < end && (*v == ' ' || *v == '\t'))
+                    v++;
+                while (end > v && (end[-1] == ' ' || end[-1] == '\t' ||
+                                   end[-1] == '\r'))
+                    end--;
+                size_t vl = (size_t)(end - v);
+                if (vl == 12 && memcmp(v, "AuthenticAMD", 12) == 0)
+                    return HW_CPU_AMD;
+                if (vl == 12 && memcmp(v, "GenuineIntel", 12) == 0)
+                    return HW_CPU_INTEL;
+                return HW_CPU_UNKNOWN;
+            }
+        }
+        p = e ? e + 1 : p + len;
+    }
+    return HW_CPU_UNKNOWN;
+}
+
+const char *hw_temp_src_name(hw_temp_src_t s)
+{
+    switch (s) {
+    case HW_TEMP_K10TEMP:  return "k10temp";
+    case HW_TEMP_CORETEMP: return "coretemp";
+    default:               return NULL;
+    }
+}
+
 const char *hw_epp_name(hw_epp_t e)
 {
     switch (e) {
@@ -40,18 +89,37 @@ const char *hw_epp_name(hw_epp_t e)
     case HW_EPP_BAL_POWER: return "balance_power";
     case HW_EPP_BAL_PERF:  return "balance_performance";
     case HW_EPP_PERF:      return "performance";
-    default:               return "balance_performance";
+    case HW_EPP_DEFAULT:   return "default";
+    default:               return "--";
     }
 }
 
 int hw_epp_from_name(const char *s)
 {
-    if (!s) return -1;
-    if (!strcasecmp(s, "power"))                return HW_EPP_POWER;
-    if (!strcasecmp(s, "balance_power"))        return HW_EPP_BAL_POWER;
-    if (!strcasecmp(s, "balance_performance"))  return HW_EPP_BAL_PERF;
-    if (!strcasecmp(s, "performance"))          return HW_EPP_PERF;
-    return -1;
+    if (!s)
+        return HW_EPP_UNKNOWN;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    char buf[32];
+    size_t n = 0;
+    while (s[n] && s[n] != ' ' && s[n] != '\t' && s[n] != '\r' &&
+           s[n] != '\n' && n + 1 < sizeof buf) {
+        buf[n] = s[n];
+        n++;
+    }
+    buf[n] = '\0';
+    const char *tail = s + n;
+    while (*tail == ' ' || *tail == '\t' || *tail == '\r' || *tail == '\n')
+        tail++;
+    if (*tail != '\0' || n == 0)
+        return HW_EPP_UNKNOWN;
+    if (!strcasecmp(buf, "power"))                return HW_EPP_POWER;
+    if (!strcasecmp(buf, "balance_power"))        return HW_EPP_BAL_POWER;
+    if (!strcasecmp(buf, "balance_performance"))  return HW_EPP_BAL_PERF;
+    if (!strcasecmp(buf, "performance"))          return HW_EPP_PERF;
+    if (!strcasecmp(buf, "default"))              return HW_EPP_DEFAULT;
+    /* Numeric raw EPP values (e.g. "128") or unknown strings stay honest unknown */
+    return HW_EPP_UNKNOWN;
 }
 
 const char *hw_kbd_name(hw_kbd_t k)
@@ -816,20 +884,20 @@ int hw_core_avg_util(const int *util, int n)
     return (int)((sum * 2 + cnt) / (2 * cnt));
 }
 
-int hw_ccd_stats(const int *core_ccd, const int *core_util,
-                 const int *core_mhz, int core_n, int ccd_idx,
+int hw_grp_stats(const int *core_grp, const int *core_util,
+                 const int *core_mhz, int core_n, int grp_idx,
                  int *avg_util_out, int *peak_mhz_out)
 {
     if (avg_util_out)
         *avg_util_out = -1;
     if (peak_mhz_out)
         *peak_mhz_out = -1;
-    if (!core_ccd || core_n <= 0 || ccd_idx < 0)
+    if (!core_grp || core_n <= 0 || grp_idx < 0)
         return 0;
     long usum = 0;
     int cnt = 0, ucnt = 0, peak = -1;
     for (int i = 0; i < core_n; i++) {
-        if (core_ccd[i] != ccd_idx)
+        if (core_grp[i] != grp_idx)
             continue;
         cnt++;
         if (core_util && core_util[i] >= 0) {
@@ -858,6 +926,40 @@ int hw_parse_tccd_label(const char *label)
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
         p++;
     return *p == '\0' ? idx : -1;
+}
+
+int hw_parse_coretemp_label(const char *label, int *id_out)
+{
+    if (id_out)
+        *id_out = -1;
+    if (!label)
+        return -1;
+    while (*label == ' ' || *label == '\t')
+        label++;
+    int kind = -1;
+    const char *p = NULL;
+    if (strncmp(label, "Package id ", 11) == 0) {
+        kind = 0;
+        p = label + 11;
+    } else if (strncmp(label, "Core ", 5) == 0) {
+        kind = 1;
+        p = label + 5;
+    } else {
+        return -1;
+    }
+    if (*p < '0' || *p > '9')
+        return -1;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    if (!end || end == p || v < 0 || v > 4096)
+        return -1;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+        end++;
+    if (*end != '\0')
+        return -1;
+    if (id_out)
+        *id_out = (int)v;
+    return kind;
 }
 
 bool hw_ryzen_smu_ver_supported(unsigned ver)
@@ -1154,13 +1256,121 @@ int hw_cpu_list_parse(const char *s, int *ids, int max)
     return n;
 }
 
+bool hw_eval_cpu_boost_ex(int global_boost, int per_cpu_seen, int per_cpu_on,
+                          int intel_no_turbo)
+{
+    if (global_boost >= 0 || per_cpu_seen > 0) {
+        if (global_boost == 0)
+            return false;
+        if (per_cpu_seen > 0)
+            return per_cpu_on == per_cpu_seen;
+        return global_boost > 0;
+    }
+    if (intel_no_turbo >= 0)
+        return intel_no_turbo == 0; /* inverted: 0 = turbo ON, 1 = OFF */
+    return false;
+}
+
 bool hw_eval_cpu_boost(int global_boost, int per_cpu_seen, int per_cpu_on)
 {
-    if (global_boost == 0)
-        return false;
-    if (per_cpu_seen > 0)
-        return per_cpu_on == per_cpu_seen;
-    return global_boost > 0;
+    return hw_eval_cpu_boost_ex(global_boost, per_cpu_seen, per_cpu_on, -1);
+}
+
+int hw_cpu_max_mhz_for(const hw_state_t *hw, int cpu_id)
+{
+    if (!hw)
+        return 0;
+    if (cpu_id >= 0 && cpu_id < HW_CPU_MAX && hw->cpu_mhz_core_max[cpu_id] > 0)
+        return hw->cpu_mhz_core_max[cpu_id];
+    return hw->cpu_mhz_max;
+}
+
+int hw_cpu_min_mhz_for(const hw_state_t *hw, int cpu_id)
+{
+    if (!hw)
+        return 0;
+    if (cpu_id >= 0 && cpu_id < HW_CPU_MAX && hw->cpu_mhz_core_min[cpu_id] > 0)
+        return hw->cpu_mhz_core_min[cpu_id];
+    return hw->cpu_mhz_min;
+}
+
+const char *hw_grp_token(const hw_state_t *hw, int g)
+{
+    if (hw && g >= 0 && g < hw->grp_n && g < HW_GRP_MAX && hw->grp_tok[g][0])
+        return hw->grp_tok[g];
+    return "0";
+}
+
+const char *hw_grp_label(const hw_state_t *hw, int g)
+{
+    if (hw && g >= 0 && g < hw->grp_n && g < HW_GRP_MAX && hw->grp_label[g][0])
+        return hw->grp_label[g];
+    return "CORES";
+}
+
+int hw_grp_resolve(const hw_state_t *hw, const char *tok)
+{
+    if (!hw || !tok || !tok[0] || hw->topo_odd || hw->grp_n <= 0)
+        return -1;
+    while (*tok == ' ' || *tok == '\t')
+        tok++;
+    char buf[24];
+    size_t n = 0;
+    while (tok[n] && tok[n] != ' ' && tok[n] != '\t' && n + 1 < sizeof buf) {
+        buf[n] = tok[n];
+        n++;
+    }
+    buf[n] = '\0';
+    if (n == 0)
+        return -1;
+
+    int ng = hw->grp_n < HW_GRP_MAX ? hw->grp_n : HW_GRP_MAX;
+
+    /* Pure non-negative integer index ("0".."15") */
+    bool all_digits = true;
+    for (size_t i = 0; i < n; i++) {
+        if (buf[i] < '0' || buf[i] > '9') {
+            all_digits = false;
+            break;
+        }
+    }
+    if (all_digits) {
+        int idx = atoi(buf);
+        return (idx >= 0 && idx < ng) ? idx : -1;
+    }
+
+    /* Direct case-insensitive match against canonical group token */
+    for (int g = 0; g < ng; g++) {
+        if (hw->grp_tok[g][0] && strcasecmp(buf, hw->grp_tok[g]) == 0)
+            return g;
+    }
+
+    /* Friendly semantic aliases when that core kind is uniquely represented */
+    hw_core_kind_t want = HW_CORE_STD;
+    bool have_want = false;
+    if (!strcasecmp(buf, "pcore") || !strcasecmp(buf, "pcores") ||
+        !strcasecmp(buf, "p-core") || !strcasecmp(buf, "p-cores")) {
+        want = HW_CORE_P; have_want = true;
+    } else if (!strcasecmp(buf, "ecore") || !strcasecmp(buf, "ecores") ||
+               !strcasecmp(buf, "e-core") || !strcasecmp(buf, "e-cores")) {
+        want = HW_CORE_E; have_want = true;
+    } else if (!strcasecmp(buf, "lpecore") || !strcasecmp(buf, "lp-e")) {
+        want = HW_CORE_LPE; have_want = true;
+    } else if (!strcasecmp(buf, "zen-c")) {
+        want = HW_CORE_ZENC; have_want = true;
+    }
+    if (have_want) {
+        int hit = -1, cnt = 0;
+        for (int g = 0; g < ng; g++) {
+            if (hw->grp_kind[g] == want) {
+                hit = g;
+                cnt++;
+            }
+        }
+        if (cnt == 1)
+            return hit;
+    }
+    return -1;
 }
 
 bool hw_cpu_present(const hw_state_t *hw, int id)
@@ -1213,6 +1423,18 @@ static void fp_append(char *out, size_t n, size_t *off, const char *fmt, ...)
     }
 }
 
+static const char *fp_kind_suffix(hw_core_kind_t k)
+{
+    switch (k) {
+    case HW_CORE_P:    return "P";
+    case HW_CORE_E:    return "E";
+    case HW_CORE_LPE:  return "L";
+    case HW_CORE_ZEN:  return "Z";
+    case HW_CORE_ZENC: return "Zc";
+    default:           return "";
+    }
+}
+
 void hw_topology_fingerprint(const hw_state_t *hw, char *out, size_t n)
 {
     if (!out || n == 0)
@@ -1243,20 +1465,29 @@ void hw_topology_fingerprint(const hw_state_t *hw, char *out, size_t n)
     }
 
     size_t off = 0;
-    if (!hw->topo_odd && hw->core_n > 0 && hw->ccd_n > 0) {
+    if (!hw->topo_odd && hw->core_n > 0 && hw->grp_n > 0) {
         int ncores = hw->core_n < HW_CPU_MAX ? hw->core_n : HW_CPU_MAX;
+        int ng = hw->grp_n < HW_GRP_MAX ? hw->grp_n : HW_GRP_MAX;
         fp_append(out, n, &off, "%dt/%dc/", ncpus, ncores);
-        for (int g = 0; g < hw->ccd_n && g < HW_CPU_MAX; g++) {
+        for (int g = 0; g < ng; g++) {
             int cnt = 0;
             for (int k = 0; k < ncores; k++) {
-                if (hw->core_ccd[k] == g)
+                if (hw->core_grp[k] == g)
                     cnt++;
             }
-            fp_append(out, n, &off, "%s%d", g ? "+" : "", cnt);
+            fp_append(out, n, &off, "%s%d%s", g ? "+" : "", cnt,
+                      fp_kind_suffix(hw->grp_kind[g]));
         }
-        if (ncores > 1 && hw->core_sib[0] >= 0 &&
-            hw->core_sib[0] == hw->core_cpu[0] + 1)
-            fp_append(out, n, &off, "/adj");
+        /* Adjacent SMT check on the first SMT-capable physical core */
+        if (ncores > 1) {
+            for (int k = 0; k < ncores; k++) {
+                if (hw->core_sib[k] >= 0) {
+                    if (hw->core_sib[k] == hw->core_cpu[k] + 1)
+                        fp_append(out, n, &off, "/adj");
+                    break;
+                }
+            }
+        }
     } else {
         fp_append(out, n, &off, "%dt/odd", ncpus);
     }
@@ -1280,42 +1511,220 @@ void hw_topology_fingerprint(const hw_state_t *hw, char *out, size_t n)
     }
 }
 
-/* ---- physical topology (cores from SMT siblings, CCDs from L3) ----- */
+/* ---- physical topology (cores from SMT siblings, groups from (kind, L3)) - */
 
-int hw_topology_group(const int *ids, const char *const *sib,
-                      const char *const *l3, int n,
-                      int *core_cpu, int *core_sib, int *core_ccd,
-                      int *ccd_n_out, bool *odd_out)
+static bool id_in_list(int id, const int *list, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (list[i] == id)
+            return true;
+    return false;
+}
+
+void hw_classify_cores(hw_cpu_vendor_t vendor, const int *core_cpu,
+                       const int *core_max, const bool *core_has_l3,
+                       int core_n, const char *p_cpus, const char *e_cpus,
+                       hw_core_kind_t *core_kind)
+{
+    if (!core_kind || core_n <= 0)
+        return;
+    for (int k = 0; k < core_n; k++)
+        core_kind[k] = HW_CORE_STD;
+    if (!core_cpu)
+        return;
+
+    if (vendor == HW_CPU_INTEL) {
+        int pids[HW_CPU_MAX], eids[HW_CPU_MAX];
+        int pn = (p_cpus && p_cpus[0]) ? hw_cpu_list_parse(p_cpus, pids, HW_CPU_MAX) : 0;
+        int en = (e_cpus && e_cpus[0]) ? hw_cpu_list_parse(e_cpus, eids, HW_CPU_MAX) : 0;
+        if (pn > 0 || en > 0) {
+            bool any_no_l3_atom = false;
+            int atom_hi = 0, atom_lo = 0;
+            for (int k = 0; k < core_n; k++) {
+                if (pn > 0 && id_in_list(core_cpu[k], pids, pn)) {
+                    core_kind[k] = HW_CORE_P;
+                } else if (en > 0 && id_in_list(core_cpu[k], eids, en)) {
+                    bool has_l3 = core_has_l3 ? core_has_l3[k] : true;
+                    if (!has_l3) {
+                        core_kind[k] = HW_CORE_LPE;
+                        any_no_l3_atom = true;
+                    } else {
+                        core_kind[k] = HW_CORE_E;
+                        if (core_max && core_max[k] > 0) {
+                            if (core_max[k] > atom_hi) atom_hi = core_max[k];
+                            if (atom_lo == 0 || core_max[k] < atom_lo) atom_lo = core_max[k];
+                        }
+                    }
+                }
+            }
+            /* Secondary LP-E split when atom cores all report L3 but have
+             * a >= 20% clock-tier split (low <= 80% of high). */
+            if (!any_no_l3_atom && atom_hi > 0 && atom_lo > 0 &&
+                atom_lo * 100 <= atom_hi * 80 && core_max) {
+                int mid = (atom_hi + atom_lo) / 2;
+                for (int k = 0; k < core_n; k++) {
+                    if (core_kind[k] == HW_CORE_E && core_max[k] > 0 &&
+                        core_max[k] < mid)
+                        core_kind[k] = HW_CORE_LPE;
+                }
+            }
+            return;
+        }
+        /* Fallback (older kernel/VM without cpu_core/cpu_atom): >=15% max clock gap */
+        if (core_max) {
+            int hi = 0, lo = 0;
+            for (int k = 0; k < core_n; k++) {
+                if (core_max[k] > 0) {
+                    if (core_max[k] > hi) hi = core_max[k];
+                    if (lo == 0 || core_max[k] < lo) lo = core_max[k];
+                }
+            }
+            if (hi > 0 && lo > 0 && lo * 100 <= hi * 85) {
+                int mid = (hi + lo) / 2;
+                for (int k = 0; k < core_n; k++) {
+                    if (core_max[k] >= mid) {
+                        core_kind[k] = HW_CORE_P;
+                    } else {
+                        bool has_l3 = core_has_l3 ? core_has_l3[k] : true;
+                        core_kind[k] = has_l3 ? HW_CORE_E : HW_CORE_LPE;
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    if (vendor == HW_CPU_AMD && core_max) {
+        int hi = 0, lo = 0;
+        for (int k = 0; k < core_n; k++) {
+            if (core_max[k] > 0) {
+                if (core_max[k] > hi) hi = core_max[k];
+                if (lo == 0 || core_max[k] < lo) lo = core_max[k];
+            }
+        }
+        /* >= 15% max-frequency tier gap separates Zen+Zen-c (28-36%) while
+         * staying far above X3D (4-9%) and CPPC preferred-core variance. */
+        if (hi > 0 && lo > 0 && lo * 100 <= hi * 85) {
+            int mid = (hi + lo) / 2;
+            for (int k = 0; k < core_n; k++)
+                core_kind[k] = (core_max[k] >= mid) ? HW_CORE_ZEN : HW_CORE_ZENC;
+        }
+    }
+}
+
+static int kind_sort_prio(hw_core_kind_t k)
+{
+    switch (k) {
+    case HW_CORE_P:    return 0;
+    case HW_CORE_ZEN:  return 0;
+    case HW_CORE_STD:  return 1;
+    case HW_CORE_E:    return 2;
+    case HW_CORE_ZENC: return 2;
+    case HW_CORE_LPE:  return 3;
+    default:           return 4;
+    }
+}
+
+void hw_grp_assign_names(hw_cpu_vendor_t vendor, const hw_core_kind_t *grp_kind,
+                         int grp_n, char grp_tok[][16], char grp_label[][16])
+{
+    if (!grp_kind || grp_n <= 0)
+        return;
+    int ng = grp_n < HW_GRP_MAX ? grp_n : HW_GRP_MAX;
+    int kind_cnt[8] = {0}, kind_occ[8] = {0};
+    for (int g = 0; g < ng; g++) {
+        int ki = (int)grp_kind[g];
+        if (ki >= 0 && ki < 8)
+            kind_cnt[ki]++;
+    }
+    for (int g = 0; g < ng; g++) {
+        hw_core_kind_t k = grp_kind[g];
+        int ki = (int)k;
+        int occ = ((ki >= 0 && ki < 8) ? kind_occ[ki]++ : g) & 15;
+        int multi = (ki >= 0 && ki < 8) ? (kind_cnt[ki] > 1) : 0;
+        char tok[16] = "0", lab[16] = "CORES";
+        switch (k) {
+        case HW_CORE_P:
+            if (!multi) { snprintf(tok, sizeof tok, "p"); snprintf(lab, sizeof lab, "P-CORES"); }
+            else        { snprintf(tok, sizeof tok, "p%d", occ); snprintf(lab, sizeof lab, "P-%d", occ + 1); }
+            break;
+        case HW_CORE_E:
+            if (!multi) { snprintf(tok, sizeof tok, "e"); snprintf(lab, sizeof lab, "E-CORES"); }
+            else        { snprintf(tok, sizeof tok, "e%d", occ); snprintf(lab, sizeof lab, "E-%d", occ + 1); }
+            break;
+        case HW_CORE_LPE:
+            if (!multi) { snprintf(tok, sizeof tok, "lpe"); snprintf(lab, sizeof lab, "LP-E"); }
+            else        { snprintf(tok, sizeof tok, "lpe%d", occ); snprintf(lab, sizeof lab, "LP-E%d", occ + 1); }
+            break;
+        case HW_CORE_ZEN:
+            if (!multi) { snprintf(tok, sizeof tok, "zen"); snprintf(lab, sizeof lab, "ZEN"); }
+            else        { snprintf(tok, sizeof tok, "zen%d", occ); snprintf(lab, sizeof lab, "ZEN-%d", occ + 1); }
+            break;
+        case HW_CORE_ZENC:
+            if (!multi) { snprintf(tok, sizeof tok, "zenc"); snprintf(lab, sizeof lab, "ZEN-C"); }
+            else        { snprintf(tok, sizeof tok, "zenc%d", occ); snprintf(lab, sizeof lab, "ZEN-C%d", occ + 1); }
+            break;
+        default: /* HW_CORE_STD */
+            if (ng == 1) {
+                snprintf(tok, sizeof tok, "0");
+                snprintf(lab, sizeof lab, "CORES");
+            } else if (vendor == HW_CPU_AMD) {
+                snprintf(tok, sizeof tok, "ccd%d", occ);
+                snprintf(lab, sizeof lab, "CCD%d", occ + 1);
+            } else {
+                snprintf(tok, sizeof tok, "l3-%d", occ);
+                snprintf(lab, sizeof lab, "L3-%d", occ + 1);
+            }
+            break;
+        }
+        if (grp_tok)
+            snprintf(grp_tok[g], 16, "%s", tok);
+        if (grp_label)
+            snprintf(grp_label[g], 16, "%s", lab);
+    }
+}
+
+int hw_topology_group_ex(hw_cpu_vendor_t vendor,
+                         const int *ids, const char *const *sib,
+                         const char *const *l3, const int *cpu_max_mhz,
+                         int n, const char *p_cpus, const char *e_cpus,
+                         int *core_cpu, int *core_sib, int *core_grp,
+                         hw_core_kind_t *core_kind,
+                         hw_core_kind_t *grp_kind,
+                         char grp_tok[][16], char grp_label[][16],
+                         int *grp_n_out, bool *odd_out)
 {
     *odd_out = false;
-    *ccd_n_out = 1;
-    if (n <= 0) {
+    *grp_n_out = 1;
+    if (n <= 0 || n > HW_CPU_MAX) {
         *odd_out = true;
         return 0;
     }
 
-    /* L3 groups: identical shared_cpu_list strings = same domain; NULL
-     * and "" read the same (unknown L3 -> one cluster of its own) */
-    int grp[HW_CPU_MAX];
-    int ccd_n = 0;
+    /* L3 domains: identical shared_cpu_list strings = same domain; NULL
+     * and "" read the same (no L3 / unknown L3 -> own domain). */
+    int l3_dom[HW_CPU_MAX];
+    int l3_n = 0;
     for (int i = 0; i < n; i++) {
-        grp[i] = -1;
-        const char *li = l3[i] ? l3[i] : "";
+        l3_dom[i] = -1;
+        const char *li = (l3 && l3[i]) ? l3[i] : "";
         for (int j = 0; j < i; j++) {
-            const char *lj = l3[j] ? l3[j] : "";
+            const char *lj = (l3 && l3[j]) ? l3[j] : "";
             if (strcmp(li, lj) == 0) {
-                grp[i] = grp[j];
+                l3_dom[i] = l3_dom[j];
                 break;
             }
         }
-        if (grp[i] < 0)
-            grp[i] = ccd_n++;
+        if (l3_dom[i] < 0)
+            l3_dom[i] = l3_n++;
     }
-    *ccd_n_out = ccd_n > 0 ? ccd_n : 1;
 
-    /* cores: the present members of each thread_siblings_list; keyed by
-     * the lowest present id (canonical rep), >2 present threads = odd */
+    /* Physical cores: present members of each thread_siblings_list; keyed by
+     * lowest present id (canonical rep), >2 present threads = odd. */
     int core_n = 0;
+    int core_l3[HW_CPU_MAX];
+    int core_max[HW_CPU_MAX];
+    bool core_has_l3[HW_CPU_MAX];
     for (int i = 0; i < n; i++) {
         int pair[2];
         int m = 0;
@@ -1323,7 +1732,7 @@ int hw_topology_group(const int *ids, const char *const *sib,
 
         int tmp[8];
         int t = 0;
-        const char *s = sib[i] ? sib[i] : "";
+        const char *s = (sib && sib[i]) ? sib[i] : "";
         if (s[0])
             t = hw_cpu_list_parse(s, tmp, 8);
         for (int k = 0; k < t && !over; k++) {
@@ -1365,7 +1774,6 @@ int hw_topology_group(const int *ids, const char *const *sib,
             pair[1] = sw;
         }
 
-        /* canonical rep already recorded? then this position rides it */
         int found = -1;
         for (int k = 0; k < core_n; k++)
             if (core_cpu[k] == pair[0]) {
@@ -1373,11 +1781,95 @@ int hw_topology_group(const int *ids, const char *const *sib,
                 break;
             }
         if (found < 0) {
+            const char *li = (l3 && l3[i]) ? l3[i] : "";
             core_cpu[core_n] = pair[0];
             core_sib[core_n] = m > 1 ? pair[1] : -1;
-            core_ccd[core_n] = grp[i];
+            core_l3[core_n] = l3_dom[i];
+            core_has_l3[core_n] = (li[0] != '\0');
+            int cmax = 0;
+            if (cpu_max_mhz) {
+                if (pair[0] >= 0 && pair[0] < HW_CPU_MAX && cpu_max_mhz[pair[0]] > cmax)
+                    cmax = cpu_max_mhz[pair[0]];
+                if (m > 1 && pair[1] >= 0 && pair[1] < HW_CPU_MAX &&
+                    cpu_max_mhz[pair[1]] > cmax)
+                    cmax = cpu_max_mhz[pair[1]];
+            }
+            core_max[core_n] = cmax;
             core_n++;
         }
     }
+
+    hw_core_kind_t ckind_local[HW_CPU_MAX];
+    hw_core_kind_t *ck = core_kind ? core_kind : ckind_local;
+    hw_classify_cores(vendor, core_cpu, cpu_max_mhz ? core_max : NULL,
+                      core_has_l3, core_n, p_cpus, e_cpus, ck);
+
+    /* Group by (core_kind, l3_domain) */
+    hw_core_kind_t raw_k[HW_GRP_MAX];
+    int raw_l3[HW_GRP_MAX];
+    int raw_g[HW_CPU_MAX];
+    int ng = 0;
+    for (int k = 0; k < core_n; k++) {
+        int found = -1;
+        for (int g = 0; g < ng; g++) {
+            if (raw_k[g] == ck[k] && raw_l3[g] == core_l3[k]) {
+                found = g;
+                break;
+            }
+        }
+        if (found < 0) {
+            if (ng < HW_GRP_MAX) {
+                found = ng;
+                raw_k[ng] = ck[k];
+                raw_l3[ng] = core_l3[k];
+                ng++;
+            } else {
+                found = HW_GRP_MAX - 1;
+            }
+        }
+        raw_g[k] = found;
+    }
+    if (ng == 0) {
+        ng = 1;
+        raw_k[0] = HW_CORE_STD;
+        raw_l3[0] = 0;
+    }
+
+    /* Stable sort groups by kind priority (P/ZEN -> STD -> E/ZENC -> LPE) */
+    int perm[HW_GRP_MAX];
+    for (int g = 0; g < ng; g++)
+        perm[g] = g;
+    for (int i = 1; i < ng; i++) {
+        int cur = perm[i];
+        int pcur = kind_sort_prio(raw_k[cur]);
+        int j = i - 1;
+        while (j >= 0 && kind_sort_prio(raw_k[perm[j]]) > pcur) {
+            perm[j + 1] = perm[j];
+            j--;
+        }
+        perm[j + 1] = cur;
+    }
+    int inv[HW_GRP_MAX];
+    hw_core_kind_t gk_local[HW_GRP_MAX];
+    hw_core_kind_t *gk = grp_kind ? grp_kind : gk_local;
+    for (int g = 0; g < ng; g++) {
+        inv[perm[g]] = g;
+        gk[g] = raw_k[perm[g]];
+    }
+    for (int k = 0; k < core_n; k++)
+        core_grp[k] = inv[raw_g[k]];
+
+    *grp_n_out = ng;
+    hw_grp_assign_names(vendor, gk, ng, grp_tok, grp_label);
     return core_n;
+}
+
+int hw_topology_group(const int *ids, const char *const *sib,
+                      const char *const *l3, int n,
+                      int *core_cpu, int *core_sib, int *core_grp,
+                      int *grp_n_out, bool *odd_out)
+{
+    return hw_topology_group_ex(HW_CPU_AMD, ids, sib, l3, NULL, n,
+                                NULL, NULL, core_cpu, core_sib, core_grp,
+                                NULL, NULL, NULL, NULL, grp_n_out, odd_out);
 }

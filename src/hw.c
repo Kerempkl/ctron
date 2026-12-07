@@ -168,6 +168,7 @@ void hw_cache_reset(hw_state_t *hw)
     hw->cache.gpu_tlimit_c = -1;
     hw->cache.k10_ccd_ch[0] = -1;
     hw->cache.k10_ccd_ch[1] = -1;
+    hw->cache.coretemp_pkg_ch = -1;
     for (int i = 0; i < HW_CPU_MAX; i++) {
         hw->cache.stat_busy[i] = -1;
         hw->cache.stat_total[i] = -1;
@@ -188,6 +189,15 @@ static int ppt_from_node(const char *attr)
     if (v <= 5)
         return -1; /* unknown or stale kernel cache */
     return v;
+}
+
+static int pl_from_armoury(const char *attr)
+{
+    char buf[32] = {0};
+    if (hw_armoury_read(attr, buf, sizeof buf) != 0)
+        return -1;
+    int v = atoi(buf);
+    return v > 5 ? v : -1;
 }
 
 /* ---- fan curve hwmon -------------------------------------------------- */
@@ -272,11 +282,13 @@ static void read_epp(hw_state_t *hw)
 {
     char buf[64] = {0};
     if (ut_read_file("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference",
-                     buf, sizeof(buf)) != 0)
+                     buf, sizeof(buf)) != 0) {
+        hw->has_epp = false;
+        hw->epp = HW_EPP_UNKNOWN;
         return;
-    int e = hw_epp_from_name(buf);
-    if (e >= 0)
-        hw->epp = (hw_epp_t)e;
+    }
+    hw->has_epp = true;
+    hw->epp = (hw_epp_t)hw_epp_from_name(buf);
 }
 
 static void read_kbd(hw_state_t *hw)
@@ -330,21 +342,39 @@ void hw_cpu_limits_sweep(hw_state_t *hw, bool full)
         int v;
         int i = hw->cpu_ids[c];
         if (full) {
+            int cmin = 0, cmax = 0;
             snprintf(p, sizeof p,
                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", i);
             v = ut_read_int(p);
-            if (v > 0 && (min_khz == 0 || v < min_khz))
-                min_khz = v;
+            if (v > 0) {
+                cmin = v / 1000;
+                if (min_khz == 0 || v < min_khz)
+                    min_khz = v;
+            }
             snprintf(p, sizeof p,
                      "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
             v = ut_read_int(p);
-            if (v > max_khz)
-                max_khz = v;
+            if (v > 0) {
+                if (v / 1000 > cmax)
+                    cmax = v / 1000;
+                if (v > max_khz)
+                    max_khz = v;
+            }
             snprintf(p, sizeof p,
                      "/sys/devices/system/cpu/cpu%d/cpufreq/amd_pstate_max_freq", i);
             v = ut_read_int(p);
-            if (v > max_khz)
-                max_khz = v;
+            if (v > 0) {
+                if (v / 1000 > cmax)
+                    cmax = v / 1000;
+                if (v > max_khz)
+                    max_khz = v;
+            }
+            if (i >= 0 && i < HW_CPU_MAX) {
+                if (cmin > 0)
+                    hw->cpu_mhz_core_min[i] = cmin;
+                if (cmax > hw->cpu_mhz_core_max[i])
+                    hw->cpu_mhz_core_max[i] = cmax; /* raise-only per CPU */
+            }
         }
         snprintf(p, sizeof p,
                  "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", i);
@@ -390,13 +420,19 @@ bool hw_cpu_boost_read_live(const hw_state_t *hw, bool *known_out)
             }
         }
     }
+    int nt = (g >= 0 || seen > 0)
+                 ? -1
+                 : ut_read_int("/sys/devices/system/cpu/intel_pstate/no_turbo");
     if (known_out)
-        *known_out = (g >= 0 || seen > 0);
-    return hw_eval_cpu_boost(g, seen, on);
+        *known_out = (g >= 0 || seen > 0 || nt >= 0);
+    return hw_eval_cpu_boost_ex(g, seen, on, nt);
 }
 
 void hw_topology_build(hw_state_t *hw)
 {
+    for (int i = 0; i < HW_CPU_MAX; i++)
+        hw->core_sysfs_id[i] = -1;
+
     char (*sib_buf)[48] = calloc(HW_CPU_MAX, sizeof(*sib_buf));
     char (*l3_buf)[48] = calloc(HW_CPU_MAX, sizeof(*l3_buf));
     if (!sib_buf || !l3_buf) {
@@ -404,7 +440,7 @@ void hw_topology_build(hw_state_t *hw)
         free(l3_buf);
         hw->topo_odd = true;
         hw->core_n = 0;
-        hw->ccd_n = 1;
+        hw->grp_n = 1;
         return;
     }
     const char *sibp[HW_CPU_MAX];
@@ -420,7 +456,7 @@ void hw_topology_build(hw_state_t *hw)
             free(l3_buf);
             hw->topo_odd = true;
             hw->core_n = 0;
-            hw->ccd_n = 1;
+            hw->grp_n = 1;
             return;
         }
 
@@ -458,21 +494,25 @@ void hw_topology_build(hw_state_t *hw)
             free(l3_buf);
             hw->topo_odd = true;
             hw->core_n = 0;
-            hw->ccd_n = 1;
+            hw->grp_n = 1;
             return;
         }
     }
 
-    hw->core_n = hw_topology_group(hw->cpu_ids, sibp, l3p, hw->cpu_n,
-                                   hw->core_cpu, hw->core_sib, hw->core_ccd,
-                                   &hw->ccd_n, &hw->topo_odd);
+    char p_cpus[128] = {0}, e_cpus[128] = {0};
+    (void)ut_read_file("/sys/devices/cpu_core/cpus", p_cpus, sizeof p_cpus);
+    (void)ut_read_file("/sys/devices/cpu_atom/cpus", e_cpus, sizeof e_cpus);
+
+    hw->core_n = hw_topology_group_ex(
+        hw->cpu_vendor, hw->cpu_ids, sibp, l3p, hw->cpu_mhz_core_max,
+        hw->cpu_n, p_cpus, e_cpus, hw->core_cpu, hw->core_sib, hw->core_grp,
+        hw->core_kind, hw->grp_kind, hw->grp_tok, hw->grp_label,
+        &hw->grp_n, &hw->topo_odd);
     free(sib_buf);
     free(l3_buf);
 
-    /* Physical core index for ryzen_smu PM-table lookup: use sysfs core_id
-     * when unique across all physical cores (handles offlined cores and
-     * adjacent-SMT numbering); fall back to 0..core_n-1 if core_id repeats
-     * per CCD on some kernels. */
+    /* Raw sysfs topology/core_id (for coretemp Core <N> matching — never
+     * replaced by a 0..core_n-1 fallback!) AND ryzen_smu PM-table core_phys[]. */
     bool uniq = (hw->core_n > 0);
     for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
         char p[96];
@@ -480,19 +520,21 @@ void hw_topology_build(hw_state_t *hw)
                  "/sys/devices/system/cpu/cpu%d/topology/core_id",
                  hw->core_cpu[i]);
         int cid = ut_read_int(p);
+        hw->core_sysfs_id[i] = cid >= 0 ? cid : -1;
         if (cid < 0 || cid >= HW_CPU_MAX) {
             uniq = false;
-            break;
+            continue;
         }
-        for (int j = 0; j < i; j++) {
-            if (hw->core_phys[j] == cid) {
-                uniq = false;
-                break;
+        if (uniq) {
+            for (int j = 0; j < i; j++) {
+                if (hw->core_phys[j] == cid) {
+                    uniq = false;
+                    break;
+                }
             }
+            if (uniq)
+                hw->core_phys[i] = cid;
         }
-        if (!uniq)
-            break;
-        hw->core_phys[i] = cid;
     }
     if (!uniq) {
         for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++)
@@ -506,8 +548,12 @@ void hw_init(hw_state_t *hw)
 {
     memset(hw, 0, sizeof(*hw));
     hw_cache_reset(hw);
+    hw->epp = HW_EPP_UNKNOWN;
     hw->cpu_temp = -1;
     hw->cpu_temp_mc = -1;
+    hw->cpu_tjmax_c = -1;
+    hw->cpu_temp_max_c = -1;
+    hw->pl1 = hw->pl2 = hw->pl3 = -1;
     hw->gpu_temp = -1;
     hw->gpu_temp_mc = -1;
     hw->rpm_cpu = -1;
@@ -588,8 +634,12 @@ void hw_init(hw_state_t *hw)
     FILE *f = cp ? fopen(cp, "r") : NULL;
     if (f) {
         char line[256];
+        bool got_v = false, got_m = false;
         while (fgets(line, sizeof(line), f)) {
-            if (strncmp(line, "model name", 10) == 0) {
+            if (!got_v && strncmp(line, "vendor_id", 9) == 0) {
+                hw->cpu_vendor = hw_parse_cpu_vendor(line);
+                got_v = true;
+            } else if (!got_m && strncmp(line, "model name", 10) == 0) {
                 char *colon = strchr(line, ':');
                 if (colon) {
                     colon++;
@@ -598,8 +648,10 @@ void hw_init(hw_state_t *hw)
                     colon[strcspn(colon, "\r\n")] = '\0';
                     snprintf(hw->cpu, sizeof(hw->cpu), "%s", colon);
                 }
-                break;
+                got_m = true;
             }
+            if (got_v && got_m)
+                break;
         }
         fclose(f);
     }
@@ -612,27 +664,36 @@ void hw_init(hw_state_t *hw)
     hw->has_nvidia_smi = !mock_sys && ut_have_cmd("nvidia-smi");
     hw->has_kbd_led    = ut_path_exists("/sys/class/leds/asus::kbd_backlight/brightness");
 
-    /* PPT write interface (probe, no sudo): official armoury attribute
-     * first; next native ryzen_smu MP1 mailbox when loaded on supported
-     * silicon (kernel amd_smu_mutex + live pm_table read-back, no external
-     * binary needed); then ryzenadj fallback; else legacy nb-wmi. */
-    hw->ppt_mode = HW_PPT_LEGACY;
+    /* Power-limit write interface (probe, no sudo): official armoury attribute
+     * first; next native ryzen_smu MP1 mailbox on supported AMD silicon;
+     * then ryzenadj fallback; else legacy nb-wmi (Phase B adds intel-rapl). */
+    hw->pl_mode = HW_PL_LEGACY;
+    hw->pl_n = (hw->cpu_vendor == HW_CPU_INTEL) ? 2 : 3;
     hw->smu_codename = ut_read_int("/sys/kernel/ryzen_smu_drv/codename");
     hw->smu_mp1_ver  = ut_read_int("/sys/kernel/ryzen_smu_drv/mp1_if_version");
     {
-        char probe[32];
+        char probe[32], probe2[32], probe3[32];
         unsigned op_spl, op_sppt, op_fppt, op_tctl;
         if (hw_armoury_read("ppt_pl1_spl", probe, sizeof(probe)) == 0 &&
-            probe[0])
-            hw->ppt_mode = HW_PPT_ARMOURY;
-        else if (ut_path_exists("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd") &&
-                 ut_path_exists("/sys/kernel/ryzen_smu_drv/smu_args") &&
-                 hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
-                                      &op_spl, &op_sppt, &op_fppt,
-                                      &op_tctl) == 0)
-            hw->ppt_mode = HW_PPT_RYZEN_SMU;
-        else if (!mock_sys && ut_have_cmd("ryzenadj"))
-            hw->ppt_mode = HW_PPT_RYZENADJ;
+            probe[0] &&
+            hw_armoury_read("ppt_pl2_sppt", probe2, sizeof(probe2)) == 0 &&
+            probe2[0]) {
+            hw->pl_mode = HW_PL_ARMOURY;
+            hw->pl_n = (hw_armoury_read("ppt_pl3_fppt", probe3, sizeof(probe3)) == 0 &&
+                        probe3[0]) ? 3 : 2;
+        } else if (hw->cpu_vendor != HW_CPU_INTEL &&
+                   ut_path_exists("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd") &&
+                   ut_path_exists("/sys/kernel/ryzen_smu_drv/smu_args") &&
+                   hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
+                                        &op_spl, &op_sppt, &op_fppt,
+                                        &op_tctl) == 0) {
+            hw->pl_mode = HW_PL_RYZEN_SMU;
+            hw->pl_n = 3;
+        } else if (hw->cpu_vendor != HW_CPU_INTEL &&
+                   !mock_sys && ut_have_cmd("ryzenadj")) {
+            hw->pl_mode = HW_PL_RYZENADJ;
+            hw->pl_n = 3;
+        }
     }
 
     int min_khz = ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq");
@@ -658,16 +719,23 @@ void hw_init(hw_state_t *hw)
     hw->cpu_vdd_mv = hw->cpu_soc_mv = -1;
     hw->busiest_util = -1;
     hw_topology_build(hw);
+    hw_read_cpu_temp(hw);
     hw_read_ryzen_smu_core_temps(hw);
 
     hw_fan_hwmon_read(hw);
     hw->fan_cpu_stock = hw->fan_cpu;
     hw->fan_gpu_stock = hw->fan_gpu;
 
-    if (!hw->smu_limits_live) {
-        hw->ppt_spl  = ppt_from_node("ppt_pl1_spl");
-        hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
-        hw->ppt_fppt = ppt_from_node("ppt_fppt");
+    if (!hw->pl_limits_live) {
+        if (hw->pl_mode == HW_PL_ARMOURY) {
+            hw->pl1 = pl_from_armoury("ppt_pl1_spl");
+            hw->pl2 = pl_from_armoury("ppt_pl2_sppt");
+            hw->pl3 = hw->pl_n >= 3 ? pl_from_armoury("ppt_pl3_fppt") : -1;
+        } else {
+            hw->pl1 = ppt_from_node("ppt_pl1_spl");
+            hw->pl2 = ppt_from_node("ppt_pl2_sppt");
+            hw->pl3 = hw->pl_n >= 3 ? ppt_from_node("ppt_fppt") : -1;
+        }
     }
     int v = nbwmi_read("nv_dynamic_boost");
     hw->nv_boost = (v >= 5 && v <= 90) ? v : -1;
@@ -741,10 +809,16 @@ void hw_refresh_live(hw_state_t *hw)
     hw_fan_hwmon_read(hw);
     hw_asusd_auto_read(hw);
 
-    if (!hw->smu_limits_live) {
-        hw->ppt_spl  = ppt_from_node("ppt_pl1_spl");
-        hw->ppt_sppt = ppt_from_node("ppt_pl2_sppt");
-        hw->ppt_fppt = ppt_from_node("ppt_fppt");
+    if (!hw->pl_limits_live) {
+        if (hw->pl_mode == HW_PL_ARMOURY) {
+            hw->pl1 = pl_from_armoury("ppt_pl1_spl");
+            hw->pl2 = pl_from_armoury("ppt_pl2_sppt");
+            hw->pl3 = hw->pl_n >= 3 ? pl_from_armoury("ppt_pl3_fppt") : -1;
+        } else {
+            hw->pl1 = ppt_from_node("ppt_pl1_spl");
+            hw->pl2 = ppt_from_node("ppt_pl2_sppt");
+            hw->pl3 = hw->pl_n >= 3 ? ppt_from_node("ppt_fppt") : -1;
+        }
     }
     int v = nbwmi_read("nv_dynamic_boost");
     if (v >= 5 && v <= 90)

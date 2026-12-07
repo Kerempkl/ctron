@@ -643,11 +643,11 @@ static void check_mode_split(void)
 {
     char got[8][MODE_STEPS_MAX];
     int n = mode_split_steps(
-        "profile performance, ppt 45,55,55, fan-curve cpu 40,50 80,90, hz 144",
+        "profile performance, pl 45,55,55, fan-curve cpu 40,50 80,90, hz 144",
         got, 8);
     CHECK(n == 4, "split count");
     CHECK(!strcmp(got[0], "profile performance"), "split profile");
-    CHECK(!strcmp(got[1], "ppt 45,55,55"), "split ppt commas");
+    CHECK(!strcmp(got[1], "pl 45,55,55"), "split pl commas");
     CHECK(!strcmp(got[2], "fan-curve cpu 40,50 80,90"), "split fan commas");
     CHECK(!strcmp(got[3], "hz 144"), "split hz");
     CHECK(cmd_is_key("fan-curve") == 1, "fan-curve is a key");
@@ -772,13 +772,13 @@ static void check_singleton(void)
 static void check_mode_touch_mask(void)
 {
     unsigned m = mode_touch_mask(
-        "profile quiet, fan cool, hz 60, epp power, ppt Q45, battery 80, "
+        "profile quiet, fan cool, hz 60, epp power, pl Q45, battery 80, "
         "kbd low, cpu-boost off, panel-od on, nv-boost 15, nv-temp 80, "
         "freq 3000, gpu-clock 1400, fan-curve cpu 40,50 80,90, "
         "fan-curve gpu 40,50 80,90, "
         "aura static red, ac-profile off, battery-profile quiet, fan-write");
     CHECK(m == (MS_PROFILE | MS_FAN_CPU | MS_FAN_GPU | MS_HZ | MS_EPP |
-                MS_PPT | MS_BAT | MS_KBD | MS_BOOST | MS_OD | MS_NVB |
+                MS_PL | MS_BAT | MS_KBD | MS_BOOST | MS_OD | MS_NVB |
                 MS_NVT | MS_FREQ | MS_GPUCLOCK),
           "touch mask full");
 
@@ -799,9 +799,10 @@ static void check_mode_drift(void)
     memset(&hw, 0, sizeof(hw));
     hw.profile = HW_QUIET;
     hw.epp = HW_EPP_POWER;
-    hw.ppt_spl = 45;
-    hw.ppt_sppt = 55;
-    hw.ppt_fppt = 55;
+    hw.pl_n = 3;
+    hw.pl1 = 45;
+    hw.pl2 = 55;
+    hw.pl3 = 55;
     hw.hz_cur = 60;
     hw.bat_limit = 80;
     hw.kbd = HW_KBD_LOW;
@@ -814,7 +815,7 @@ static void check_mode_drift(void)
     fan_default(&hw.fan_gpu);
 
     unsigned mask = mode_touch_mask(
-        "profile quiet, ppt Q45, hz 60, epp power, battery 80, kbd low, "
+        "profile quiet, pl Q45, hz 60, epp power, battery 80, kbd low, "
         "cpu-boost off, panel-od on, nv-boost 15, nv-temp 80, freq 3000, "
         "gpu-clock 1400, fan cool");
     mode_snap_t snap;
@@ -833,9 +834,25 @@ static void check_mode_drift(void)
     CHECK(mode_drift_count(&hw, kept, &snap) == 0, "gpu restore clears");
 
     /* a stale live read (0) is never drift */
-    hw.ppt_spl = 0;
-    CHECK(mode_drift_count(&hw, kept, &snap) == 0, "stale ppt not drift");
-    hw.ppt_spl = 45;
+    hw.pl1 = 0;
+    CHECK(mode_drift_count(&hw, kept, &snap) == 0, "stale pl not drift");
+    hw.pl1 = 45;
+
+    /* 2-limit (Intel PL1/PL2) snapshot & drift check */
+    {
+        hw_state_t ihw = hw;
+        ihw.pl_n = 2;
+        ihw.pl1 = 45;
+        ihw.pl2 = 55;
+        ihw.pl3 = -1;
+        mode_snap_t isnap;
+        unsigned ik = mode_snapshot(&ihw, MS_PL, &isnap);
+        CHECK(ik == MS_PL && isnap.pl1 == 45 && isnap.pl2 == 55,
+              "2-limit PL snapshot keeps PL1/PL2 even with pl3=-1");
+        CHECK(mode_drift_count(&ihw, ik, &isnap) == 0, "2-limit no drift");
+        ihw.pl2 = 65;
+        CHECK(mode_drift_count(&ihw, ik, &isnap) == 1, "2-limit PL2 drift counts");
+    }
 
     /* a field unreadable at apply time is dropped from the mask */
     hw.hz_cur = 0;
@@ -1050,36 +1067,59 @@ static void check_boot_memory_and_startup_snap(void)
     hw_state_t hw;
     memset(&hw, 0, sizeof(hw));
     hw.cpu_mhz_limit = 3600;
-    hw.ppt_set_valid = true;
-    hw.ppt_set_spl = 60;
-    hw.ppt_set_sppt = 75;
-    hw.ppt_set_fppt = 75;
-    hw.ppt_set_off = false;
+    hw.pl_n = 3;
+    hw.pl_set_valid = true;
+    hw.pl_set_1 = 60;
+    hw.pl_set_2 = 75;
+    hw.pl_set_3 = 75;
+    hw.pl_set_off = false;
     hw.gpu_clock_lock = 1400;
     settings_set_startup_snapshot("daily");
     g_prefs.poll_ms = 500;
     CHECK(settings_save(&hw) == 0, "settings_save with boot memory");
 
     /* Loading onto live hw preserves live cpu_mhz_limit while restoring
-     * same-boot PPT/GPU memory without faking live hw->ppt_spl. */
+     * same-boot PL/GPU memory without faking live hw->pl1. */
     hw_state_t live;
     memset(&live, 0, sizeof(live));
     live.cpu_mhz_limit = 5386;
-    live.ppt_spl = -1;
-    live.ppt_sppt = -1;
-    live.ppt_fppt = -1;
+    live.pl_n = 3;
+    live.pl1 = -1;
+    live.pl2 = -1;
+    live.pl3 = -1;
     g_prefs.startup_snapshot[0] = '\0';
     CHECK(settings_load(&live) == 0, "settings_load same boot");
     CHECK(!strcmp(g_prefs.startup_snapshot, "daily"), "startup_snapshot roundtrip");
     CHECK(live.cpu_mhz_limit == 5386, "settings_load preserves live cpu_mhz_limit");
-    CHECK(live.ppt_spl == -1, "settings_load never fabricates live ppt_spl");
-    CHECK(live.ppt_set_valid && live.ppt_set_spl == 60 &&
-              live.ppt_set_sppt == 75 && live.ppt_set_fppt == 75 && !live.ppt_set_off,
-          "same-boot PPT memory restored");
+    CHECK(live.pl1 == -1, "settings_load never fabricates live pl1");
+    CHECK(live.pl_set_valid && live.pl_set_1 == 60 &&
+              live.pl_set_2 == 75 && live.pl_set_3 == 75 && !live.pl_set_off,
+          "same-boot PL memory restored");
     CHECK(live.gpu_clock_lock == 1400 && live.gpu_clock_from_mem,
           "same-boot GPU clock memory restored");
 
-    /* 3. Simulated reboot (different boot_id) drops volatile PPT/GPU memory
+    /* 2b. 2-limit (Intel PL1/PL2) same-boot persistence without last_pl3 */
+    {
+        hw_state_t i2, i2_rd;
+        memset(&i2, 0, sizeof i2);
+        memset(&i2_rd, 0, sizeof i2_rd);
+        i2.pl_n = 2;
+        i2.pl_set_valid = true;
+        i2.pl_set_1 = 45;
+        i2.pl_set_2 = 55;
+        i2.pl_set_3 = -1;
+        CHECK(settings_save(&i2) == 0, "settings_save 2-limit PL");
+        i2_rd.pl_n = 2;
+        i2_rd.pl1 = i2_rd.pl2 = i2_rd.pl3 = -1;
+        CHECK(settings_load(&i2_rd) == 0 && i2_rd.pl_set_valid &&
+                  i2_rd.pl_set_1 == 45 && i2_rd.pl_set_2 == 55 &&
+                  i2_rd.pl_set_3 == -1,
+              "settings_load restores 2-limit PL1/PL2 without fabricating PL3");
+        /* Restore original 3-limit settings for the reboot check below */
+        CHECK(settings_save(&hw) == 0, "re-save 3-limit settings");
+    }
+
+    /* 3. Simulated reboot (different boot_id) drops volatile PL/GPU memory
      * while preserving startup_snapshot and user prefs. */
     char spath[500];
     settings_file(spath, sizeof(spath));
@@ -1107,11 +1147,12 @@ static void check_boot_memory_and_startup_snap(void)
     }
     hw_state_t rebooted;
     memset(&rebooted, 0, sizeof(rebooted));
-    rebooted.ppt_spl = -1;
+    rebooted.pl_n = 3;
+    rebooted.pl1 = -1;
     CHECK(settings_load(&rebooted) == 0, "settings_load after reboot");
-    CHECK(!rebooted.ppt_set_valid && !rebooted.ppt_off &&
+    CHECK(!rebooted.pl_set_valid && !rebooted.pl_off &&
               rebooted.gpu_clock_lock == 0 && !rebooted.gpu_clock_from_mem,
-          "mismatched boot_id ignores stale PPT/GPU memory");
+          "mismatched boot_id ignores stale PL/GPU memory");
     CHECK(!strcmp(g_prefs.startup_snapshot, "daily") && g_prefs.poll_ms == 500,
           "prefs and startup_snapshot survive reboot");
 

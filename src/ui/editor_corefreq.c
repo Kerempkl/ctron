@@ -51,22 +51,32 @@ static int *cf_pool(void)
     return cf_snapshot_mode() ? g_ui.prof_cf_staged : g_ui.cf_staged;
 }
 
-static int cf_clamp(int v)
+static int cf_clamp_for(int id, int v)
 {
     hw_state_t *hw = g_ui.hw;
-    if (hw->cpu_mhz_max > 0)
-        v = ut_clamp_i(v, hw->cpu_mhz_min, hw->cpu_mhz_max);
+    int lo = hw_cpu_min_mhz_for(hw, id);
+    int hi = hw_cpu_max_mhz_for(hw, id);
+    if (hi > 0)
+        v = ut_clamp_i(v, lo > 0 ? lo : 100, hi);
     return v;
 }
 
+static bool cf_is_capped(int id, int val)
+{
+    int cmax = hw_cpu_max_mhz_for(g_ui.hw, id);
+    return cmax > 0 && val > 0 && val + 2 < cmax;
+}
+
 /* value of a thread nobody staged: the live ceiling, or in a snapshot
- * the aggregate the snapshot would write over every thread */
+ * the aggregate the snapshot would write over every thread (clamped to core max) */
 static int cf_base(int id)
 {
     if (cf_snapshot_mode()) {
         int ceiling = g_ui.prof_edit.freq;
-        if (ceiling > 0 && hw_cpu_present(g_ui.hw, id))
-            return ceiling;
+        if (ceiling > 0 && hw_cpu_present(g_ui.hw, id)) {
+            int cmax = hw_cpu_max_mhz_for(g_ui.hw, id);
+            return (cmax > 0 && ceiling > cmax) ? cmax : ceiling;
+        }
     }
     return g_ui.hw->cpu_mhz_core[id];
 }
@@ -137,7 +147,7 @@ static int cf_live_entries(void)
         int n = hw->cpu_n;
         return n > 0 && n <= HW_CPU_MAX ? n : 0;
     }
-    int hdrs = hw->ccd_n > 1 ? hw->ccd_n : 0;
+    int hdrs = hw->grp_n > 1 ? hw->grp_n : 0;
     return hdrs + hw->core_n;
 }
 
@@ -161,9 +171,13 @@ static void cf_absent_drop(int ai)
         return;
     int kind = g_ui.prof_cf_absent_kind[ai];
     int id = g_ui.prof_cf_absent_id[ai];
+    char tok[16];
+    snprintf(tok, sizeof(tok), "%s", g_ui.prof_cf_absent_tok[ai]);
     for (int i = ai; i + 1 < an; i++) {
         g_ui.prof_cf_absent_kind[i] = g_ui.prof_cf_absent_kind[i + 1];
         g_ui.prof_cf_absent_id[i] = g_ui.prof_cf_absent_id[i + 1];
+        snprintf(g_ui.prof_cf_absent_tok[i], sizeof(g_ui.prof_cf_absent_tok[0]),
+                 "%s", g_ui.prof_cf_absent_tok[i + 1]);
         g_ui.prof_cf_absent_mhz[i] = g_ui.prof_cf_absent_mhz[i + 1];
     }
     g_ui.prof_cf_absent_n = an - 1;
@@ -173,7 +187,7 @@ static void cf_absent_drop(int ai)
     else if (tot == 0)
         g_ui.cf_sel = 0;
     if (kind == 1)
-        ut_log("core grid: dropped unmapped ccd %d (CCD%d) rule", id, id + 1);
+        ut_log("core grid: dropped unmapped group '%s' rule", tok);
     else
         ut_log("core grid: dropped unmapped core %d rule", id);
 }
@@ -184,9 +198,9 @@ static int cf_entry_at(int e, int *g_out)
     hw_state_t *hw = g_ui.hw;
     if (!cf_core_mode())
         return (e >= 0 && e < hw->cpu_n) ? e : -2;
-    bool hdrs = hw->ccd_n > 1;
+    bool hdrs = hw->grp_n > 1;
     int seen = 0;
-    for (int g = 0; g < hw->ccd_n; g++) {
+    for (int g = 0; g < hw->grp_n; g++) {
         if (hdrs) {
             if (e == seen) {
                 if (g_out)
@@ -196,7 +210,7 @@ static int cf_entry_at(int e, int *g_out)
             seen++;
         }
         for (int k = 0; k < hw->core_n; k++) {
-            if (hw->core_ccd[k] != g)
+            if (hw->core_grp[k] != g)
                 continue;
             if (e == seen) {
                 if (g_out)
@@ -221,14 +235,16 @@ static int cf_core_b(int k)
     return g_ui.hw->core_sib[k]; /* -1 = no second thread */
 }
 
-/* stage v to both threads of core k */
+/* stage v (clamped per-core when > 0) to both threads of core k */
 static void cf_scope_stage(int k, int v)
 {
     int *pool = cf_pool();
-    pool[cf_core_a(k)] = v;
+    int a = cf_core_a(k);
+    int cv = v > 0 ? cf_clamp_for(a, v) : 0;
+    pool[a] = cv;
     int b = cf_core_b(k);
     if (b >= 0)
-        pool[b] = v;
+        pool[b] = cv;
 }
 
 static bool cf_scope_diff(int k)
@@ -251,14 +267,14 @@ static int cf_sel_base(void)
     int k = cf_entry_at(g_ui.cf_sel, &g);
     if (k == -1) {
         for (int i = 0; i < hw->core_n; i++)
-            if (hw->core_ccd[i] == g)
+            if (hw->core_grp[i] == g)
                 return cf_eff(cf_core_a(i));
         return hw->cpu_mhz_max;
     }
     return cf_eff(cf_core_a(k));
 }
 
-/* stage v to the selection's scope (one core, or a whole CCD header) */
+/* stage v to the selection's scope (one core, or a whole group header) */
 static void cf_sel_apply(int v)
 {
     hw_state_t *hw = g_ui.hw;
@@ -266,19 +282,34 @@ static void cf_sel_apply(int v)
     int k = cf_entry_at(g_ui.cf_sel, &g);
     if (k == -1) {
         for (int i = 0; i < hw->core_n; i++)
-            if (hw->core_ccd[i] == g)
+            if (hw->core_grp[i] == g)
                 cf_scope_stage(i, v);
-    } else {
+    } else if (k >= 0) {
         cf_scope_stage(k, v);
     }
 }
 
-/* stage v to every core of ccd group g */
+/* restore each core in the current selection to its own hardware max */
+static void cf_sel_max(void)
+{
+    hw_state_t *hw = g_ui.hw;
+    int g = 0;
+    int k = cf_entry_at(g_ui.cf_sel, &g);
+    if (k == -1) {
+        for (int i = 0; i < hw->core_n; i++)
+            if (hw->core_grp[i] == g)
+                cf_scope_stage(i, hw_cpu_max_mhz_for(hw, cf_core_a(i)));
+    } else if (k >= 0) {
+        cf_scope_stage(k, hw_cpu_max_mhz_for(hw, cf_core_a(k)));
+    }
+}
+
+/* stage v to every core of group g */
 static void cf_group_stage(int g, int v)
 {
     hw_state_t *hw = g_ui.hw;
     for (int i = 0; i < hw->core_n; i++)
-        if (hw->core_ccd[i] == g)
+        if (hw->core_grp[i] == g)
             cf_scope_stage(i, v);
 }
 
@@ -308,14 +339,15 @@ static int cf_capped_count(void)
     hw_state_t *hw = g_ui.hw;
     int n = 0;
     if (cf_core_mode()) {
-        for (int k = 0; k < hw->core_n; k++)
-            if (hw->cpu_mhz_max > 0 &&
-                cf_eff(cf_core_a(k)) < hw->cpu_mhz_max)
+        for (int k = 0; k < hw->core_n; k++) {
+            int a = cf_core_a(k);
+            if (cf_is_capped(a, cf_eff(a)))
                 n++;
+        }
     } else {
         for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
             int id = hw->cpu_ids[c];
-            if (hw->cpu_mhz_max > 0 && cf_eff(id) < hw->cpu_mhz_max)
+            if (cf_is_capped(id, cf_eff(id)))
                 n++;
         }
     }
@@ -409,11 +441,7 @@ void editor_corefreq_open(void)
 
 static const char *cf_group_label(int g)
 {
-    static char lab[16];
-    const char *cpu = g_ui.hw->cpu;
-    bool amd = strstr(cpu, "Ryzen") || strstr(cpu, "AMD");
-    snprintf(lab, sizeof lab, amd ? "CCD%d" : "L3-%d", g + 1);
-    return lab;
+    return hw_grp_label(g_ui.hw, g);
 }
 
 /* "c0·16" / "c8" — label of core k */
@@ -426,15 +454,16 @@ static void cf_core_label(int k, char *out, size_t n)
         snprintf(out, n, "c%d", cf_core_a(k));
 }
 
-/* cores of ccd group g below the cpuinfo max (for header labels) */
+/* cores of group g below their own hardware max (for header labels) */
 static int cf_group_capped(int g)
 {
     hw_state_t *hw = g_ui.hw;
     int n = 0;
-    for (int i = 0; i < hw->core_n; i++)
-        if (hw->core_ccd[i] == g && hw->cpu_mhz_max > 0 &&
-            cf_eff(cf_core_a(i)) < hw->cpu_mhz_max)
+    for (int i = 0; i < hw->core_n; i++) {
+        int a = cf_core_a(i);
+        if (hw->core_grp[i] == g && cf_is_capped(a, cf_eff(a)))
             n++;
+    }
     return n;
 }
 
@@ -443,18 +472,24 @@ static int cf_group_cores(int g)
     hw_state_t *hw = g_ui.hw;
     int n = 0;
     for (int i = 0; i < hw->core_n; i++)
-        if (hw->core_ccd[i] == g)
+        if (hw->core_grp[i] == g)
             n++;
     return n;
 }
 
 /* snapshot mode: a thread counts as "set" when the file will name it —
- * a staged value equal to the aggregate needs no line of its own */
+ * a staged value equal to its effective aggregate needs no line of its own */
 static bool cf_named(int id)
 {
     int v = g_ui.prof_cf_staged[id];
     int ceiling = g_ui.prof_edit.freq;
-    return v > 0 && (ceiling <= 0 || v != ceiling);
+    if (v <= 0)
+        return false;
+    if (ceiling <= 0)
+        return true;
+    int cmax = hw_cpu_max_mhz_for(g_ui.hw, id);
+    int eff = (cmax > 0 && ceiling > cmax) ? cmax : ceiling;
+    return v != eff;
 }
 
 static int cf_set_count(void)
@@ -579,7 +614,7 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
                 max_y_used = cy + 1;
             bool sel = foc && (i == g_ui.cf_sel);
             int val = cf_eff(id);
-            bool capped = hw->cpu_mhz_max > 0 && val < hw->cpu_mhz_max;
+            bool capped = cf_is_capped(id, val);
             bool staged = cf_marked_thread(id);
             char cell[24];
             snprintf(cell, sizeof(cell), "%sc%02d %4d%s",
@@ -597,26 +632,37 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
         }
     } else {
         int cellw = 16;
-        int colw = w / (hw->ccd_n > 0 ? hw->ccd_n : 1);
+        int ngrps = hw->grp_n > 0 ? hw->grp_n : 1;
+        /* 3+ groups (e.g. Core Ultra P/E/LP-E): side-by-side when wide enough,
+         * otherwise fold group 2+ neatly beneath column 1. */
+        bool stack_tail = (ngrps >= 3 && w < ngrps * cellw);
+        int vis_cols = stack_tail ? 2 : ngrps;
+        int colw = w / vis_cols;
         if (colw < cellw)
             colw = cellw;
+        int col_y[HW_GRP_MAX];
+        for (int c = 0; c < HW_GRP_MAX; c++)
+            col_y[c] = y0;
         int e = 0;
-        for (int g = 0; g < hw->ccd_n; g++) {
-            int cx = x + g * colw;
-            int y = y0;
-            if (hw->ccd_n > 1) {
+        for (int g = 0; g < ngrps; g++) {
+            int col = stack_tail ? (g < 2 ? g : 1) : g;
+            int cx = x + col * colw;
+            int y = col_y[col];
+            if (stack_tail && g >= 2 && y > y0 && y + 1 < ymax)
+                y++; /* breathing row above stacked LP-E group */
+            if (ngrps > 1) {
                 if (y < ymax && cx < x + w) {
                     char lab[40];
                     int lw = colw - 1;
-                    if (lw > 22) lw = 22;
+                    if (lw > 24) lw = 24;
                     if (cx + lw > x + w) lw = x + w - cx;
                     bool hsel = foc && (g_ui.cf_sel == e);
-                    snprintf(lab, sizeof(lab), "%s%s %d/%d capped",
+                    snprintf(lab, sizeof(lab), "%s%s %d/%d",
                              hsel ? "▸" : " ", cf_group_label(g),
                              cf_group_capped(g), cf_group_cores(g));
                     ui_trunc(lab, lw);
                     ncplane_set_channels(n, ui_ch(hsel ? pal->accent : pal->muted, hsel));
-                    ncplane_set_styles(n, (hsel || true) ? NCSTYLE_BOLD : NCSTYLE_NONE);
+                    ncplane_set_styles(n, NCSTYLE_BOLD);
                     ncplane_putstr_yx(n, y, cx, lab);
                     ncplane_set_styles(n, NCSTYLE_NONE);
                     tgt_register(cx, y, lw, 1,
@@ -626,13 +672,13 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
                 y++;
             }
             for (int k = 0; k < hw->core_n; k++) {
-                if (hw->core_ccd[k] != g)
+                if (hw->core_grp[k] != g)
                     continue;
                 if (y < ymax && cx < x + w) {
                     int a = cf_core_a(k);
                     int val = cf_eff(a);
                     bool sel = foc && (g_ui.cf_sel == e);
-                    bool capped = hw->cpu_mhz_max > 0 && val < hw->cpu_mhz_max;
+                    bool capped = cf_is_capped(a, val);
                     bool staged = cf_marked_core(k);
                     char cell[40], lab[16];
                     cf_core_label(k, lab, sizeof(lab));
@@ -657,6 +703,7 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
                 if (y > max_y_used)
                     max_y_used = y;
             }
+            col_y[col] = y;
         }
     }
 
@@ -685,7 +732,7 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
             bool sel = foc && (g_ui.cf_sel == e);
             char lab[16], cell[40];
             if (g_ui.prof_cf_absent_kind[ai] == 1)
-                snprintf(lab, sizeof(lab), "ccd %d", g_ui.prof_cf_absent_id[ai]);
+                snprintf(lab, sizeof(lab), "grp %s", g_ui.prof_cf_absent_tok[ai]);
             else
                 snprintf(lab, sizeof(lab), "core %d", g_ui.prof_cf_absent_id[ai]);
             snprintf(cell, sizeof(cell), "%s✗ %-7s %4d ",
@@ -707,11 +754,11 @@ void editor_corefreq_draw(struct ncplane *n, const rect_t *r)
     if (r->h >= 5) {
         const char *foot;
         if (snap && nabs > 0)
-            foot = "j/k move · x drop ✗ rule · h/l ±100 · e exact · a CCD · A all · r undo · Esc/c back";
+            foot = "j/k move · x drop ✗ rule · h/l ±100 · e exact · a group · A all · r undo · Esc/c back";
         else if (snap)
-            foot = "h/l ±100 · e exact · x clear · a CCD · A all · o max · r undo · Esc/c back";
+            foot = "h/l ±100 · e exact · x clear · a group · A all · o max · r undo · Esc/c back";
         else if (foc)
-            foot = "h/l ±100 · e exact · a CCD · A all · o max · r revert · Esc power";
+            foot = "h/l ±100 · e exact · a group · A all · o max · r revert · Esc power";
         else
             foot = "press c or click a core to edit per-core ceilings";
         ui_putln(n, x, r->y + r->h - 1, w, foot, pal->muted, false);
@@ -733,11 +780,13 @@ void editor_corefreq_key(uint32_t key)
         }
         if (key == NCKEY_ENTER || key == '\r' || key == '\n') {
             if (g_ui.cf_input.buf[0] && g_ui.cf_sel < live_n) {
+                int raw = atoi(g_ui.cf_input.buf);
                 if (cf_core_mode())
-                    cf_sel_apply(cf_clamp(atoi(g_ui.cf_input.buf)));
-                else if (g_ui.cf_sel >= 0 && g_ui.cf_sel < hw->cpu_n)
-                    cf_pool()[hw->cpu_ids[g_ui.cf_sel]] =
-                        cf_clamp(atoi(g_ui.cf_input.buf));
+                    cf_sel_apply(raw);
+                else if (g_ui.cf_sel >= 0 && g_ui.cf_sel < hw->cpu_n) {
+                    int tid = hw->cpu_ids[g_ui.cf_sel];
+                    cf_pool()[tid] = cf_clamp_for(tid, raw);
+                }
                 if (!cf_snapshot_mode())
                     pw_recompute_dirty();
             }
@@ -806,11 +855,11 @@ void editor_corefreq_key(uint32_t key)
             g_ui.cf_sel = (g_ui.cf_sel + n - 1) % n;
             return;
         case 'h': case NCKEY_LEFT:
-            cf_sel_apply(cf_clamp(cf_sel_base() - 100));
+            cf_sel_apply(cf_sel_base() - 100);
             pw_recompute_dirty();
             return;
         case 'l': case NCKEY_RIGHT:
-            cf_sel_apply(cf_clamp(cf_sel_base() + 100));
+            cf_sel_apply(cf_sel_base() + 100);
             pw_recompute_dirty();
             return;
         case 'e': case 'E':
@@ -825,7 +874,7 @@ void editor_corefreq_key(uint32_t key)
                 cf_sel_apply(0);
             return;
         case 'a': case 'A': {
-            int v = cf_clamp(cf_sel_base());
+            int v = cf_sel_base();
             if (key == 'a') {
                 cf_group_stage(g, v);
             } else {
@@ -838,7 +887,7 @@ void editor_corefreq_key(uint32_t key)
             return;
         }
         case 'o': case 'O':
-            cf_sel_apply(hw->cpu_mhz_max);
+            cf_sel_max();
             pw_recompute_dirty();
             return;
         case 'r': case 'R':
@@ -877,11 +926,11 @@ void editor_corefreq_key(uint32_t key)
         g_ui.cf_sel = (g_ui.cf_sel + n - 1) % n;
         return;
     case 'h': case NCKEY_LEFT:
-        pool[id] = cf_clamp(cf_eff(id) - 100);
+        pool[id] = cf_clamp_for(id, cf_eff(id) - 100);
         pw_recompute_dirty();
         return;
     case 'l': case NCKEY_RIGHT:
-        pool[id] = cf_clamp(cf_eff(id) + 100);
+        pool[id] = cf_clamp_for(id, cf_eff(id) + 100);
         pw_recompute_dirty();
         return;
     case 'e': case 'E':
@@ -895,13 +944,15 @@ void editor_corefreq_key(uint32_t key)
         return;
     case 'a': case 'A': {
         int v = cf_eff(id);
-        for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++)
-            pool[hw->cpu_ids[c]] = v;
+        for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
+            int tid = hw->cpu_ids[c];
+            pool[tid] = cf_clamp_for(tid, v);
+        }
         pw_recompute_dirty();
         return;
     }
     case 'o': case 'O':
-        pool[id] = hw->cpu_mhz_max;
+        pool[id] = hw_cpu_max_mhz_for(hw, id);
         pw_recompute_dirty();
         return;
     case 'r': case 'R':
@@ -942,10 +993,10 @@ void editor_corefreq_act(int id_)
         }
         if (e == g_ui.cf_sel) {
             if (cf_core_mode()) {
-                cf_sel_apply(cf_clamp(cf_sel_base() + 100));
+                cf_sel_apply(cf_sel_base() + 100);
             } else {
                 int cid = g_ui.hw->cpu_ids[e];
-                cf_pool()[cid] = cf_clamp(cf_eff(cid) + 100);
+                cf_pool()[cid] = cf_clamp_for(cid, cf_eff(cid) + 100);
             }
             pw_recompute_dirty();
         } else {

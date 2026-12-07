@@ -880,8 +880,8 @@ static double hw_ccd_temp_c(const hw_state_t *hw, int g)
 
 /* "── CCD1  94.5 °C · avg 18% · peak 5120 MHz ────..." with bold zone-
  * coloured CCD temperature right in the group header. */
-static void dt_ccd_hdr(struct ncplane *n, int x, int y, int w, int g,
-                       const hw_state_t *hw, bool named_ccd)
+static void dt_grp_hdr(struct ncplane *n, int x, int y, int w, int g,
+                       const hw_state_t *hw)
 {
     if (w < 12)
         return;
@@ -892,18 +892,16 @@ static void dt_ccd_hdr(struct ncplane *n, int x, int y, int w, int g,
     ui_putln(n, cx, y, end - cx, "── ", pal->muted, false);
     cx += 3;
 
-    char tag[16];
-    if (named_ccd)
-        snprintf(tag, sizeof tag, "CCD%d", g + 1);
-    else
-        snprintf(tag, sizeof tag, "CORES");
+    const char *tag = hw_grp_label(hw, g);
     int tc = utf_cells(tag);
     if (cx + tc <= end) {
         ui_putln(n, cx, y, end - cx, tag, pal->text, true);
         cx += tc;
     }
 
-    double temp_c = hw_ccd_temp_c(hw, g);
+    bool k10_ccd = (hw->cpu_temp_src == HW_TEMP_K10TEMP &&
+                    hw->grp_kind[g] == HW_CORE_STD);
+    double temp_c = k10_ccd ? hw_ccd_temp_c(hw, g) : -1;
     if (temp_c >= 0) {
         char tb[24];
         snprintf(tb, sizeof tb, " %.1f °C", temp_c);
@@ -913,7 +911,7 @@ static void dt_ccd_hdr(struct ncplane *n, int x, int y, int w, int g,
                      zone_color(ZN_TEMP, temp_c, pal), true);
             cx += tbc;
         }
-    } else if (named_ccd && g < 2) {
+    } else if (k10_ccd && hw->grp_n >= 2 && g < 2) {
         static const char na[] = " -- °C";
         int nac = utf_cells(na);
         if (cx + nac <= end) {
@@ -923,18 +921,18 @@ static void dt_ccd_hdr(struct ncplane *n, int x, int y, int w, int g,
     }
 
     int avg_u = -1, peak_m = -1;
-    hw_ccd_stats(hw->core_ccd, hw->core_util, hw->core_mhz, hw->core_n,
+    hw_grp_stats(hw->core_grp, hw->core_util, hw->core_mhz, hw->core_n,
                  g, &avg_u, &peak_m);
-    long ccd_mw = 0;
-    bool have_ccd_mw = false;
+    long grp_mw = 0;
+    bool have_grp_mw = false;
     if (hw->has_core_pwr) {
         for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
-            int cg = hw->core_ccd[i];
+            int cg = hw->core_grp[i];
             if (cg < 0)
                 cg = 0;
             if (cg == g && hw->core_pwr_mw[i] >= 0) {
-                ccd_mw += hw->core_pwr_mw[i];
-                have_ccd_mw = true;
+                grp_mw += hw->core_pwr_mw[i];
+                have_grp_mw = true;
             }
         }
     }
@@ -947,18 +945,18 @@ static void dt_ccd_hdr(struct ncplane *n, int x, int y, int w, int g,
         snprintf(pm, sizeof pm, "%d MHz", peak_m);
     else
         snprintf(pm, sizeof pm, "--");
-    if (have_ccd_mw) {
+    if (have_grp_mw) {
         snprintf(full_p, sizeof full_p, " · %.1f W · avg %s · peak %s",
-                 ccd_mw / 1000.0, au, pm);
+                 grp_mw / 1000.0, au, pm);
         snprintf(mid_p, sizeof mid_p, " · %.1fW · %s · %s",
-                 ccd_mw / 1000.0, au, pm);
+                 grp_mw / 1000.0, au, pm);
     } else {
         full_p[0] = '\0';
         mid_p[0] = '\0';
     }
     snprintf(full, sizeof full, " · avg %s · peak %s", au, pm);
-    if (have_ccd_mw)
-        snprintf(shrt, sizeof shrt, " · %.1fW · %s", ccd_mw / 1000.0, au);
+    if (have_grp_mw)
+        snprintf(shrt, sizeof shrt, " · %.1fW · %s", grp_mw / 1000.0, au);
     else
         snprintf(shrt, sizeof shrt, " · %s", au);
 
@@ -1099,7 +1097,8 @@ static void draw_core_rich_row(struct ncplane *n, int y,
     int pmw = hw->core_pwr_mw[ci];
     int vmv = hw->core_volt_mv[ci];
     int cap = (cpu_id >= 0 && cpu_id < HW_CPU_MAX) ? hw->cpu_mhz_core[cpu_id] : 0;
-    bool clamped = (cap > 0 && hw->cpu_mhz_max > 0 && hw->cpu_mhz_max - cap > 50);
+    int cmax = hw_cpu_max_mhz_for(hw, cpu_id);
+    bool clamped = (cap > 0 && cmax > 0 && cmax - cap > 50);
 
     char id[16], tv[20], pv[16], vv[16], uv[16], mv[24], cv[16];
     snprintf(id, sizeof id, "c%d", cpu_id);
@@ -1218,44 +1217,42 @@ static void draw_core_compact_cell(struct ncplane *n, int cx, int y,
     }
 }
 
-/* Per-CCD live core grid (CPU detail): physical cores grouped under
- * their L3/CCD domain with the CCD's own k10temp reading on the header,
- * live util % + bar + live clock + scaling_max cap per core. Side-by-side
- * for dual-CCD CPUs on normal widths, 2-column for single-CCD, and
- * compact fallback on short/narrow terminals. Returns lines drawn. */
-static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
+/* Per-group live core grid (CPU detail): physical cores grouped under
+ * their (core_kind, L3) domain (CCD1/CCD2, P-CORES/E-CORES/LP-E, ZEN/ZEN-C),
+ * with live util % + bar + live clock + scaling_max cap per core. */
+static int core_grp_table(struct ncplane *n, int x, int y, int w, int rows)
 {
     const hw_state_t *hw = g_ui.hw;
     if (hw->core_n <= 0 || rows < 3 || w < 30)
         return 0;
     const palette_t *pal = ui_palette(g_prefs.theme);
 
-    int nccd = hw->ccd_n > 0 ? hw->ccd_n : 1;
-    if (nccd > 8)
-        nccd = 8;
-    int grp_cnt[8] = {0}, grp_off[8] = {0}, grp_pos[8] = {0};
+    int ngrp = hw->grp_n > 0 ? hw->grp_n : 1;
+    if (ngrp > HW_GRP_MAX)
+        ngrp = HW_GRP_MAX;
+    int grp_cnt[HW_GRP_MAX] = {0}, grp_off[HW_GRP_MAX] = {0}, grp_pos[HW_GRP_MAX] = {0};
     int order[HW_CPU_MAX] = {0};
     for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
-        int g = hw->core_ccd[i];
-        if (g < 0 || g >= nccd)
+        int g = hw->core_grp[i];
+        if (g < 0 || g >= ngrp)
             g = 0;
         grp_cnt[g]++;
     }
     int tot = 0;
-    for (int g = 0; g < nccd; g++) {
+    for (int g = 0; g < ngrp; g++) {
         grp_off[g] = tot;
         grp_pos[g] = tot;
         tot += grp_cnt[g];
     }
     for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
-        int g = hw->core_ccd[i];
-        if (g < 0 || g >= nccd)
+        int g = hw->core_grp[i];
+        if (g < 0 || g >= ngrp)
             g = 0;
         order[grp_pos[g]++] = i;
     }
 
-    /* 2-CCD side-by-side (e.g. 16-core dual-CCD: CCD1 c0..c7 left, CCD2 c8..c15 right) */
-    if (nccd == 2 && w >= 72) {
+    /* 2-group side-by-side (Dual-CCD, P+E, Zen+Zen-c) */
+    if (ngrp == 2 && w >= 72) {
         int gap = w >= 100 ? 4 : 3;
         int col_w = (w - gap) / 2;
         int lx = x, rx = x + col_w + gap;
@@ -1268,8 +1265,8 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
                              hw->has_core_pwr, hw->has_core_volt);
             core_rich_layout(&cl_r, rx, rw, hw->has_core_temp,
                              hw->has_core_pwr, hw->has_core_volt);
-            dt_ccd_hdr(n, lx, y, col_w, 0, hw, true);
-            dt_ccd_hdr(n, rx, y, rw, 1, hw, true);
+            dt_grp_hdr(n, lx, y, col_w, 0, hw);
+            dt_grp_hdr(n, rx, y, rw, 1, hw);
             draw_core_rich_hdr(n, y + 1, &cl_l, pal);
             draw_core_rich_hdr(n, y + 1, &cl_r, pal);
             for (int r = 0; r < max_c; r++) {
@@ -1282,14 +1279,14 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
             }
             return 2 + max_c;
         }
-        /* short terminal: 2 compact sub-columns inside each CCD half */
+        /* short terminal: 2 compact sub-columns inside each half */
         int half_rows = (max_c + 1) / 2;
         if (rows >= 2 + half_rows && col_w >= 32) {
             int sub_l = col_w / 2, sub_r = rw / 2;
             bool ct_l = hw->has_core_temp && sub_l >= 17;
             bool ct_r = hw->has_core_temp && sub_r >= 17;
-            dt_ccd_hdr(n, lx, y, col_w, 0, hw, true);
-            dt_ccd_hdr(n, rx, y, rw, 1, hw, true);
+            dt_grp_hdr(n, lx, y, col_w, 0, hw);
+            dt_grp_hdr(n, rx, y, rw, 1, hw);
             for (int s = 0; s < 2; s++) {
                 draw_core_compact_hdr(n, lx + s * sub_l, y + 1, ct_l, pal);
                 draw_core_compact_hdr(n, rx + s * sub_r, y + 1, ct_r, pal);
@@ -1311,10 +1308,44 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
         }
     }
 
-    /* Single-CCD (e.g. 8-core single-CCD: 8 cores in 2 rich columns when wide) */
-    if (nccd == 1) {
-        bool named = (hw_ccd_temp_c(hw, 0) >= 0);
-        dt_ccd_hdr(n, x, y, w, 0, hw, named);
+    /* 3-group (Core Ultra P-CORES / E-CORES / LP-E): P-CORES left, E-CORES + LP-E right */
+    if (ngrp == 3 && w >= 72) {
+        int gap = w >= 100 ? 4 : 3;
+        int col_w = (w - gap) / 2;
+        int lx = x, rx = x + col_w + gap;
+        int rw = w - col_w - gap;
+        int left_h = 2 + grp_cnt[0];
+        int right_h = 2 + grp_cnt[1] + 2 + grp_cnt[2];
+        int need_h = left_h > right_h ? left_h : right_h;
+        if (rows >= need_h) {
+            core_cols_t cl_l, cl_r;
+            core_rich_layout(&cl_l, lx, col_w, hw->has_core_temp,
+                             hw->has_core_pwr, hw->has_core_volt);
+            core_rich_layout(&cl_r, rx, rw, hw->has_core_temp,
+                             hw->has_core_pwr, hw->has_core_volt);
+            dt_grp_hdr(n, lx, y, col_w, 0, hw);
+            draw_core_rich_hdr(n, y + 1, &cl_l, pal);
+            for (int r = 0; r < grp_cnt[0]; r++)
+                draw_core_rich_row(n, y + 2 + r, &cl_l, hw,
+                                   order[grp_off[0] + r], pal);
+            dt_grp_hdr(n, rx, y, rw, 1, hw);
+            draw_core_rich_hdr(n, y + 1, &cl_r, pal);
+            for (int r = 0; r < grp_cnt[1]; r++)
+                draw_core_rich_row(n, y + 2 + r, &cl_r, hw,
+                                   order[grp_off[1] + r], pal);
+            int y2 = y + 2 + grp_cnt[1];
+            dt_grp_hdr(n, rx, y2, rw, 2, hw);
+            draw_core_rich_hdr(n, y2 + 1, &cl_r, pal);
+            for (int r = 0; r < grp_cnt[2]; r++)
+                draw_core_rich_row(n, y2 + 2 + r, &cl_r, hw,
+                                   order[grp_off[2] + r], pal);
+            return need_h;
+        }
+    }
+
+    /* Single-group (e.g. 8-core single-CCD: 8 cores in 2 rich columns when wide) */
+    if (ngrp == 1) {
+        dt_grp_hdr(n, x, y, w, 0, hw);
         int used = 1;
         if (grp_cnt[0] >= 6 && w >= 72 && rows >= 2 + (grp_cnt[0] + 1) / 2) {
             int gap = w >= 100 ? 4 : 3;
@@ -1351,17 +1382,16 @@ static int core_ccd_table(struct ncplane *n, int x, int y, int w, int rows)
         }
     }
 
-    /* Stacked compact fallback (narrow terminals or >2 CCDs) */
+    /* Stacked compact fallback (narrow terminals or >3 groups) */
     int used = 0;
     int cell_min = hw->has_core_temp ? 17 : 16;
     int cols = w >= cell_min * 4 ? 4 : (w >= cell_min * 2 ? 2 : 1);
     int stride = w / cols;
     bool ctemp = hw->has_core_temp && stride >= 17;
-    for (int g = 0; g < nccd && rows - used >= 3; g++) {
+    for (int g = 0; g < ngrp && rows - used >= 3; g++) {
         if (grp_cnt[g] <= 0)
             continue;
-        bool named = (nccd > 1 || hw_ccd_temp_c(hw, g) >= 0);
-        dt_ccd_hdr(n, x, y + used, w, g, hw, named);
+        dt_grp_hdr(n, x, y + used, w, g, hw);
         used++;
         for (int c = 0; c < cols; c++) {
             int cx = x + c * stride;
@@ -1395,16 +1425,18 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
     int ce[4];
     dt_cols(x, w, ce);
 
-    /* Thermal rows: always Tctl; Tccd1/Tccd2 shown when the sensor exists
-     * or the CPU has >= 2 CCDs (single-CCD parts omit absent Tccd2). */
+    /* Thermal rows: always Package/Tctl; Tccd1/Tccd2 shown only on k10temp
+     * when the sensor exists or the CPU has >= 2 standard CCDs. */
     const chartdef_t *therm[3];
     int nt = 0;
     therm[nt++] = &CD_CPU_THERM[0];
-    if (hw->cpu_temp_ccd1 >= 0 || hw->cpu_temp_ccd1_mc > 0 ||
-        telem_count(TS_CPU_CCD1) > 0 || hw->ccd_n >= 2)
+    bool is_k10 = (hw->cpu_temp_src == HW_TEMP_K10TEMP);
+    bool std_multi_ccd = is_k10 && hw->grp_n >= 2 && hw->grp_kind[0] == HW_CORE_STD;
+    if (is_k10 && (hw->cpu_temp_ccd1 >= 0 || hw->cpu_temp_ccd1_mc > 0 ||
+                   telem_count(TS_CPU_CCD1) > 0 || std_multi_ccd))
         therm[nt++] = &CD_CPU_THERM[1];
-    if (hw->cpu_temp_ccd2 >= 0 || hw->cpu_temp_ccd2_mc > 0 ||
-        telem_count(TS_CPU_CCD2) > 0 || hw->ccd_n >= 2)
+    if (is_k10 && (hw->cpu_temp_ccd2 >= 0 || hw->cpu_temp_ccd2_mc > 0 ||
+                   telem_count(TS_CPU_CCD2) > 0 || std_multi_ccd))
         therm[nt++] = &CD_CPU_THERM[2];
 
     bool has_smu_vdd = (hw->cpu_cores_mw >= 0 || telem_count(TS_CPU_PWR_MW) > 0);
@@ -1480,14 +1512,17 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         used++;
     }
 
-    /* 1. Thermals (Tctl + Tccd1 + Tccd2) */
+    /* 1. Thermals (Tctl/Package + optional Tccd1/Tccd2) */
     if (show_seps && used < avail) {
         dt_sep(n, x, y, w, "thermals");
         y++;
         used++;
     }
-    for (int i = 0; i < nt && used < avail; i++, y++, used++)
-        stat_row(n, x, y, therm[i], therm[i]->sidx, therm[i]->label, ce);
+    for (int i = 0; i < nt && used < avail; i++, y++, used++) {
+        const char *tlab = (i == 0 && hw->cpu_temp_src == HW_TEMP_CORETEMP)
+                               ? "Package" : therm[i]->label;
+        stat_row(n, x, y, therm[i], therm[i]->sidx, tlab, ce);
+    }
     if (spaced && used < avail) {
         y++;
         used++;
@@ -1500,8 +1535,12 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             y++;
             used++;
         }
-        for (int i = 0; i < npwr && used < avail; i++, y++, used++)
-            stat_row(n, x, y, pwr[i], pwr[i]->sidx, pwr[i]->label, ce);
+        for (int i = 0; i < npwr && used < avail; i++, y++, used++) {
+            const char *plab = (pwr[i]->sidx == TS_IGPU_MW &&
+                                hw->cpu_vendor == HW_CPU_INTEL)
+                                   ? "PKG PWR" : pwr[i]->label;
+            stat_row(n, x, y, pwr[i], pwr[i]->sidx, plab, ce);
+        }
         if (spaced && used < avail) {
             y++;
             used++;
@@ -1521,22 +1560,44 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         used++;
     }
 
-    /* 4. Hardware & Limits (trimmed so full per-CCD core table always fits) */
-    int want_cores = hw->core_n > 0 ? (hw->ccd_n == 2 ? 10 : 6) : 0;
+    /* 4. Hardware & Limits (trimmed so full per-group core table always fits) */
+    int want_cores = hw->core_n > 0 ? (hw->grp_n >= 2 ? 10 : 6) : 0;
     int hw_budget = avail - used - want_cores;
     if (show_hw && hw_budget >= 2 && used < avail) {
-        char topo[32], fc[16], fg[16], l0[224], l1[224], l2[192];
+        char topo[32], grp_desc[40] = "", fc[16], fg[16], l0[224], l1[224], l2[192];
         if (hw->core_n > 0 && hw->cpu_n > hw->core_n)
             snprintf(topo, sizeof topo, "%dc/%dt", hw->core_n, hw->cpu_n);
         else if (hw->core_n > 0)
             snprintf(topo, sizeof topo, "%dc", hw->core_n);
         else
             snprintf(topo, sizeof topo, "%dt", hw->cpu_n);
-        bool show_ccd = (hw->ccd_n > 1 || hw->cpu_temp_ccd1 >= 0 ||
-                         hw->cpu_temp_ccd1_mc > 0);
-        if (show_ccd)
-            snprintf(l0, sizeof l0, " %.64s · %s · %d CCD · EPP %s · boost %s",
-                     hw->cpu[0] ? hw->cpu : "CPU", topo, hw->ccd_n,
+
+        bool hybrid = (hw->grp_n > 0 && hw->grp_kind[0] != HW_CORE_STD);
+        if (hybrid) {
+            size_t off = 0;
+            for (int g = 0; g < hw->grp_n && g < HW_GRP_MAX; g++) {
+                int cnt = 0;
+                for (int k = 0; k < hw->core_n; k++)
+                    if (hw->core_grp[k] == g)
+                        cnt++;
+                const char *ks = hw->grp_kind[g] == HW_CORE_P    ? "P"
+                               : hw->grp_kind[g] == HW_CORE_E    ? "E"
+                               : hw->grp_kind[g] == HW_CORE_LPE  ? "L"
+                               : hw->grp_kind[g] == HW_CORE_ZEN  ? "Z"
+                               : hw->grp_kind[g] == HW_CORE_ZENC ? "Zc" : "";
+                int nw = snprintf(grp_desc + off, sizeof grp_desc - off,
+                                  "%s%d%s", g ? "+" : "", cnt, ks);
+                if (nw > 0 && off + (size_t)nw < sizeof grp_desc)
+                    off += (size_t)nw;
+            }
+        } else if (hw->grp_n > 1 || hw->cpu_temp_ccd1 >= 0 ||
+                   hw->cpu_temp_ccd1_mc > 0) {
+            snprintf(grp_desc, sizeof grp_desc, "%d CCD", hw->grp_n);
+        }
+
+        if (grp_desc[0])
+            snprintf(l0, sizeof l0, " %.64s · %s · %s · EPP %s · boost %s",
+                     hw->cpu[0] ? hw->cpu : "CPU", topo, grp_desc,
                      hw_epp_name(hw->epp), hw->cpu_boost ? "on" : "off");
         else
             snprintf(l0, sizeof l0, " %.64s · %s · EPP %s · boost %s",
@@ -1545,20 +1606,28 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
 
         fmt_int(fc, sizeof fc, "", hw->rpm_cpu);
         fmt_int(fg, sizeof fg, "", hw->rpm_gpu);
-        char ppt[64];
-        if (hw->ppt_spl > 0 || hw->ppt_sppt > 0 || hw->ppt_fppt > 0) {
+        char plbuf[64];
+        if (hw->pl1 > 0 || hw->pl2 > 0 || (hw->pl_n != 2 && hw->pl3 > 0)) {
             char ps[16], pp[16], pf[16];
-            fmt_pos(ps, sizeof ps, "", hw->ppt_spl);
-            fmt_pos(pp, sizeof pp, "", hw->ppt_sppt);
-            fmt_pos(pf, sizeof pf, "", hw->ppt_fppt);
-            snprintf(ppt, sizeof ppt, "PPT %s/%s/%s W", ps, pp, pf);
-        } else if (hw->ppt_set_valid && hw->ppt_set_off) {
-            snprintf(ppt, sizeof ppt, "PPT off (set)");
-        } else if (hw->ppt_set_valid) {
-            snprintf(ppt, sizeof ppt, "PPT %d/%d/%d W (set)",
-                     hw->ppt_set_spl, hw->ppt_set_sppt, hw->ppt_set_fppt);
+            fmt_pos(ps, sizeof ps, "", hw->pl1);
+            fmt_pos(pp, sizeof pp, "", hw->pl2);
+            if (hw->pl_n == 2) {
+                snprintf(plbuf, sizeof plbuf, "PL %s/%s W", ps, pp);
+            } else {
+                fmt_pos(pf, sizeof pf, "", hw->pl3);
+                snprintf(plbuf, sizeof plbuf, "PL %s/%s/%s W", ps, pp, pf);
+            }
+        } else if (hw->pl_set_valid && hw->pl_set_off) {
+            snprintf(plbuf, sizeof plbuf, "PL off (set)");
+        } else if (hw->pl_set_valid) {
+            if (hw->pl_n == 2)
+                snprintf(plbuf, sizeof plbuf, "PL %d/%d W (set)",
+                         hw->pl_set_1, hw->pl_set_2);
+            else
+                snprintf(plbuf, sizeof plbuf, "PL %d/%d/%d W (set)",
+                         hw->pl_set_1, hw->pl_set_2, hw->pl_set_3);
         } else {
-            snprintf(ppt, sizeof ppt, "PPT --");
+            snprintf(plbuf, sizeof plbuf, "PL --");
         }
         char ld[64];
         if (hw->load1 >= 0 && hw->load5 >= 0 && hw->load15 >= 0)
@@ -1570,9 +1639,11 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             snprintf(ld, sizeof ld, "load --");
         char tlim[40] = "";
         if (hw->cpu_temp_lim > 0)
-            snprintf(tlim, sizeof tlim, " · Tctl %d°C", hw->cpu_temp_lim);
+            snprintf(tlim, sizeof tlim, " · lim %d°C", hw->cpu_temp_lim);
         else if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
-            snprintf(tlim, sizeof tlim, " · Tctl %d°C (set)", hw->cpu_temp_set_c);
+            snprintf(tlim, sizeof tlim, " · lim %d°C (set)", hw->cpu_temp_set_c);
+        else if (hw->cpu_tjmax_c > 0)
+            snprintf(tlim, sizeof tlim, " · TjMax %d°C", hw->cpu_tjmax_c);
         char socv[64] = "";
         if (hw->cpu_soc_mw >= 0 && hw->cpu_soc_mv > 0 && hw->cpu_misc_mw >= 0)
             snprintf(socv, sizeof socv, " · SoC %.1fW/%.3fV · Misc %.1fW",
@@ -1584,15 +1655,16 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         else if (hw->cpu_soc_mv > 0)
             snprintf(socv, sizeof socv, " · SoC %.3fV", hw->cpu_soc_mv / 1000.0);
         if (!shown_apu_ppt && hw->cpu_pkg_mw >= 0)
-            snprintf(l1, sizeof l1, " %s%s · SMU pkg %.1fW%s · fans %s/%s · %s",
-                     ppt, tlim, hw->cpu_pkg_mw / 1000.0, socv, fc, fg, ld);
+            snprintf(l1, sizeof l1, " %s%s · pkg %.1fW%s · fans %s/%s · %s",
+                     plbuf, tlim, hw->cpu_pkg_mw / 1000.0, socv, fc, fg, ld);
         else
             snprintf(l1, sizeof l1, " %s%s%s · fans %s/%s · %s",
-                     ppt, tlim, socv, fc, fg, ld);
+                     plbuf, tlim, socv, fc, fg, ld);
 
         int clo = 0, chi = 0, at_max = 0, seen = 0;
         for (int i = 0; i < hw->cpu_n; i++) {
-            int mhz = hw->cpu_mhz_core[hw->cpu_ids[i]];
+            int id = hw->cpu_ids[i];
+            int mhz = hw->cpu_mhz_core[id];
             if (mhz <= 0)
                 continue;
             seen++;
@@ -1600,7 +1672,8 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
                 clo = mhz;
             if (mhz > chi)
                 chi = mhz;
-            if (hw->cpu_mhz_max > 0 && mhz >= hw->cpu_mhz_max)
+            int cmax = hw_cpu_max_mhz_for(hw, id);
+            if (cmax > 0 && mhz + 2 >= cmax)
                 at_max++;
         }
         if (seen == 0)
@@ -1612,10 +1685,14 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             snprintf(l2, sizeof l2,
                      " per-core ceilings: all %d threads @ %d MHz (hw max %d)",
                      seen, clo, hw->cpu_mhz_max);
+        else if (at_max == seen && hw->cpu_mhz_max > 0)
+            snprintf(l2, sizeof l2,
+                     " per-core ceilings: %d-%d MHz · all %d @ hw max",
+                     clo, chi, seen);
         else if (hw->cpu_mhz_max > 0)
             snprintf(l2, sizeof l2,
-                     " per-core ceilings: %d-%d MHz · %d/%d @ hw max %d",
-                     clo, chi, at_max, seen, hw->cpu_mhz_max);
+                     " per-core ceilings: %d-%d MHz · %d/%d @ hw max",
+                     clo, chi, at_max, seen);
         else
             snprintf(l2, sizeof l2, " per-core ceilings: %d-%d MHz", clo, chi);
 
@@ -1638,9 +1715,9 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         }
     }
 
-    /* 4. Per-CCD live core table */
+    /* 4. Per-group live core table */
     if (hw->core_n > 0 && avail - used >= 3) {
-        int u = core_ccd_table(n, x, y, w, avail - used);
+        int u = core_grp_table(n, x, y, w, avail - used);
         y += u;
         used += u;
     }
@@ -1661,29 +1738,41 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         }
         if (rem >= 1) {
             char n0[144];
-            if (hw->has_core_temp && hw->has_core_pwr)
+            if (hw->cpu_temp_src == HW_TEMP_CORETEMP) {
+                if (hw->cpu_tjmax_c > 0)
+                    snprintf(n0, sizeof n0,
+                             " Package & per-core TEMP = coretemp (TjMax %d °C) · CAP = scaling_max",
+                             hw->cpu_tjmax_c);
+                else
+                    snprintf(n0, sizeof n0,
+                             " Package & per-core TEMP = coretemp · CAP = scaling_max");
+            } else if (hw->has_core_temp && hw->has_core_pwr) {
                 snprintf(n0, sizeof n0,
                          " Tctl/Tccd = k10temp · per-core TEMP/PWR/VOLT + rails = ryzen_smu (0x%06x)",
                          hw->ryzen_smu_pm_ver);
-            else if (hw->has_core_temp)
+            } else if (hw->has_core_temp) {
                 snprintf(n0, sizeof n0,
                          " Tctl/Tccd = k10temp · per-core TEMP = ryzen_smu pm_table (0x%06x)",
                          hw->ryzen_smu_pm_ver);
-            else
+            } else {
                 snprintf(n0, sizeof n0,
                          " Tctl = package · Tccd1/2 = per-CCD die (k10temp; load ryzen_smu for core temp/W)");
+            }
             ui_putln(n, x, y, w, n0, pal->muted, false);
             y++;
             rem--;
         }
         if (rem >= 1) {
-            ui_putln(n, x, y, w,
-                     has_smu_pwr
-                         ? (hw->cpu_pkg_mw >= 0
-                                ? " APU PPT = SMU pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO"
-                                : " APU PPT = amdgpu pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO")
-                         : " APU PPT = CPU+iGPU package · PSI = 10 s CPU stall % · CAP = scaling_max",
-                     pal->muted, false);
+            const char *n1;
+            if (hw->cpu_vendor == HW_CPU_INTEL)
+                n1 = " PKG PWR = package power · PSI = 10 s CPU stall % · CAP = per-core scaling_max";
+            else if (has_smu_pwr)
+                n1 = hw->cpu_pkg_mw >= 0
+                         ? " APU PPT = SMU pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO"
+                         : " APU PPT = amdgpu pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO";
+            else
+                n1 = " APU PPT = CPU+iGPU package · PSI = 10 s CPU stall % · CAP = scaling_max";
+            ui_putln(n, x, y, w, n1, pal->muted, false);
         }
     }
 }
@@ -2986,7 +3075,7 @@ static void detail_thermal(struct ncplane *n, const rect_t *r)
             y++;
             used++;
         }
-        /* CPU Tctl */
+        /* CPU Package / Tctl */
         if (used < avail) {
             double ct = hw->cpu_temp_mc > 0 ? hw->cpu_temp_mc / 1000.0
                                             : (double)hw->cpu_temp;
@@ -2995,6 +3084,9 @@ static void detail_thermal(struct ncplane *n, const rect_t *r)
             if (hw->cpu_temp_lim > 0)
                 len += snprintf(cn + len, sizeof cn - (size_t)len,
                                 "limit %d °C", hw->cpu_temp_lim);
+            else if (hw->cpu_tjmax_c > 0)
+                len += snprintf(cn + len, sizeof cn - (size_t)len,
+                                "TjMax %d °C", hw->cpu_tjmax_c);
             if (hw->cpu_temp_ccd1 > 0 && len < (int)sizeof cn - 1) {
                 double c1 = hw->cpu_temp_ccd1_mc > 0
                                 ? hw->cpu_temp_ccd1_mc / 1000.0
@@ -3009,7 +3101,9 @@ static void detail_thermal(struct ncplane *n, const rect_t *r)
                 snprintf(cn + len, sizeof cn - (size_t)len,
                          "%sCCD2 %.1f°", len ? " · " : "", c2);
             }
-            draw_therm_row(n, x, y, w, "CPU Tctl", ct, cn, pal);
+            draw_therm_row(n, x, y, w,
+                           hw->cpu_temp_src == HW_TEMP_CORETEMP ? "CPU Package" : "CPU Tctl",
+                           ct, cn, pal);
             y++;
             used++;
         }
@@ -3345,11 +3439,15 @@ static void detail_power(struct ncplane *n, const rect_t *r)
             if (len < (int)sizeof sl - 1)
                 len += snprintf(sl + len, sizeof sl - (size_t)len,
                                 " · profile %s", hw_profile_name(hw->profile));
-            if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0 &&
-                len < (int)sizeof sl - 1)
-                snprintf(sl + len, sizeof sl - (size_t)len,
-                         " · PPT %d/%d/%d W",
-                         hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt);
+            if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
+                len < (int)sizeof sl - 1) {
+                if (hw->pl_n == 2)
+                    snprintf(sl + len, sizeof sl - (size_t)len,
+                             " · PL %d/%d W", hw->pl1, hw->pl2);
+                else
+                    snprintf(sl + len, sizeof sl - (size_t)len,
+                             " · PL %d/%d/%d W", hw->pl1, hw->pl2, hw->pl3);
+            }
             info_line(n, x, y, w, sl);
             y++;
             used++;

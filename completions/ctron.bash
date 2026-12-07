@@ -61,7 +61,7 @@ _ctron() {
     flags=(--help -h --version -V --tui -t --status -s --watch -w --doctor --csv
            --follow --daeboard-start --daeboard-stop --daeboard-reload --json
            --dry-run --config-dir --apply-startup --mode --profile --ac-profile
-           --battery-profile --epp --freq --hz --battery --battery-oneshot --ppt
+           --battery-profile --epp --freq --hz --battery --battery-oneshot --pl
            --cpu-temp --nv-boost --nv-temp --gpu-clock --panel-od --cpu-boost --kbd --aura
            --fan --fan-curve --fan-write)
 
@@ -140,11 +140,11 @@ _ctron() {
     case ${flag:-$prev} in
     --profile) values='quiet balanced performance' ;;
     --ac-profile|--battery-profile) values='off quiet balanced performance' ;;
-    --epp) values='power balance_power balance_performance performance' ;;
-    --freq) values='core ccd' ;;
+    --epp) values='power balance_power balance_performance performance default' ;;
+    --freq) values='core group' ;;
     --hz) values='max' ;;
     --battery) values='20 30 40 50 60 70 80 90 100' ;;
-    --ppt) values='Q45 B60 P80 45,55,55 60,75,75 80,80,80 off on' ;;
+    --pl) values='Q45 B60 P80 45,55 60,75 45,55,55 60,75,75 80,80,80 off on' ;;
     --cpu-temp) values='65 70 75 80 85 90 95 off' ;;
     --nv-boost) values='5 10 15 20 25' ;;
     --nv-temp) values='75 80 85 87' ;;

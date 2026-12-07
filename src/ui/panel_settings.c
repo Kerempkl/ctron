@@ -281,7 +281,7 @@ static void draw_modeedit(struct ncplane *n, const rect_t *r)
     ui_putln(n, x, r->y + 5, w, steps_l, g_ui.md_field == 1 ? pal->accent : pal->text, true);
 
     ui_putln(n, x, r->y + 7, w,
-             "steps: comma list — profile performance, ppt P80, fan cool, hz max,",
+             "steps: comma list — profile performance, pl P80, fan cool, hz max,",
              pal->muted, false);
     ui_putln(n, x, r->y + 8, w,
              "       epp power, battery 80, kbd high, aura static red, freq 4000",

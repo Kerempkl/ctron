@@ -112,10 +112,11 @@ typedef struct ui_ctx {
     int prof_cf_staged[HW_CPU_MAX]; /* the grid's snapshot pool: kept apart
                                      * from cf_staged so a snapshot edit is
                                      * never a pending POWER write */
-#define CF_ABSENT_MAX (PROFILE_CCD_MAX + HW_CPU_MAX)
+#define CF_ABSENT_MAX (PROFILE_GRP_MAX + HW_CPU_MAX)
     int prof_cf_absent_n;
-    int prof_cf_absent_kind[CF_ABSENT_MAX]; /* 0 = core, 1 = ccd */
-    int prof_cf_absent_id[CF_ABSENT_MAX];   /* kernel cpu id or 0-based ccd */
+    int prof_cf_absent_kind[CF_ABSENT_MAX]; /* 0 = core, 1 = group */
+    int prof_cf_absent_id[CF_ABSENT_MAX];   /* kernel cpu id (kind == 0) */
+    char prof_cf_absent_tok[CF_ABSENT_MAX][16]; /* symbolic group token (kind == 1) */
     int prof_cf_absent_mhz[CF_ABSENT_MAX];  /* >0 MHz */
     profile_meta_t prof_core_undo; /* prof_edit as it was when the grid opened */
 
@@ -143,12 +144,12 @@ typedef struct ui_ctx {
     int pw_sel;
     int pw_preset_sel;            /* 0..2: Q45/B60/P80 */
     int pw_top;
-    int pwv_spl, pwv_sppt, pwv_fppt;
+    int pwv_pl1, pwv_pl2, pwv_pl3;
     int pwv_gpuclock, pwv_mhz, pwv_cputemp;
     int pwv_profile;
     int pwv_asusd_ac, pwv_asusd_bat;
     int pwv_epp;
-    bool pwv_cpuboost, pwv_ppt_off;
+    bool pwv_cpuboost, pwv_pl_off;
     bool pw_dirty;
     bool pw_quit_warned;          /* q pressed once with staged edits pending */
     unsigned pw_touched;          /* PW_T_* bits */
@@ -195,8 +196,8 @@ extern ui_ctx_t g_ui;
 enum {
     PW_T_PROFILE   = 1 << 0,
     PW_T_EPP       = 1 << 1,
-    PW_T_PPT       = 1 << 2,
-    PW_T_PPT_OFF   = 1 << 3,
+    PW_T_PL        = 1 << 2,
+    PW_T_PL_OFF    = 1 << 3,
     PW_T_GPUCLOCK  = 1 << 4,
     PW_T_CPUBOOST  = 1 << 7,
     PW_T_CPUFREQ   = 1 << 8,

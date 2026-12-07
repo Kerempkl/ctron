@@ -702,22 +702,22 @@ static void check_telem_hw(void)
         int util[6] = { 10, -1, 35, 80, 100, 60 };
         int mhz[6]  = { 3200, 4950, -1, 4100, 5120, 4800 };
         int au = -9, pm = -9;
-        CHECK(hw_ccd_stats(ccd, util, mhz, 6, 0, &au, &pm) == 3 &&
+        CHECK(hw_grp_stats(ccd, util, mhz, 6, 0, &au, &pm) == 3 &&
                   au == 23 && pm == 4950,
-              "ccd0 stats skip unknown and round");
-        CHECK(hw_ccd_stats(ccd, util, mhz, 6, 1, &au, &pm) == 3 &&
+              "grp0 stats skip unknown and round");
+        CHECK(hw_grp_stats(ccd, util, mhz, 6, 1, &au, &pm) == 3 &&
                   au == 80 && pm == 5120,
-              "ccd1 stats mean util + peak mhz");
-        CHECK(hw_ccd_stats(ccd, util, mhz, 6, 2, &au, &pm) == 0 &&
+              "grp1 stats mean util + peak mhz");
+        CHECK(hw_grp_stats(ccd, util, mhz, 6, 2, &au, &pm) == 0 &&
                   au == -1 && pm == -1,
-              "missing ccd returns 0 and -1s");
+              "missing grp returns 0 and -1s");
         int u_bad[2] = { -1, -1 }, m_bad[2] = { -1, -1 }, c_one[2] = { 0, 0 };
-        CHECK(hw_ccd_stats(c_one, u_bad, m_bad, 2, 0, &au, &pm) == 2 &&
+        CHECK(hw_grp_stats(c_one, u_bad, m_bad, 2, 0, &au, &pm) == 2 &&
                   au == -1 && pm == -1,
-              "all-unknown ccd stays honest -1");
-        CHECK(hw_ccd_stats(NULL, util, mhz, 6, 0, &au, &pm) == 0 &&
+              "all-unknown grp stays honest -1");
+        CHECK(hw_grp_stats(NULL, util, mhz, 6, 0, &au, &pm) == 0 &&
                   au == -1 && pm == -1,
-              "ccd stats null guard");
+              "grp stats null guard");
     }
 
     /* ryzen_smu PM table per-core temp parser (0x00540208 version-gated) */
@@ -1035,10 +1035,10 @@ static void check_smu_native_cputemp_and_volt(void)
               cmd_validate(&hw, "cpu-temp", "", err, sizeof err) != 0,
           "cmd_validate rejects out-of-range or malformed cpu-temp");
 
-    unsigned mm = mode_touch_mask("profile performance, ppt 80,95,105, cpu-temp 85");
-    CHECK((mm & (MS_PROFILE | MS_PPT | MS_CPUTEMP)) ==
-              (MS_PROFILE | MS_PPT | MS_CPUTEMP),
-          "mode_touch_mask tracks cpu-temp alongside multi-comma ppt");
+    unsigned mm = mode_touch_mask("profile performance, pl 80,95,105, cpu-temp 85");
+    CHECK((mm & (MS_PROFILE | MS_PL | MS_CPUTEMP)) ==
+              (MS_PROFILE | MS_PL | MS_CPUTEMP),
+          "mode_touch_mask tracks cpu-temp alongside multi-comma pl");
     hw.cpu_temp_lim = 85;
     mode_snap_t msnap;
     unsigned kept = mode_snapshot(&hw, MS_CPUTEMP, &msnap);
@@ -1052,13 +1052,13 @@ static void check_smu_native_cputemp_and_volt(void)
     setenv("CTRON_CONFIG", tmp, 1);
     profile_meta_t pm_in, pm_out;
     profile_meta_init(&pm_in);
-    pm_in.ppt_spl = 80; pm_in.ppt_sppt = 95; pm_in.ppt_fppt = 105;
+    pm_in.pl_n = 3; pm_in.pl1 = 80; pm_in.pl2 = 95; pm_in.pl3 = 105;
     pm_in.cpu_temp = 85;
     CHECK(profile_save_meta("cool85", &pm_in) == 0 &&
               profile_meta_parse("cool85", &pm_out) == 0 &&
-              pm_out.cpu_temp == 85 && pm_out.ppt_fppt == 105,
-          ".ctr round-trips cpu-temp = 85 + 105W FPPT");
-    hw.ppt_spl = 80; hw.ppt_sppt = 95; hw.ppt_fppt = 105;
+              pm_out.cpu_temp == 85 && pm_out.pl_n == 3 && pm_out.pl3 == 105,
+          ".ctr round-trips cpu-temp = 85 + 105W PL3");
+    hw.pl_n = 3; hw.pl1 = 80; hw.pl2 = 95; hw.pl3 = 105;
     hw.cpu_temp_lim = 85;
     CHECK(profile_meta_diff_count(&hw, &pm_out) == 0,
           ".ctr diff is live when cpu_temp_lim == 85");
@@ -1167,7 +1167,7 @@ static void check_hw_cache_isolation(void)
     memset(&hw2, 0, sizeof hw2);
     hw_cache_reset(&hw2);
 
-    snprintf(hw1.paths.k10temp, sizeof hw1.paths.k10temp, "/sys/class/hwmon/hwmon3");
+    snprintf(hw1.paths.cpu_temp, sizeof hw1.paths.cpu_temp, "/sys/class/hwmon/hwmon3");
     snprintf(hw1.paths.amdgpu_dev, sizeof hw1.paths.amdgpu_dev, "/sys/class/drm/card1/device");
     snprintf(hw1.paths.gpu_rt, sizeof hw1.paths.gpu_rt, "/sys/bus/pci/devices/0000:01:00.0/power/runtime_status");
     hw1.paths.gpu_rt_looked = true;
@@ -1194,6 +1194,9 @@ static void check_hw_cache_isolation(void)
     hw1.cache.k10_ccd_ch[0] = 3;
     hw1.cache.k10_ccd_ch[1] = 4;
     snprintf(hw1.cache.k10_ccd_base, sizeof hw1.cache.k10_ccd_base, "/sys/class/hwmon/hwmon3");
+    snprintf(hw1.cache.coretemp_base, sizeof hw1.cache.coretemp_base, "/sys/class/hwmon/hwmon1");
+    hw1.cache.coretemp_pkg_ch = 1;
+    hw1.cache.coretemp_core_n = 2;
     hw1.cache.smu_ver = 0x00540208u;
     hw1.cache.smu_retry_ms = 9999;
     hw1.cache.stat_busy[0] = 500;
@@ -1202,16 +1205,17 @@ static void check_hw_cache_isolation(void)
     hw1.cache.sweep_last_full_ms = 8888;
 
     /* Mutating hw1 leaves hw2 untouched */
-    CHECK(hw2.paths.k10temp[0] == '\0' && hw2.paths.amdgpu_dev[0] == '\0' &&
+    CHECK(hw2.paths.cpu_temp[0] == '\0' && hw2.paths.amdgpu_dev[0] == '\0' &&
           !hw2.paths.gpu_rt_looked,
           "hw_cache_reset: second instance paths stay clean");
     CHECK(hw2.cache.gpu_temp == -1 && hw2.cache.k10_ccd_ch[0] == -1 &&
+          hw2.cache.coretemp_pkg_ch == -1 && hw2.cache.coretemp_core_n == 0 &&
           hw2.cache.stat_busy[0] == -1 && !hw2.cache.stat_primed &&
           hw2.cache.smu_ver == 0 && hw2.cache.sweep_last_full_ms == 0,
           "hw_cache_reset: second instance cache stays isolated");
 
     hw_cache_reset(&hw1);
-    CHECK(hw1.paths.k10temp[0] == '\0' && hw1.paths.amdgpu_dev[0] == '\0' &&
+    CHECK(hw1.paths.cpu_temp[0] == '\0' && hw1.paths.amdgpu_dev[0] == '\0' &&
           hw1.paths.gpu_rt[0] == '\0' && !hw1.paths.gpu_rt_looked,
           "hw_cache_reset: clears all cached device paths");
     CHECK(hw1.cache.gpu_temp == -1 && hw1.cache.gpu_temp_mc == -1 &&
@@ -1228,11 +1232,276 @@ static void check_hw_cache_isolation(void)
           "hw_cache_reset: resets GPU query cache to sentinels");
     CHECK(hw1.cache.k10_ccd_ch[0] == -1 && hw1.cache.k10_ccd_ch[1] == -1 &&
           hw1.cache.k10_ccd_base[0] == '\0' &&
+          hw1.cache.coretemp_base[0] == '\0' &&
+          hw1.cache.coretemp_pkg_ch == -1 && hw1.cache.coretemp_core_n == 0 &&
           hw1.cache.smu_ver == 0 && hw1.cache.smu_retry_ms == 0 &&
           hw1.cache.stat_busy[0] == -1 && hw1.cache.stat_total[0] == -1 &&
           hw1.cache.stat_busy[HW_CPU_MAX - 1] == -1 &&
           !hw1.cache.stat_primed && hw1.cache.sweep_last_full_ms == 0,
-          "hw_cache_reset: resets k10temp/SMU/stat/sweep caches");
+          "hw_cache_reset: resets k10temp/coretemp/SMU/stat/sweep caches");
+}
+
+static void check_intel_and_hybrid_parse(void)
+{
+    /* 1. CPU vendor detection + temp src labels */
+    CHECK(hw_parse_cpu_vendor("processor\t: 0\nvendor_id\t: GenuineIntel\n") == HW_CPU_INTEL,
+          "vendor: GenuineIntel");
+    CHECK(hw_parse_cpu_vendor("processor\t: 0\nvendor_id\t: AuthenticAMD\n") == HW_CPU_AMD,
+          "vendor: AuthenticAMD");
+    CHECK(hw_parse_cpu_vendor("processor\t: 0\nvendor_id\t: OtherCPU\n") == HW_CPU_UNKNOWN &&
+          hw_parse_cpu_vendor("") == HW_CPU_UNKNOWN &&
+          hw_parse_cpu_vendor(NULL) == HW_CPU_UNKNOWN,
+          "vendor: unknown/empty/null");
+    CHECK(!strcmp(hw_cpu_vendor_name(HW_CPU_AMD), "amd") &&
+          !strcmp(hw_cpu_vendor_name(HW_CPU_INTEL), "intel") &&
+          !strcmp(hw_cpu_vendor_name(HW_CPU_UNKNOWN), "unknown"),
+          "vendor names");
+    CHECK(!strcmp(hw_temp_src_name(HW_TEMP_K10TEMP), "k10temp") &&
+          !strcmp(hw_temp_src_name(HW_TEMP_CORETEMP), "coretemp") &&
+          hw_temp_src_name(HW_TEMP_NONE) == NULL,
+          "temp src names");
+
+    /* 2. coretemp hwmon label parser */
+    {
+        int id = -99;
+        CHECK(hw_parse_coretemp_label("Package id 0", &id) == 0 && id == 0,
+              "coretemp: Package id 0");
+        CHECK(hw_parse_coretemp_label("Package id 1\n", &id) == 0 && id == 1,
+              "coretemp: Package id 1 with newline");
+        CHECK(hw_parse_coretemp_label("Core 0", &id) == 1 && id == 0,
+              "coretemp: Core 0");
+        CHECK(hw_parse_coretemp_label("Core 16\n", &id) == 1 && id == 16,
+              "coretemp: Core 16");
+        CHECK(hw_parse_coretemp_label("Core 24 ", &id) == 1 && id == 24,
+              "coretemp: Core 24 trailing space");
+        CHECK(hw_parse_coretemp_label("Core -1", &id) == -1 &&
+              hw_parse_coretemp_label("Core 4x", &id) == -1 &&
+              hw_parse_coretemp_label("Package id x", &id) == -1 &&
+              hw_parse_coretemp_label("Tctl", &id) == -1 &&
+              hw_parse_coretemp_label("", &id) == -1 &&
+              hw_parse_coretemp_label(NULL, &id) == -1,
+              "coretemp: rejects invalid/null labels");
+    }
+
+    /* 3. Intel no_turbo boost evaluation */
+    CHECK(hw_eval_cpu_boost_ex(-1, 0, 0, 0), "intel no_turbo=0 -> boost on");
+    CHECK(!hw_eval_cpu_boost_ex(-1, 0, 0, 1), "intel no_turbo=1 -> boost off");
+    CHECK(!hw_eval_cpu_boost_ex(0, 0, 0, 0), "cpufreq/boost=0 overrides no_turbo=0");
+    CHECK(!hw_eval_cpu_boost_ex(-1, 0, 0, -1), "all boost nodes absent -> off");
+
+    /* 4. EPP default + unknown handling */
+    CHECK(hw_epp_from_name("default") == HW_EPP_DEFAULT &&
+          !strcmp(hw_epp_name(HW_EPP_DEFAULT), "default"),
+          "epp default roundtrip");
+    CHECK(hw_epp_from_name("128") == HW_EPP_UNKNOWN &&
+          hw_epp_from_name("garbage") == HW_EPP_UNKNOWN &&
+          hw_epp_from_name(NULL) == HW_EPP_UNKNOWN &&
+          !strcmp(hw_epp_name(HW_EPP_UNKNOWN), "--"),
+          "epp unknown/numeric stays honest HW_EPP_UNKNOWN -> '--'");
+
+    /* 5. Hybrid topology classification + grouping + v3 fingerprints */
+    /* 5a. Intel Raptor Lake: 6P (0..11 adj SMT) + 8E (12..19 no SMT), 1 shared L3 */
+    {
+        int ids[20], cpu_max[HW_CPU_MAX] = {0};
+        const char *sib[20], *l3[20];
+        char sbuf[20][16];
+        for (int i = 0; i < 20; i++) {
+            ids[i] = i;
+            l3[i] = "0-19";
+            if (i < 12) {
+                int p = (i / 2) * 2;
+                snprintf(sbuf[i], sizeof sbuf[i], "%d,%d", p, p + 1);
+                cpu_max[i] = 5000;
+            } else {
+                snprintf(sbuf[i], sizeof sbuf[i], "%d", i);
+                cpu_max[i] = 3700;
+            }
+            sib[i] = sbuf[i];
+        }
+        hw_state_t hw;
+        memset(&hw, 0, sizeof hw);
+        hw.cpu_vendor = HW_CPU_INTEL;
+        hw.cpu_n = 20;
+        memcpy(hw.cpu_ids, ids, sizeof ids);
+        hw.core_n = hw_topology_group_ex(
+            HW_CPU_INTEL, ids, sib, l3, cpu_max, 20, "0-11", "12-19",
+            hw.core_cpu, hw.core_sib, hw.core_grp, hw.core_kind,
+            hw.grp_kind, hw.grp_tok, hw.grp_label, &hw.grp_n, &hw.topo_odd);
+        CHECK(!hw.topo_odd && hw.core_n == 14 && hw.grp_n == 2,
+              "raptor: 14 cores, 2 groups");
+        CHECK(hw.grp_kind[0] == HW_CORE_P && hw.grp_kind[1] == HW_CORE_E &&
+              !strcmp(hw.grp_tok[0], "p") && !strcmp(hw.grp_tok[1], "e") &&
+              !strcmp(hw.grp_label[0], "P-CORES") &&
+              !strcmp(hw.grp_label[1], "E-CORES"),
+              "raptor: P-CORES/E-CORES tokens and labels");
+        CHECK(hw_grp_resolve(&hw, "p") == 0 && hw_grp_resolve(&hw, "P") == 0 &&
+              hw_grp_resolve(&hw, "0") == 0 && hw_grp_resolve(&hw, "e") == 1 &&
+              hw_grp_resolve(&hw, "1") == 1 && hw_grp_resolve(&hw, "lpe") == -1 &&
+              hw_grp_resolve(&hw, "ccd0") == -1 && hw_grp_resolve(&hw, "2") == -1,
+              "raptor: hw_grp_resolve exact symbolic & numeric matches");
+        char fp[64];
+        hw_topology_fingerprint(&hw, fp, sizeof fp);
+        CHECK(!strcmp(fp, "20t/14c/6P+8E/adj"), "raptor: v3 fingerprint 20t/14c/6P+8E/adj");
+    }
+
+    /* 5b. Intel Core Ultra (Meteor Lake): 6P + 8E + 2 LP-E (no L3) */
+    {
+        int ids[22], cpu_max[HW_CPU_MAX] = {0};
+        const char *sib[22], *l3[22];
+        char sbuf[22][16];
+        for (int i = 0; i < 22; i++) {
+            ids[i] = i;
+            if (i < 12) {
+                int p = (i / 2) * 2;
+                snprintf(sbuf[i], sizeof sbuf[i], "%d,%d", p, p + 1);
+                l3[i] = "0-19";
+                cpu_max[i] = 4800;
+            } else if (i < 20) {
+                snprintf(sbuf[i], sizeof sbuf[i], "%d", i);
+                l3[i] = "0-19";
+                cpu_max[i] = 3800;
+            } else {
+                snprintf(sbuf[i], sizeof sbuf[i], "%d", i);
+                l3[i] = ""; /* LP-E SoC tile has no shared L3 */
+                cpu_max[i] = 2500;
+            }
+            sib[i] = sbuf[i];
+        }
+        hw_state_t hw;
+        memset(&hw, 0, sizeof hw);
+        hw.cpu_vendor = HW_CPU_INTEL;
+        hw.cpu_n = 22;
+        memcpy(hw.cpu_ids, ids, sizeof ids);
+        hw.core_n = hw_topology_group_ex(
+            HW_CPU_INTEL, ids, sib, l3, cpu_max, 22, "0-11", "12-21",
+            hw.core_cpu, hw.core_sib, hw.core_grp, hw.core_kind,
+            hw.grp_kind, hw.grp_tok, hw.grp_label, &hw.grp_n, &hw.topo_odd);
+        CHECK(!hw.topo_odd && hw.core_n == 16 && hw.grp_n == 3,
+              "ultra: 16 cores, 3 groups (P/E/LP-E)");
+        CHECK(hw.grp_kind[0] == HW_CORE_P && hw.grp_kind[1] == HW_CORE_E &&
+              hw.grp_kind[2] == HW_CORE_LPE &&
+              !strcmp(hw.grp_tok[2], "lpe") && !strcmp(hw.grp_label[2], "LP-E") &&
+              hw_grp_resolve(&hw, "lpe") == 2,
+              "ultra: LP-E group detected via missing L3");
+        char fp[64];
+        hw_topology_fingerprint(&hw, fp, sizeof fp);
+        CHECK(!strcmp(fp, "22t/16c/6P+8E+2L/adj"), "ultra: v3 fingerprint 22t/16c/6P+8E+2L/adj");
+    }
+
+    /* 5c. Intel fallback without cpu_core/cpu_atom sysfs masks */
+    {
+        int ccpu[4] = { 0, 2, 4, 5 };
+        int cmax_gap[4] = { 5000, 5000, 3700, 3700 };
+        int cmax_flat[4] = { 5000, 5000, 4800, 4800 };
+        bool has_l3[4] = { true, true, true, true };
+        hw_core_kind_t k[4];
+        hw_classify_cores(HW_CPU_INTEL, ccpu, cmax_gap, has_l3, 4, NULL, NULL, k);
+        CHECK(k[0] == HW_CORE_P && k[2] == HW_CORE_E,
+              "intel fallback: >=15% max gap splits P/E");
+        hw_classify_cores(HW_CPU_INTEL, ccpu, cmax_flat, has_l3, 4, NULL, NULL, k);
+        CHECK(k[0] == HW_CORE_STD && k[2] == HW_CORE_STD,
+              "intel fallback: <15% gap stays STD");
+    }
+
+    /* 5d. AMD Strix Point (4 Zen5 + 8 Zen5c, 2 L3 domains) */
+    {
+        int ids[24], cpu_max[HW_CPU_MAX] = {0};
+        const char *sib[24], *l3[24];
+        char sbuf[24][16];
+        for (int i = 0; i < 24; i++) {
+            ids[i] = i;
+            int core = i % 12;
+            snprintf(sbuf[i], sizeof sbuf[i], "%d,%d", core, core + 12);
+            sib[i] = sbuf[i];
+            if (core < 4) {
+                l3[i] = "0-3,12-15";
+                cpu_max[i] = 5100;
+            } else {
+                l3[i] = "4-11,16-23";
+                cpu_max[i] = 3300;
+            }
+        }
+        hw_state_t hw;
+        memset(&hw, 0, sizeof hw);
+        hw.cpu_vendor = HW_CPU_AMD;
+        hw.cpu_n = 24;
+        memcpy(hw.cpu_ids, ids, sizeof ids);
+        hw.core_n = hw_topology_group_ex(
+            HW_CPU_AMD, ids, sib, l3, cpu_max, 24, NULL, NULL,
+            hw.core_cpu, hw.core_sib, hw.core_grp, hw.core_kind,
+            hw.grp_kind, hw.grp_tok, hw.grp_label, &hw.grp_n, &hw.topo_odd);
+        CHECK(!hw.topo_odd && hw.core_n == 12 && hw.grp_n == 2 &&
+              hw.grp_kind[0] == HW_CORE_ZEN && hw.grp_kind[1] == HW_CORE_ZENC &&
+              !strcmp(hw.grp_tok[0], "zen") && !strcmp(hw.grp_tok[1], "zenc") &&
+              !strcmp(hw.grp_label[0], "ZEN") && !strcmp(hw.grp_label[1], "ZEN-C"),
+              "strix: 4Z+8Zc tokens and labels");
+        char fp[64];
+        hw_topology_fingerprint(&hw, fp, sizeof fp);
+        CHECK(!strcmp(fp, "24t/12c/4Z+8Zc"), "strix: v3 fingerprint 24t/12c/4Z+8Zc");
+    }
+
+    /* 5e. AMD Phoenix 2 (2 Zen4 + 4 Zen4c sharing ONE L3 domain!) */
+    {
+        int ids[12], cpu_max[HW_CPU_MAX] = {0};
+        const char *sib[12], *l3[12];
+        char sbuf[12][16];
+        for (int i = 0; i < 12; i++) {
+            ids[i] = i;
+            int core = i % 6;
+            snprintf(sbuf[i], sizeof sbuf[i], "%d,%d", core, core + 6);
+            sib[i] = sbuf[i];
+            l3[i] = "0-11"; /* single shared L3! */
+            cpu_max[i] = (core < 2) ? 4900 : 3500;
+        }
+        hw_state_t hw;
+        memset(&hw, 0, sizeof hw);
+        hw.cpu_vendor = HW_CPU_AMD;
+        hw.cpu_n = 12;
+        memcpy(hw.cpu_ids, ids, sizeof ids);
+        hw.core_n = hw_topology_group_ex(
+            HW_CPU_AMD, ids, sib, l3, cpu_max, 12, NULL, NULL,
+            hw.core_cpu, hw.core_sib, hw.core_grp, hw.core_kind,
+            hw.grp_kind, hw.grp_tok, hw.grp_label, &hw.grp_n, &hw.topo_odd);
+        CHECK(!hw.topo_odd && hw.core_n == 6 && hw.grp_n == 2 &&
+              hw.grp_kind[0] == HW_CORE_ZEN && hw.grp_kind[1] == HW_CORE_ZENC &&
+              !strcmp(hw.grp_tok[0], "zen") && !strcmp(hw.grp_tok[1], "zenc"),
+              "phoenix2: 2Z+4Zc splits into 2 groups despite single shared L3");
+        char fp[64];
+        hw_topology_fingerprint(&hw, fp, sizeof fp);
+        CHECK(!strcmp(fp, "12t/6c/2Z+4Zc"), "phoenix2: v3 fingerprint 12t/6c/2Z+4Zc");
+    }
+
+    /* 5f. AMD X3D (5250 vs 5450 MHz = 3.7% gap): must stay STD dual-CCD! */
+    {
+        int ids[16], cpu_max[HW_CPU_MAX] = {0};
+        const char *sib[16], *l3[16];
+        char sbuf[16][16];
+        for (int i = 0; i < 16; i++) {
+            ids[i] = i;
+            int core = i % 8;
+            snprintf(sbuf[i], sizeof sbuf[i], "%d,%d", core, core + 8);
+            sib[i] = sbuf[i];
+            l3[i] = (core < 4) ? "0-3,8-11" : "4-7,12-15";
+            cpu_max[i] = (core < 4) ? 5250 : 5450;
+        }
+        hw_state_t hw;
+        memset(&hw, 0, sizeof hw);
+        hw.cpu_vendor = HW_CPU_AMD;
+        hw.cpu_n = 16;
+        memcpy(hw.cpu_ids, ids, sizeof ids);
+        hw.core_n = hw_topology_group_ex(
+            HW_CPU_AMD, ids, sib, l3, cpu_max, 16, NULL, NULL,
+            hw.core_cpu, hw.core_sib, hw.core_grp, hw.core_kind,
+            hw.grp_kind, hw.grp_tok, hw.grp_label, &hw.grp_n, &hw.topo_odd);
+        CHECK(!hw.topo_odd && hw.core_n == 8 && hw.grp_n == 2 &&
+              hw.grp_kind[0] == HW_CORE_STD && hw.grp_kind[1] == HW_CORE_STD &&
+              !strcmp(hw.grp_tok[0], "ccd0") && !strcmp(hw.grp_tok[1], "ccd1") &&
+              !strcmp(hw.grp_label[0], "CCD1") && !strcmp(hw.grp_label[1], "CCD2"),
+              "amd x3d: 3.7% V-Cache clock gap stays STD CCD1/CCD2 (not hybrid)");
+        char fp[64];
+        hw_topology_fingerprint(&hw, fp, sizeof fp);
+        CHECK(!strcmp(fp, "16t/8c/4+4"), "amd x3d: fingerprint stays 16t/8c/4+4");
+    }
 }
 
 void test_hw_parse_run(void)
@@ -1249,4 +1518,5 @@ void test_hw_parse_run(void)
     check_gpu_clock();
     check_smu_native_cputemp_and_volt();
     check_hw_cache_isolation();
+    check_intel_and_hybrid_parse();
 }

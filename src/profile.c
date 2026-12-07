@@ -161,7 +161,7 @@ void profile_meta_init(profile_meta_t *m)
 {
     memset(m, 0, sizeof(*m));
     m->cpu_boost = -1;
-    m->ppt_off = -1;
+    m->pl_off = -1;
     m->gpu_clock = -1;
     m->panel_od = -1;
     m->fan_cpu_on = -1;
@@ -206,23 +206,23 @@ bool profile_freq_incompatible(const hw_state_t *hw, const profile_meta_t *m,
         }
     }
 
-    for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
-        int g = m->ccd_ids[i];
-        if (hw->topo_odd || hw->ccd_n <= 0 || g < 0 || g >= hw->ccd_n) {
+    for (int i = 0; i < m->grp_n && i < PROFILE_GRP_MAX; i++) {
+        int g = hw_grp_resolve(hw, m->grp_tok[i]);
+        if (hw->topo_odd || hw->grp_n <= 0 || g < 0 || g >= hw->grp_n) {
             if (reason && rlen)
-                snprintf(reason, rlen, "ccd %d (CCD%d) absent", g, g + 1);
+                snprintf(reason, rlen, "group '%s' absent", m->grp_tok[i]);
             return true;
         }
         bool any = false;
         for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-            if (hw->core_ccd[k] == g && hw_cpu_present(hw, hw->core_cpu[k])) {
+            if (hw->core_grp[k] == g && hw_cpu_present(hw, hw->core_cpu[k])) {
                 any = true;
                 break;
             }
         }
         if (!any) {
             if (reason && rlen)
-                snprintf(reason, rlen, "ccd %d has no present cores", g);
+                snprintf(reason, rlen, "group '%s' has no present cores", m->grp_tok[i]);
             return true;
         }
     }
@@ -238,6 +238,16 @@ bool profile_freq_incompatible(const hw_state_t *hw, const profile_meta_t *m,
     return false;
 }
 
+static int eff_mhz_for_cpu(const hw_state_t *hw, int cpu_id, int req)
+{
+    if (req <= 0)
+        return 0;
+    int cmax = hw_cpu_max_mhz_for(hw, cpu_id);
+    if (cmax > 0 && req > cmax)
+        return cmax;
+    return req;
+}
+
 void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
 {
     if (!hw || !m || hw->cpu_n <= 0)
@@ -247,24 +257,24 @@ void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
     if (profile_freq_incompatible(hw, m, NULL, 0))
         return;
 
-    if (!hw->topo_odd && hw->core_n > 0 && hw->ccd_n > 0) {
+    if (!hw->topo_odd && hw->core_n > 0 && hw->grp_n > 0) {
         int ncores = hw->core_n < HW_CPU_MAX ? hw->core_n : HW_CPU_MAX;
-        int nccds = hw->ccd_n < PROFILE_CCD_MAX ? hw->ccd_n : PROFILE_CCD_MAX;
-        bool orig_has_ccd[PROFILE_CCD_MAX] = {0};
-        bool orig_has_core_in_ccd[PROFILE_CCD_MAX] = {0};
+        int ngrps = hw->grp_n < PROFILE_GRP_MAX ? hw->grp_n : PROFILE_GRP_MAX;
+        bool orig_has_grp[PROFILE_GRP_MAX] = {0};
+        bool orig_has_core_in_grp[PROFILE_GRP_MAX] = {0};
         int tgt[HW_CPU_MAX] = {0};
 
         if (m->freq > 0) {
             for (int k = 0; k < ncores; k++)
-                tgt[k] = m->freq;
+                tgt[k] = eff_mhz_for_cpu(hw, hw->core_cpu[k], m->freq);
         }
-        for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
-            int g = m->ccd_ids[i];
-            if (g >= 0 && g < nccds && m->ccd_mhz[i] > 0) {
-                orig_has_ccd[g] = true;
+        for (int i = 0; i < m->grp_n && i < PROFILE_GRP_MAX; i++) {
+            int g = hw_grp_resolve(hw, m->grp_tok[i]);
+            if (g >= 0 && g < ngrps && m->grp_mhz[i] > 0) {
+                orig_has_grp[g] = true;
                 for (int k = 0; k < ncores; k++)
-                    if (hw->core_ccd[k] == g)
-                        tgt[k] = m->ccd_mhz[i];
+                    if (hw->core_grp[k] == g)
+                        tgt[k] = eff_mhz_for_cpu(hw, hw->core_cpu[k], m->grp_mhz[i]);
             }
         }
         for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
@@ -272,78 +282,85 @@ void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
                 continue;
             int k = hw_cpu_to_core(hw, m->core_ids[i]);
             if (k >= 0 && k < ncores) {
-                tgt[k] = m->core_mhz[i];
-                int g = hw->core_ccd[k];
-                if (g >= 0 && g < nccds)
-                    orig_has_core_in_ccd[g] = true;
+                tgt[k] = eff_mhz_for_cpu(hw, hw->core_cpu[k], m->core_mhz[i]);
+                int g = hw->core_grp[k];
+                if (g >= 0 && g < ngrps)
+                    orig_has_core_in_grp[g] = true;
             }
         }
 
-        m->ccd_n = 0;
+        m->grp_n = 0;
         m->core_n = 0;
 
         /* When the snapshot already owns the aggregate ceiling (freq > 0) and
-         * every physical core on the CPU resolves to the exact same MHz,
-         * collapse directly into the aggregate ceiling. */
+         * every physical core on the CPU resolves to the exact same MHz (or to
+         * its own effective aggregate ceiling), collapse directly into `freq`. */
+        bool matches_agg = (m->freq > 0 && ncores >= 1);
+        for (int k = 0; matches_agg && k < ncores; k++) {
+            if (tgt[k] != eff_mhz_for_cpu(hw, hw->core_cpu[k], m->freq))
+                matches_agg = false;
+        }
         bool cpu_uniform = (m->freq > 0 && ncores >= 2 && tgt[0] > 0);
         for (int k = 1; cpu_uniform && k < ncores; k++) {
             if (tgt[k] != tgt[0])
                 cpu_uniform = false;
         }
-        if (cpu_uniform) {
+        if (matches_agg) {
+            /* keep m->freq, zero group/core overrides */
+        } else if (cpu_uniform) {
             m->freq = tgt[0];
         } else {
-            for (int g = 0; g < nccds; g++) {
+            for (int g = 0; g < ngrps; g++) {
                 int grp_cores = 0;
                 bool all_set = true;
+                bool grp_matches_agg = (m->freq > 0);
                 for (int k = 0; k < ncores; k++) {
-                    if (hw->core_ccd[k] != g)
+                    if (hw->core_grp[k] != g)
                         continue;
                     grp_cores++;
                     if (tgt[k] <= 0)
                         all_set = false;
+                    if (m->freq > 0 &&
+                        tgt[k] != eff_mhz_for_cpu(hw, hw->core_cpu[k], m->freq))
+                        grp_matches_agg = false;
                 }
-                if (grp_cores <= 0)
+                if (grp_cores <= 0 || grp_matches_agg)
                     continue;
 
-                int eff_ccd = 0;
+                int eff_grp = 0;
                 if (all_set) {
                     int best_v = 0, best_cnt = 0;
                     for (int k = 0; k < ncores; k++) {
-                        if (hw->core_ccd[k] != g)
+                        if (hw->core_grp[k] != g)
                             continue;
                         int cnt = 0;
                         for (int j = 0; j < ncores; j++)
-                            if (hw->core_ccd[j] == g && tgt[j] == tgt[k])
+                            if (hw->core_grp[j] == g && tgt[j] == tgt[k])
                                 cnt++;
                         if (cnt > best_cnt) {
                             best_cnt = cnt;
                             best_v = tgt[k];
                         }
                     }
-                    /* Emit a CCD rule when all cores in the CCD are assigned and:
-                     *   - multi-core CCD (>=2 cores) is uniform or strict majority
-                     *     (`best_cnt * 2 > grp_cores`), OR
-                     *   - 1-core CCD explicitly carried a CCD rule without an
-                     *     explicit per-core override on that single core;
-                     * and `best_v` differs from the aggregate ceiling. */
-                    bool fold_ccd = (grp_cores >= 2)
+                    bool fold_grp = (grp_cores >= 2)
                                         ? (best_cnt * 2 > grp_cores)
-                                        : (orig_has_ccd[g] && !orig_has_core_in_ccd[g]);
-                    if (fold_ccd && best_v > 0 && best_v != m->freq &&
-                        m->ccd_n < PROFILE_CCD_MAX) {
-                        m->ccd_ids[m->ccd_n] = g;
-                        m->ccd_mhz[m->ccd_n] = best_v;
-                        m->ccd_n++;
-                        eff_ccd = best_v;
+                                        : (orig_has_grp[g] && !orig_has_core_in_grp[g]);
+                    if (fold_grp && best_v > 0 && best_v != m->freq &&
+                        m->grp_n < PROFILE_GRP_MAX) {
+                        snprintf(m->grp_tok[m->grp_n], sizeof(m->grp_tok[0]),
+                                 "%s", hw_grp_token(hw, g));
+                        m->grp_mhz[m->grp_n] = best_v;
+                        m->grp_n++;
+                        eff_grp = best_v;
                     }
                 }
 
-                int parent = eff_ccd > 0 ? eff_ccd : m->freq;
+                int parent = eff_grp > 0 ? eff_grp : m->freq;
                 for (int k = 0; k < ncores; k++) {
-                    if (hw->core_ccd[k] != g)
+                    if (hw->core_grp[k] != g)
                         continue;
-                    if (tgt[k] > 0 && tgt[k] != parent && m->core_n < HW_CPU_MAX) {
+                    int peff = eff_mhz_for_cpu(hw, hw->core_cpu[k], parent);
+                    if (tgt[k] > 0 && tgt[k] != peff && m->core_n < HW_CPU_MAX) {
                         m->core_ids[m->core_n] = hw->core_cpu[k];
                         m->core_mhz[m->core_n] = tgt[k];
                         m->core_n++;
@@ -353,7 +370,7 @@ void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
         }
     } else {
         /* topo_odd fallback: keep unique thread overrides that differ from freq */
-        m->ccd_n = 0;
+        m->grp_n = 0;
         int ids[HW_CPU_MAX], mhz[HW_CPU_MAX], n = 0;
         for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
             int id = m->core_ids[i], v = m->core_mhz[i];
@@ -376,7 +393,7 @@ void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
         }
         m->core_n = 0;
         for (int i = 0; i < n; i++) {
-            if (m->freq > 0 && mhz[i] == m->freq)
+            if (m->freq > 0 && mhz[i] == eff_mhz_for_cpu(hw, ids[i], m->freq))
                 continue;
             m->core_ids[m->core_n] = ids[i];
             m->core_mhz[m->core_n] = mhz[i];
@@ -384,9 +401,9 @@ void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
         }
     }
 
-    for (int i = m->ccd_n; i < PROFILE_CCD_MAX; i++) {
-        m->ccd_ids[i] = 0;
-        m->ccd_mhz[i] = 0;
+    for (int i = m->grp_n; i < PROFILE_GRP_MAX; i++) {
+        m->grp_tok[i][0] = '\0';
+        m->grp_mhz[i] = 0;
     }
     for (int i = m->core_n; i < HW_CPU_MAX; i++) {
         m->core_ids[i] = 0;
@@ -402,13 +419,15 @@ void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m)
     snprintf(m->device, sizeof(m->device), "%s", hw->model);
     hw_topology_fingerprint(hw, m->topo, sizeof(m->topo));
     snprintf(m->profile, sizeof(m->profile), "%s", hw_profile_name(hw->profile));
-    snprintf(m->epp, sizeof(m->epp), "%s", hw_epp_name(hw->epp));
+    if (hw->epp != HW_EPP_UNKNOWN)
+        snprintf(m->epp, sizeof(m->epp), "%s", hw_epp_name(hw->epp));
     m->cpu_boost = hw->cpu_boost ? 1 : 0;
     m->freq = hw->cpu_mhz_limit > 0 ? hw->cpu_mhz_limit : 0;
     for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
         int id = hw->cpu_ids[c];
-        if (hw->cpu_mhz_core[id] > 0 && hw->cpu_mhz_limit > 0 &&
-            hw->cpu_mhz_core[id] < hw->cpu_mhz_limit &&
+        int exp = eff_mhz_for_cpu(hw, id, hw->cpu_mhz_limit);
+        if (hw->cpu_mhz_core[id] > 0 && exp > 0 &&
+            hw->cpu_mhz_core[id] + 2 < exp &&
             m->core_n < HW_CPU_MAX) {
             m->core_ids[m->core_n] = id;
             m->core_mhz[m->core_n] = hw->cpu_mhz_core[id];
@@ -416,12 +435,13 @@ void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m)
         }
     }
     profile_meta_compact(hw, m);
-    if (hw->ppt_off) {
-        m->ppt_off = 1;
-    } else if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0) {
-        m->ppt_spl = hw->ppt_spl;
-        m->ppt_sppt = hw->ppt_sppt;
-        m->ppt_fppt = hw->ppt_fppt;
+    if (hw->pl_off) {
+        m->pl_off = 1;
+    } else if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
+        m->pl_n = (hw->pl_n == 2) ? 2 : 3;
+        m->pl1 = hw->pl1;
+        m->pl2 = hw->pl2;
+        m->pl3 = (m->pl_n == 2) ? 0 : hw->pl3;
     }
     if (hw->cpu_temp_lim > 0)
         m->cpu_temp = hw->cpu_temp_lim;
@@ -487,9 +507,9 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
         fprintf(f, "battery-profile = %s\n", asusd_name(m->asusd_bat));
     if (m->freq > 0)
         fprintf(f, "freq = %d\n", m->freq);
-    for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
-        if (m->ccd_mhz[i] > 0)
-            fprintf(f, "freq = ccd %d %d\n", m->ccd_ids[i], m->ccd_mhz[i]);
+    for (int i = 0; i < m->grp_n && i < PROFILE_GRP_MAX; i++) {
+        if (m->grp_tok[i][0] && m->grp_mhz[i] > 0)
+            fprintf(f, "freq = group %s %d\n", m->grp_tok[i], m->grp_mhz[i]);
     }
     for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
         if (m->core_mhz[i] > 0)
@@ -497,10 +517,12 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
     }
 
     fprintf(f, "[power]\n");
-    if (m->ppt_off == 1)
-        fprintf(f, "ppt = off\n");
-    else if (m->ppt_spl > 0 && m->ppt_sppt > 0 && m->ppt_fppt > 0)
-        fprintf(f, "ppt = %d,%d,%d\n", m->ppt_spl, m->ppt_sppt, m->ppt_fppt);
+    if (m->pl_off == 1)
+        fprintf(f, "pl = off\n");
+    else if (m->pl_n == 2 && m->pl1 > 0 && m->pl2 > 0)
+        fprintf(f, "pl = %d,%d\n", m->pl1, m->pl2);
+    else if (m->pl1 > 0 && m->pl2 > 0 && m->pl3 > 0)
+        fprintf(f, "pl = %d,%d,%d\n", m->pl1, m->pl2, m->pl3);
     if (m->cpu_temp > 0)
         fprintf(f, "cpu-temp = %d\n", m->cpu_temp);
     if (m->gpu_clock == 0)
@@ -560,13 +582,16 @@ void profile_capture_line(const hw_state_t *hw, char *out, size_t n)
         if (w > 0 && (size_t)w < n - off)
             off += (size_t)w;
     }
-    if (hw->ppt_off && off < n) {
-        w = snprintf(out + off, n - off, " · ppt off");
+    if (hw->pl_off && off < n) {
+        w = snprintf(out + off, n - off, " · pl off");
         if (w > 0 && (size_t)w < n - off)
             off += (size_t)w;
-    } else if (hw->ppt_spl > 0 && hw->ppt_sppt > 0 && hw->ppt_fppt > 0 && off < n) {
-        w = snprintf(out + off, n - off, " · ppt %d/%d/%d",
-                     hw->ppt_spl, hw->ppt_sppt, hw->ppt_fppt);
+    } else if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) && off < n) {
+        if (hw->pl_n == 2)
+            w = snprintf(out + off, n - off, " · pl %d/%d", hw->pl1, hw->pl2);
+        else
+            w = snprintf(out + off, n - off, " · pl %d/%d/%d",
+                         hw->pl1, hw->pl2, hw->pl3);
         if (w > 0 && (size_t)w < n - off)
             off += (size_t)w;
     }
@@ -747,7 +772,7 @@ static int profile_plan_build(const char *name, const hw_state_t *hw,
         char *eq = strchr(s, '=');
         if (!eq) {
             if (!strncasecmp(s, "freq core ", 10) ||
-                !strncasecmp(s, "freq ccd ", 9)) {
+                !strncasecmp(s, "freq group ", 11)) {
                 key = "freq";
                 val = ut_trim(s + 5);
             } else {
@@ -889,7 +914,7 @@ static bool is_prof_step(const char *key)
 
 static bool is_smu_step(const char *key)
 {
-    return ut_ascii_ieq(key, "ppt") || ut_ascii_ieq(key, "cpu-temp");
+    return ut_ascii_ieq(key, "pl") || ut_ascii_ieq(key, "cpu-temp");
 }
 
 static void stage_cpu_target(const hw_state_t *hw, int *tgt, int ncpus,
@@ -966,21 +991,25 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
                 if (st->kind != PSTEP_CMD || !ut_ascii_ieq(st->key, "freq"))
                     continue;
                 int id = 0, mhz = 0;
+                char gtok[32] = {0};
                 if (!strncasecmp(st->val, "core", 4) &&
                     sscanf(st->val + 4, " %d %d", &id, &mhz) == 2) {
                     stage_cpu_target(hw, tgt, ncpus, id, mhz);
                     int sib = hw_cpu_sibling(hw, id);
                     if (sib >= 0 && sib != id)
                         stage_cpu_target(hw, tgt, ncpus, sib, mhz);
-                } else if (!strncasecmp(st->val, "ccd", 3) &&
-                           sscanf(st->val + 3, " %d %d", &id, &mhz) == 2) {
-                    for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-                        if (hw->core_ccd[k] != id)
-                            continue;
-                        stage_cpu_target(hw, tgt, ncpus, hw->core_cpu[k], mhz);
-                        if (hw->core_sib[k] >= 0)
-                            stage_cpu_target(hw, tgt, ncpus,
-                                             hw->core_sib[k], mhz);
+                } else if (!strncasecmp(st->val, "group", 5) &&
+                           sscanf(st->val + 5, " %31s %d", gtok, &mhz) == 2) {
+                    int g = hw_grp_resolve(hw, gtok);
+                    if (g >= 0) {
+                        for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
+                            if (hw->core_grp[k] != g)
+                                continue;
+                            stage_cpu_target(hw, tgt, ncpus, hw->core_cpu[k], mhz);
+                            if (hw->core_sib[k] >= 0)
+                                stage_cpu_target(hw, tgt, ncpus,
+                                                 hw->core_sib[k], mhz);
+                        }
                     }
                 } else if (sscanf(st->val, " %d", &mhz) == 1 && mhz > 0) {
                     for (int c = 0; c < ncpus; c++)
@@ -1227,16 +1256,17 @@ void profile_meta_summary(const profile_meta_t *m, char *out, size_t n)
         snprintf(head, sizeof(head), "%s%s%s · ", date,
                  date[0] && m->note[0] ? " " : "", m->note);
     }
-    char hz[16], bat[16], ppt[28] = "";
+    char hz[16], bat[16], pl[48] = "";
     if (m->hz > 0) snprintf(hz, sizeof(hz), "%dHz", m->hz);
     else snprintf(hz, sizeof(hz), "-");
     if (m->bat > 0) snprintf(bat, sizeof(bat), "bat %d%%", m->bat);
     else snprintf(bat, sizeof(bat), "bat -");
-    if (m->ppt_off == 1)
-        snprintf(ppt, sizeof(ppt), " · ppt off");
-    else if (m->ppt_spl > 0)
-        snprintf(ppt, sizeof(ppt), " · %d/%d/%dW",
-                 m->ppt_spl, m->ppt_sppt, m->ppt_fppt);
+    if (m->pl_off == 1)
+        snprintf(pl, sizeof(pl), " · pl off");
+    else if (m->pl_n == 2 && m->pl1 > 0 && m->pl2 > 0)
+        snprintf(pl, sizeof(pl), " · %d/%dW", m->pl1, m->pl2);
+    else if (m->pl1 > 0 && m->pl2 > 0 && m->pl3 > 0)
+        snprintf(pl, sizeof(pl), " · %d/%d/%dW", m->pl1, m->pl2, m->pl3);
 
     char tctl[28] = "";
     if (m->cpu_temp > 0)
@@ -1251,7 +1281,7 @@ void profile_meta_summary(const profile_meta_t *m, char *out, size_t n)
 
     snprintf(out, n, "%s%s · %s · %s · kbd %s%s%s%s", head,
              m->profile[0] ? m->profile : "-", hz, bat,
-             m->kbd[0] ? m->kbd : "-", aura, ppt, tctl);
+             m->kbd[0] ? m->kbd : "-", aura, pl, tctl);
 }
 
 int profile_summary(const char *name, char *out, size_t n)
@@ -1263,20 +1293,20 @@ int profile_summary(const char *name, char *out, size_t n)
     return 0;
 }
 
-static void record_ccd_override(profile_meta_t *m, int g, int mhz)
+static void record_grp_override(profile_meta_t *m, const char *tok, int mhz)
 {
-    if (g < 0 || mhz <= 0)
+    if (!tok || !tok[0] || mhz <= 0)
         return;
-    for (int i = 0; i < m->ccd_n; i++) {
-        if (m->ccd_ids[i] == g) {
-            m->ccd_mhz[i] = mhz;
+    for (int i = 0; i < m->grp_n; i++) {
+        if (ut_ascii_ieq(m->grp_tok[i], tok)) {
+            m->grp_mhz[i] = mhz;
             return;
         }
     }
-    if (m->ccd_n < PROFILE_CCD_MAX) {
-        m->ccd_ids[m->ccd_n] = g;
-        m->ccd_mhz[m->ccd_n] = mhz;
-        m->ccd_n++;
+    if (m->grp_n < PROFILE_GRP_MAX) {
+        snprintf(m->grp_tok[m->grp_n], sizeof(m->grp_tok[0]), "%s", tok);
+        m->grp_mhz[m->grp_n] = mhz;
+        m->grp_n++;
     }
 }
 
@@ -1298,17 +1328,17 @@ static void record_core_override(profile_meta_t *m, int id, int mhz)
 }
 
 /* stage "<mhz>" on one physical core (canonical primary thread id) or on a
- * whole CCD tier (`ccd <n> <mhz>`, clearing any earlier per-core exceptions
- * inside that CCD so later rules always win) */
+ * whole group tier (`group <tok> <mhz>`, clearing any earlier per-core
+ * exceptions inside that group so later rules always win) */
 static int core_rule_store(profile_meta_t *m, const hw_state_t *hw,
-                           bool by_ccd, int sel, int mhz)
+                           bool by_grp, int sel, int mhz)
 {
-    if (!by_ccd) {
+    if (!by_grp) {
         if (!hw_cpu_present(hw, sel))
             return -1;
         int cid = hw_cpu_canonical(hw, sel);
         int sib = hw_cpu_sibling(hw, cid);
-        /* drop any stale sibling entry from a v1 file before recording */
+        /* drop any stale sibling entry before recording */
         if (sib >= 0 && sib != cid) {
             int w = 0;
             for (int i = 0; i < m->core_n; i++) {
@@ -1323,28 +1353,40 @@ static int core_rule_store(profile_meta_t *m, const hw_state_t *hw,
         record_core_override(m, cid, mhz);
         return 0;
     }
-    if (hw->topo_odd || hw->core_n <= 0 || sel < 0 || sel >= hw->ccd_n)
+    if (hw->topo_odd || hw->core_n <= 0 || sel < 0 || sel >= hw->grp_n)
         return -1;
-    int present_in_ccd = 0;
+    int present_in_grp = 0;
     for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-        if (hw->core_ccd[k] == sel && hw_cpu_present(hw, hw->core_cpu[k]))
-            present_in_ccd++;
+        if (hw->core_grp[k] == sel && hw_cpu_present(hw, hw->core_cpu[k]))
+            present_in_grp++;
     }
-    if (present_in_ccd == 0)
+    if (present_in_grp == 0)
         return -1;
 
-    /* Remove any earlier per-core exceptions belonging to CCD `sel` */
+    /* Remove any earlier per-core exceptions belonging to group `sel` */
     int w = 0;
     for (int i = 0; i < m->core_n; i++) {
         int k = hw_cpu_to_core(hw, m->core_ids[i]);
-        if (k >= 0 && hw->core_ccd[k] == sel)
+        if (k >= 0 && hw->core_grp[k] == sel)
             continue;
         m->core_ids[w] = m->core_ids[i];
         m->core_mhz[w] = m->core_mhz[i];
         w++;
     }
     m->core_n = w;
-    record_ccd_override(m, sel, mhz);
+    /* Also replace any alias token that resolves to the same group */
+    int gw = 0;
+    for (int i = 0; i < m->grp_n; i++) {
+        if (hw_grp_resolve(hw, m->grp_tok[i]) == sel)
+            continue;
+        if (gw != i) {
+            snprintf(m->grp_tok[gw], sizeof(m->grp_tok[0]), "%s", m->grp_tok[i]);
+            m->grp_mhz[gw] = m->grp_mhz[i];
+        }
+        gw++;
+    }
+    m->grp_n = gw;
+    record_grp_override(m, hw_grp_token(hw, sel), mhz);
     return 0;
 }
 
@@ -1375,12 +1417,12 @@ int profile_core_rule(profile_meta_t *m, const hw_state_t *hw, const char *spec,
         char *s = ut_trim(part);
         if (!*s)
             continue;
-        char w1[24] = {0}, extra[8] = {0};
+        char w1[24] = {0}, gtok[16] = {0}, extra[8] = {0};
         int sel = 0, mhz = 0;
         if (ut_ascii_ieq(s, "max")) {
             t.freq = hi;
         } else if (ut_ascii_ieq(s, "clear")) {
-            t.ccd_n = 0;
+            t.grp_n = 0;
             t.core_n = 0;
             hw_topology_fingerprint(hw, t.topo, sizeof(t.topo));
         } else if (sscanf(s, "%23s %d %d %7s", w1, &sel, &mhz, extra) == 3 &&
@@ -1390,17 +1432,18 @@ int profile_core_rule(profile_meta_t *m, const hw_state_t *hw, const char *spec,
                 bad = "no such cpu";
                 bad_part = s;
             }
-        } else if (sscanf(s, "%23s %d %d %7s", w1, &sel, &mhz, extra) == 3 &&
-                   ut_ascii_ieq(w1, "ccd")) {
+        } else if (sscanf(s, "%23s %15s %d %7s", w1, gtok, &mhz, extra) == 3 &&
+                   ut_ascii_ieq(w1, "group")) {
+            int g = hw_grp_resolve(hw, gtok);
             mhz = ut_clamp_i(mhz, lo, hi);
-            if (sel < 0 || core_rule_store(&t, hw, true, sel, mhz) != 0) {
-                bad = "no such ccd";
+            if (g < 0 || core_rule_store(&t, hw, true, g, mhz) != 0) {
+                bad = "no such group";
                 bad_part = s;
             }
         } else if (sscanf(s, "%d %7s", &mhz, extra) == 1) {
             t.freq = ut_clamp_i(mhz, lo, hi);
         } else {
-            bad = "expected <mhz> | core <cpu-id> <mhz> | ccd <n> <mhz> | max | clear";
+            bad = "expected <mhz> | core <cpu-id> <mhz> | group <name|n> <mhz> | max | clear";
             bad_part = s;
         }
         if (!bad)
@@ -1454,10 +1497,11 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
             int cid = -1, cmhz = 0;
             if (sscanf(s + 10, "%d %d", &cid, &cmhz) == 2)
                 record_core_override(m, cid, cmhz);
-        } else if (!strncasecmp(s, "freq ccd ", 9)) {
-            int gid = -1, gmhz = 0;
-            if (sscanf(s + 9, "%d %d", &gid, &gmhz) == 2)
-                record_ccd_override(m, gid, gmhz);
+        } else if (!strncasecmp(s, "freq group ", 11)) {
+            char gtok[16] = {0};
+            int gmhz = 0;
+            if (sscanf(s + 11, "%15s %d", gtok, &gmhz) == 2)
+                record_grp_override(m, gtok, gmhz);
         } else if (!strncasecmp(s, "fan-curve", 9)) {
             char which[8] = {0}, t[64] = {0}, p[64] = {0};
             if (sscanf(s + 9, " %7s = %63s %63s", which, t, p) != 3)
@@ -1482,14 +1526,15 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                 snprintf(m->epp, sizeof(m->epp), "%s", val);
             else if (!strcasecmp(key, "freq")) {
                 int cid = -1, cmhz = 0;
+                char gtok[16] = {0};
                 if (!strncasecmp(val, "core ", 5) &&
                     sscanf(val + 5, "%d %d", &cid, &cmhz) == 2)
                     record_core_override(m, cid, cmhz);
-                else if (!strncasecmp(val, "ccd ", 4) &&
-                         sscanf(val + 4, "%d %d", &cid, &cmhz) == 2)
-                    record_ccd_override(m, cid, cmhz);
+                else if (!strncasecmp(val, "group ", 6) &&
+                         sscanf(val + 6, "%15s %d", gtok, &cmhz) == 2)
+                    record_grp_override(m, gtok, cmhz);
                 else if (strncasecmp(val, "core", 4) != 0 &&
-                         strncasecmp(val, "ccd", 3) != 0)
+                         strncasecmp(val, "group", 5) != 0)
                     m->freq = atoi(val);
             } else if (!strcasecmp(key, "hz"))
                 m->hz = atoi(val);
@@ -1523,19 +1568,23 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                     if (ct >= CTRL_CPU_TEMP_MIN && ct <= CTRL_CPU_TEMP_MAX)
                         m->cpu_temp = ct;
                 }
-            } else if (!strcasecmp(key, "ppt")) {
-                int a, b, c;
+            } else if (!strcasecmp(key, "pl")) {
+                int a = 0, b = 0, c = 0;
+                char extra[8] = {0};
                 if (!strcasecmp(val, "off")) {
-                    m->ppt_off = 1;
+                    m->pl_off = 1;
                 } else if (!strcasecmp(val, "Q45")) {
-                    m->ppt_spl = 45; m->ppt_sppt = 55; m->ppt_fppt = 55;
+                    m->pl_n = 3; m->pl1 = 45; m->pl2 = 55; m->pl3 = 55;
                 } else if (!strcasecmp(val, "B60")) {
-                    m->ppt_spl = 60; m->ppt_sppt = 75; m->ppt_fppt = 75;
+                    m->pl_n = 3; m->pl1 = 60; m->pl2 = 75; m->pl3 = 75;
                 } else if (!strcasecmp(val, "P80")) {
-                    m->ppt_spl = 80; m->ppt_sppt = 80; m->ppt_fppt = 80;
-                } else if (sscanf(val, "%d,%d,%d", &a, &b, &c) == 3 &&
+                    m->pl_n = 3; m->pl1 = 80; m->pl2 = 80; m->pl3 = 80;
+                } else if (sscanf(val, " %d , %d , %d %7s", &a, &b, &c, extra) == 3 &&
                            a > 0 && b > 0 && c > 0) {
-                    m->ppt_spl = a; m->ppt_sppt = b; m->ppt_fppt = c;
+                    m->pl_n = 3; m->pl1 = a; m->pl2 = b; m->pl3 = c;
+                } else if (sscanf(val, " %d , %d %7s", &a, &b, extra) == 2 &&
+                           a > 0 && b > 0) {
+                    m->pl_n = 2; m->pl1 = a; m->pl2 = b; m->pl3 = 0;
                 }
             } else if (!strcasecmp(key, "fan_cpu"))
                 m->fan_cpu_on = atoi(val) ? 1 : 0;
@@ -1585,14 +1634,15 @@ bool profile_cores_differ(const hw_state_t *hw, const profile_meta_t *m)
     if (profile_freq_incompatible(hw, m, NULL, 0))
         return true;
 
-    bool has_sub = (m->ccd_n > 0 || m->core_n > 0);
+    bool has_sub = (m->grp_n > 0 || m->core_n > 0);
     if (!has_sub) {
         if (m->freq <= 0)
             return false;
         for (int c = 0; c < hw->cpu_n && c < HW_CPU_MAX; c++) {
             int id = hw->cpu_ids[c];
+            int want = eff_mhz_for_cpu(hw, id, m->freq);
             if (id >= 0 && id < HW_CPU_MAX && hw->cpu_mhz_core[id] > 0 &&
-                hw->cpu_mhz_core[id] + 2 < m->freq)
+                hw->cpu_mhz_core[id] + 2 < want)
                 return true;
         }
         return false;
@@ -1605,10 +1655,11 @@ bool profile_cores_differ(const hw_state_t *hw, const profile_meta_t *m)
         int want = m->freq > 0 ? m->freq : 0;
         int k = hw_cpu_to_core(hw, id);
         if (k >= 0) {
-            int g = hw->core_ccd[k];
-            for (int i = 0; i < m->ccd_n && i < PROFILE_CCD_MAX; i++) {
-                if (m->ccd_ids[i] == g && m->ccd_mhz[i] > 0)
-                    want = m->ccd_mhz[i];
+            int g = hw->core_grp[k];
+            for (int i = 0; i < m->grp_n && i < PROFILE_GRP_MAX; i++) {
+                if (m->grp_mhz[i] > 0 &&
+                    hw_grp_resolve(hw, m->grp_tok[i]) == g)
+                    want = m->grp_mhz[i];
             }
             for (int i = 0; i < m->core_n && i < HW_CPU_MAX; i++) {
                 if (m->core_mhz[i] > 0 &&
@@ -1621,6 +1672,7 @@ bool profile_cores_differ(const hw_state_t *hw, const profile_meta_t *m)
                     want = m->core_mhz[i];
             }
         }
+        want = eff_mhz_for_cpu(hw, id, want);
         if (want > 0 && abs(hw->cpu_mhz_core[id] - want) > 2)
             return true;
     }
@@ -1648,7 +1700,8 @@ static int diff_collect(const hw_state_t *hw, const profile_meta_t *m,
 
     if (m->profile[0] && strcasecmp(m->profile, hw_profile_name(hw->profile)))
         ADD_LABEL("profile");
-    if (m->epp[0] && strcasecmp(m->epp, hw_epp_name(hw->epp)))
+    if (m->epp[0] && hw->epp != HW_EPP_UNKNOWN &&
+        strcasecmp(m->epp, hw_epp_name(hw->epp)))
         ADD_LABEL("epp");
     if (m->freq > 0 && hw->cpu_mhz_limit > 0 && abs(m->freq - hw->cpu_mhz_limit) > 2)
         ADD_LABEL("freq");
@@ -1673,12 +1726,15 @@ static int diff_collect(const hw_state_t *hw, const profile_meta_t *m,
         ADD_LABEL("cpu-boost");
     if (m->gpu_clock >= 0 && m->gpu_clock != hw->gpu_clock_lock)
         ADD_LABEL("gpu-clock");
-    if (m->ppt_off == 1 && !hw->ppt_off)
-        ADD_LABEL("ppt");
-    else if (m->ppt_spl > 0 && hw->ppt_spl > 0 &&
-             (m->ppt_spl != hw->ppt_spl || m->ppt_sppt != hw->ppt_sppt ||
-              m->ppt_fppt != hw->ppt_fppt))
-        ADD_LABEL("ppt");
+    if (m->pl_off == 1 && !hw->pl_off)
+        ADD_LABEL("pl");
+    else if (m->pl1 > 0 && hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
+        bool diff = (m->pl1 != hw->pl1 || m->pl2 != hw->pl2);
+        if (m->pl_n != 2 && hw->pl_n != 2 && m->pl3 > 0 && m->pl3 != hw->pl3)
+            diff = true;
+        if (diff)
+            ADD_LABEL("pl");
+    }
     if (m->cpu_temp > 0) {
         int live_ct = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim
                     : (hw->cpu_temp_set_valid ? hw->cpu_temp_set_c : -1);

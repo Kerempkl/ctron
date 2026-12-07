@@ -18,6 +18,9 @@ void hw_fan_hwmon_read(hw_state_t *hw);
 /* Per-CPU scaling_max (+ optional full static column) sweep (hw.c). */
 void hw_cpu_limits_sweep(hw_state_t *hw, bool full);
 
+/* Rootless CPU temperature reader (k10temp Tctl/Tccd or coretemp Package + per-core). */
+void hw_read_cpu_temp(hw_state_t *hw);
+
 /* Rootless ryzen_smu PM table reader for per-core temps/power/volt/limits (hw_sensors.c). */
 void hw_read_ryzen_smu_core_temps(hw_state_t *hw);
 

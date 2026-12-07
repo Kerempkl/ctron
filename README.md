@@ -101,7 +101,7 @@ Brings display, battery, keyboard lighting, and optional LED-daemon controls int
 Splits the left pane into **Snapshots** (`profiles/*.ctr`) on top and **Saved Fan Curves** (`fan_curves/*.fc`) on the bottom (`f` or click switches lists; both support `group/name` folders and live diff badges `≡ live` / `Δ N`), paired with a live **Inspector & Interactive Editor** on the right.
 
 - `Enter` applies immediately · `s`/`n` saves from live hardware · `uu` updates from live while keeping `# note:` · `r` renames · `c` edits the note · `dd` deletes.
-- Press `e` to edit fields directly without touching live hardware: `h`/`l` steps values (on `CPU fan curve` / `GPU fan curve`, cycles OEM presets and every saved `.fc` curve; `a` copies to both fans), `e` enters exact values (`SPL,SPPT,FPPT` or `off` on PPT; comma-joined ceiling rules like `3500, ccd 1 2800, core 8 3000` on CPU ceiling), `x` toggles `— (skip)` for partial snapshots, `f` captures live state, and `w`/`Enter` saves.
+- Press `e` to edit fields directly without touching live hardware: `h`/`l` steps values (on `CPU fan curve` / `GPU fan curve`, cycles OEM presets and every saved `.fc` curve; `a` copies to both fans), `e` enters exact values (`PL1,PL2[,PL3]` or `off` on Power limits; comma-joined ceiling rules like `3500, group ccd1 2800, core 8 3000` on CPU ceiling), `x` toggles `— (skip)` for partial snapshots, `f` captures live state, and `w`/`Enter` saves.
 - On `CPU ceiling`, pressing `c` opens the **per-core grid in snapshot mode** — editing only what the `.ctr` file will replay, preserving `# topo:` and any foreign/unmapped rules (`✗`) unless explicitly dropped with `x`.
 - Pressing `o` on a saved fan curve opens it directly in `2 Fans`.
 
@@ -257,10 +257,10 @@ ctron --csv session.csv            # append telemetry rows to CSV (Ctrl-C stops)
 
 # Power, thermal & clocks
 ctron --profile balanced --epp balance_performance
-ctron --ppt Q45                    # quick presets: Q45 (45/55/55), B60 (60/75/75), P80 (80/80/80)
-ctron --ppt 45,55,65 --dry-run     # validate custom SPL,SPPT,FPPT (W) without writing
+ctron --pl Q45                     # quick presets: Q45 (45/55[/55]), B60 (60/75[/75]), P80 (80/80[/80])
+ctron --pl 45,55,65 --dry-run      # validate custom PL1,PL2[,PL3] (W) without writing
 ctron --cpu-temp 85                # CPU thermal ceiling (60..95 °C, or off = 95 °C)
-ctron --freq ccd 1 3500            # cap an entire CCD (or: --freq core 4 5386)
+ctron --freq group ccd1 3500       # cap a core group (ccd0/ccd1, zen/zenc, p/e/lpe, or 0..N; or: --freq core 4 5386)
 ctron --gpu-clock 1400             # lock NVIDIA core clock (or: reset)
 
 # Fans, display, battery & lighting
@@ -314,10 +314,10 @@ ctron --battery 80       # pil şarj sınırını %80 yap
 
 ```ini
 [turbo]
-steps = profile performance, ppt P80, fan cool, hz max
+steps = profile performance, pl P80, fan cool, hz max
 
 [silent]
-steps = profile quiet, ppt Q45, fan silent, hz 60
+steps = profile quiet, pl Q45, fan silent, hz 60
 ```
 
 </td>
@@ -333,9 +333,9 @@ profile = performance
 epp = balance_performance
 cpu-boost = on
 freq = 5000
-freq = ccd 1 3600
+freq = group ccd1 3600
 [power]
-ppt = 60,75,75
+pl = 60,75,75
 cpu-temp = 85
 hz = 165
 battery = 80
@@ -376,15 +376,15 @@ Hardware (key = value pairs, same as mode steps):
   --profile quiet|balanced|performance
   --ac-profile off|quiet|balanced|performance
   --battery-profile off|quiet|balanced|performance
-  --epp power|balance_power|balance_performance|performance
+  --epp power|balance_power|balance_performance|performance|default
   --freq <mhz>                 every thread
   --freq core <cpu-id> <mhz>   one physical core (+SMT sibling)
-  --freq ccd <n> <mhz>         every thread in that CCD
+  --freq group <name|n> <mhz>  every thread in that core group
   --hz <rate|max>         display refresh (compositor backend)
   --battery <20..100>     charge limit
   --battery-oneshot       charge to full once
-  --ppt Q45|B60|P80|<spl>,<sppt>,<fppt>|off|on
-  --cpu-temp <60..95|off> CPU thermal limit (Tctl)
+  --pl Q45|B60|P80|<pl1>,<pl2>[,<pl3>]|off|on
+  --cpu-temp <60..95|off> CPU thermal limit
   --nv-boost <5..25 W>    NVIDIA dynamic boost
   --nv-temp <75..87 C>    NVIDIA temp target
   --gpu-clock <mhz>|reset NVIDIA core-clock lock
@@ -451,7 +451,7 @@ Instead of broad `sudo` rules, [SECURITY.md §4.6](SECURITY.md) provides a two-f
 ### PPT, `ryzen_smu`, and volatile limits
 
 - **Firmware-exposed PPT (`asus-armoury`):** Min/max windows are read directly from `asus-armoury` firmware attributes when exposed.
-- **Locked-PPT AMD laptops (`asus-armoury` returning `ENODEV`):** `ctron` steps inside built-in safe windows (**SPL 15–120 W**, **SPPT 35–135 W**, **FPPT 35–150 W**) and refuses `--ppt off` (`-- (BIOS limits unavailable)` since lifting limits requires BIOS maxima). Writes go **natively** through `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` with live `pm_table` read-back verification (`±1 W` / `±1 °C`) when `ryzen_smu` is loaded, falling back to `ryzenadj` only when `ryzen_smu` is absent.
+- **Locked-PPT AMD laptops (`asus-armoury` returning `ENODEV`):** `ctron` steps inside built-in safe windows (**PL1/SPL 15–120 W**, **PL2/SPPT 35–135 W**, **PL3/FPPT 35–150 W**) and refuses `--pl off` (`-- (BIOS limits unavailable)` since lifting limits requires BIOS maxima). Writes go **natively** through `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` with live `pm_table` read-back verification (`±1 W` / `±1 °C`) when `ryzen_smu` is loaded, falling back to `ryzenadj` only when `ryzen_smu` is absent.
 - **Same-boot memory:** SMU limits and GPU clock locks are volatile across reboots, suspends, and platform profile switches. Within the same `boot_id`, `ctron` remembers the last applied PPT, `Tctl`, and GPU clock lock and marks them `(set)` when live kernel read-back is unavailable.
 - **Kernel cpufreq & EPP resilience:** `ctron` automatically unlocks `scaling_governor` from `performance` to `powersave` on `amd-pstate-epp` / `intel_pstate` before writing non-`performance` EPP values, reconciles global and per-policy `boost`, and clears stale kernel `processor_thermal` `FREQ_QOS_MAX` latches without overriding active passive throttling.
 
@@ -467,7 +467,7 @@ Support is **row-by-row, not all-or-nothing** — missing interfaces disable cle
 | --- | --- | --- | --- |
 | **Laptop** | ASUS TUF A-series *(AMD + NVIDIA)* | ASUS ROG / Zephyrus *(untested)* · Vivobook / Zenbook *(subset)* | Non-ASUS laptops *(no ASUS WMI stack)* |
 | **OS / Kernel** | Linux — Arch / CachyOS, NixOS *(kernels `6.18-lts`, `7.2–7.3`)* | Fedora, Debian / Ubuntu, other Linux *(kernel ≥ 6.2)* | Windows · macOS · Linux ≲ 6.1 *(missing WMI/EPP nodes)* |
-| **CPU** | AMD Ryzen *(`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `ryzenadj`)* | Intel Core *(EPP & freq limits only; no `k10temp` / AMD PPT)* | Non-x86 / ARM *(no ASUS WMI or SMU)* |
+| **CPU** | AMD Ryzen *(`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `ryzenadj`, dual-CCD & hybrid Zen/Zen-c)* | Intel Core *(Phase A: `coretemp` pkg+per-core, `intel_pstate/no_turbo`, EPP, hybrid `P`/`E`/`LP-E` ceilings; RAPL PL1/PL2 & TCC Offset planned in Phase B)* | Non-x86 / ARM *(no ASUS WMI or SMU)* |
 | **GPU** | NVIDIA dGPU *(`nvidia-smi` + clock lock)* · AMD iGPU *(`amdgpu`)* | iGPU-only *(NVIDIA rows greyed out cleanly)* | AMD / Intel dGPU clock & boost control |
 | **Desktop / Hz** | KDE Plasma Wayland · Hyprland `0.55+` | GNOME · Sway / wlroots · X11 *(everything except Hz)* | GNOME / X11 / `wlr-randr` Hz switching |
 

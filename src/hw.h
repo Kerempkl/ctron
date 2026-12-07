@@ -6,8 +6,34 @@
 
 /* hard cap for per-core arrays (largest realistic online CPU count) */
 #define HW_CPU_MAX 256
+/* maximum core topology groups (CCDs / P-E-LPE / Zen-Zenc domains) */
+#define HW_GRP_MAX 16
 /* counted network interfaces (physical + wifi; a laptop has 2-3) */
 #define HW_NET_IF_MAX 4
+
+typedef enum {
+    HW_CPU_UNKNOWN = 0,
+    HW_CPU_AMD,
+    HW_CPU_INTEL,
+} hw_cpu_vendor_t;
+const char *hw_cpu_vendor_name(hw_cpu_vendor_t v); /* "amd" | "intel" | "unknown" */
+hw_cpu_vendor_t hw_parse_cpu_vendor(const char *cpuinfo);
+
+typedef enum {
+    HW_TEMP_NONE = 0,
+    HW_TEMP_K10TEMP,
+    HW_TEMP_CORETEMP,
+} hw_temp_src_t;
+const char *hw_temp_src_name(hw_temp_src_t s); /* "k10temp" | "coretemp" | NULL */
+
+typedef enum {
+    HW_CORE_STD = 0, /* homogeneous / standard core */
+    HW_CORE_P,       /* Intel Performance core */
+    HW_CORE_E,       /* Intel Efficiency core */
+    HW_CORE_LPE,     /* Intel Low-Power Efficiency core (SoC tile) */
+    HW_CORE_ZEN,     /* AMD hybrid full Zen core (Zen 4 / Zen 5) */
+    HW_CORE_ZENC,    /* AMD hybrid compact core (Zen 4c / Zen 5c) */
+} hw_core_kind_t;
 
 /* parse "0-31" / "0-15,32-47" style cpu lists; pure, unit-tested */
 int hw_cpu_list_parse(const char *s, int *ids, int max);
@@ -128,13 +154,18 @@ int hw_parse_psi(const char *s, double *some_avg10);
 /* mean utilisation over the valid (>= 0) entries, rounded to nearest
  * %; -1 when none are valid. Pure. */
 int hw_core_avg_util(const int *util, int n);
-/* per-CCD mean utilisation (%, -1 unknown) and peak clock (MHz, -1 unknown)
- * over physical cores belonging to `ccd_idx`. Returns matching core count. Pure. */
-int hw_ccd_stats(const int *core_ccd, const int *core_util,
-                 const int *core_mhz, int core_n, int ccd_idx,
+/* per-group mean utilisation (%, -1 unknown) and peak clock (MHz, -1 unknown)
+ * over physical cores belonging to `grp_idx`. Returns matching core count. Pure. */
+int hw_grp_stats(const int *core_grp, const int *core_util,
+                 const int *core_mhz, int core_n, int grp_idx,
                  int *avg_util_out, int *peak_mhz_out);
 /* parse k10temp Tccd label ("Tccd1".."Tccd8") -> 1..8, else -1. Pure. */
 int hw_parse_tccd_label(const char *label);
+/* parse Intel coretemp hwmon label:
+ *   "Package id <N>" -> returns 0 (*id_out = N >= 0)
+ *   "Core <N>"       -> returns 1 (*id_out = N >= 0)
+ *   anything else    -> returns -1. Pure, unit-tested. */
+int hw_parse_coretemp_label(const char *label, int *id_out);
 /* Parsed subset of ryzen_smu PM table (version-gated, honest -1 when unknown). */
 typedef struct {
     int pkg_mw;             /* SOCKET_POWER, mW (-1 unknown) */
@@ -195,7 +226,7 @@ void hw_gpu_throttle_str(unsigned reasons, char *out, size_t n);
  * renumber hwmon/power-supply indices) */
 typedef struct {
     char fan_curve[256];   /* asus_custom_fan_curve hwmon base */
-    char k10temp[256];
+    char cpu_temp[256];    /* k10temp or coretemp hwmon base */
     char fan_rpm[256];     /* asus hwmon base (fan1/2_input) */
     char battery[256];
     char mains[256];
@@ -229,6 +260,13 @@ typedef struct {
     int k10_ccd_ch[2];
     char k10_ccd_base[256];
 
+    /* coretemp Package + Core <core_id> channel map matched to current base */
+    char coretemp_base[256];
+    int coretemp_pkg_ch;
+    int coretemp_core_n;
+    int coretemp_core_id[HW_CPU_MAX];
+    int coretemp_core_ch[HW_CPU_MAX];
+
     /* ryzen_smu PM table version + 5 s absence retry throttle */
     unsigned smu_ver;
     long smu_retry_ms;
@@ -253,17 +291,19 @@ int hw_gpu_temp_allowed(int pref_on, const char *runtime_status);
 
 #include "fan.h"
 
-/* PPT write interface, resolved once at init (probe order):
- *   ARMOURY    asus-armoury firmware-attributes current_value (official)
- *   RYZEN_SMU  native /sys/kernel/ryzen_smu_drv MP1 mailbox + pm_table read-back
- *   RYZENADJ   sudo -n ryzenadj SMU mailbox fallback
- *   LEGACY     asus-nb-wmi sysfs (accepted but ignored on some ASUS TUF models) */
+/* Power limit write interface, resolved once at init (probe order):
+ *   ARMOURY     asus-armoury firmware-attributes current_value (2- or 3-limit)
+ *   RYZEN_SMU   native /sys/kernel/ryzen_smu_drv MP1 mailbox + pm_table read-back
+ *   RYZENADJ    sudo -n ryzenadj SMU mailbox fallback
+ *   INTEL_RAPL  Intel /sys/class/powercap/intel-rapl:0 (+ mmio) (Phase B)
+ *   LEGACY      asus-nb-wmi sysfs fallback */
 typedef enum {
-    HW_PPT_LEGACY = 0,
-    HW_PPT_ARMOURY,
-    HW_PPT_RYZEN_SMU,
-    HW_PPT_RYZENADJ,
-} hw_ppt_mode_t;
+    HW_PL_LEGACY = 0,
+    HW_PL_ARMOURY,
+    HW_PL_RYZEN_SMU,
+    HW_PL_RYZENADJ,
+    HW_PL_INTEL_RAPL,
+} hw_pl_mode_t;
 
 /* ---- enums with canonical names ------------------------------------- */
 
@@ -272,14 +312,16 @@ const char *hw_profile_name(hw_profile_t p);        /* Quiet/Balanced/Performanc
 int hw_profile_from_name(const char *s);            /* -1 when unknown */
 
 typedef enum {
+    HW_EPP_UNKNOWN = -1,
     HW_EPP_POWER = 0,
     HW_EPP_BAL_POWER,
     HW_EPP_BAL_PERF,
     HW_EPP_PERF,
+    HW_EPP_DEFAULT,
     HW_EPP_COUNT
 } hw_epp_t;
-const char *hw_epp_name(hw_epp_t e);                /* sysfs string */
-int hw_epp_from_name(const char *s);
+const char *hw_epp_name(hw_epp_t e);                /* sysfs string, "--" unknown */
+int hw_epp_from_name(const char *s);                /* HW_EPP_UNKNOWN on bad/numeric */
 
 typedef enum { HW_KBD_OFF = 0, HW_KBD_LOW, HW_KBD_MED, HW_KBD_HIGH, HW_KBD_COUNT } hw_kbd_t;
 const char *hw_kbd_name(hw_kbd_t k);                /* off/low/med/high */
@@ -318,6 +360,7 @@ typedef struct hw_state {
     /* identity */
     char model[64];
     char cpu[128];
+    hw_cpu_vendor_t cpu_vendor;
     bool is_asus;
 
     /* capability probes (resolved once at init) */
@@ -327,30 +370,41 @@ typedef struct hw_state {
     bool has_fan_rpm;      /* hwmon asus (fan*_input) */
     bool has_nvidia_smi;
     bool has_kbd_led;
+    bool has_epp;          /* cpufreq/energy_performance_preference present */
 
     /* live values */
     hw_profile_t profile;
     hw_epp_t epp;
-    int cpu_temp;          /* k10temp Tctl, °C (-1 unknown) */
-    int cpu_temp_mc;       /* k10temp Tctl, millidegrees °C (-1 unknown) */
+    hw_temp_src_t cpu_temp_src;
+    int cpu_temp;          /* k10temp Tctl or coretemp Package, °C (-1 unknown) */
+    int cpu_temp_mc;       /* millidegrees °C (-1 unknown) */
+    int cpu_tjmax_c;       /* coretemp temp<pkg>_crit, °C (-1 unknown) */
+    int cpu_temp_max_c;    /* coretemp temp<pkg>_max (TjMax - TCC), °C (-1) */
     int gpu_temp;          /* nvidia-smi, °C (-1 unknown) */
     int gpu_temp_mc;       /* nvidia-smi, millidegrees °C (-1 unknown) */
     int cpu_mhz_cur;
     int cpu_mhz_min;
-    int cpu_mhz_max;       /* cpuinfo_max_freq */
+    int cpu_mhz_max;       /* peak cpuinfo_max_freq / amd_pstate_max_freq */
     int cpu_mhz_limit;     /* aggregate scaling_max (max across cores) */
     int cpu_n;                                /* present cpu count */
     int cpu_ids[HW_CPU_MAX];                  /* present cpu ids, kernel numbering */
-    int cpu_mhz_core[HW_CPU_MAX];             /* per-core scaling_max, MHz,
+    int cpu_mhz_core[HW_CPU_MAX];             /* per-cpu scaling_max, MHz,
                                                  indexed by real cpu id */
+    int cpu_mhz_core_min[HW_CPU_MAX];         /* per-cpu cpuinfo_min_freq, MHz */
+    int cpu_mhz_core_max[HW_CPU_MAX];         /* per-cpu max(cpuinfo_max, amd_pstate_max), raise-only */
     /* physical topology, built once at init (never changes at runtime):
-     * cores from thread_siblings_list, CCDs from the L3 shared_cpu_list */
+     * cores from thread_siblings_list, groups from (core_kind, L3 domain) */
     int core_n;                /* physical cores */
     int core_cpu[HW_CPU_MAX];  /* first thread of each core */
     int core_sib[HW_CPU_MAX];  /* second thread, -1 = SMT off/none */
-    int core_ccd[HW_CPU_MAX];  /* L3 group index of each core */
-    int core_phys[HW_CPU_MAX]; /* physical core index (0..core_n-1 or topology core_id) */
-    int ccd_n;                 /* L3 group count (>=1) */
+    int core_grp[HW_CPU_MAX];  /* group index 0..grp_n-1 of each core */
+    hw_core_kind_t core_kind[HW_CPU_MAX]; /* core class (STD/P/E/LPE/ZEN/ZENC) */
+    int core_phys[HW_CPU_MAX]; /* ryzen_smu PM-table core index (unique core_id or 0..core_n-1) */
+    int core_sysfs_id[HW_CPU_MAX]; /* raw topology/core_id for coretemp (-1 unknown) */
+    int grp_n;                 /* topology group count (>=1) */
+    hw_core_kind_t grp_kind[HW_GRP_MAX];
+    char grp_tok[HW_GRP_MAX][16];   /* CLI token: ccd0/ccd1, 0, p/e/lpe, zen/zenc */
+    char grp_label[HW_GRP_MAX][16]; /* UI header: CCD1/CCD2, CORES, P-CORES/E-CORES/LP-E, ZEN/ZEN-C */
     bool topo_odd;             /* weird topology -> per-cpu grid fallback */
     /* per-core NOW telemetry (fast-poll deltas, indexed like core_cpu):
      * util from /proc/stat jiffies (max of the SMT pair), live clock
@@ -377,7 +431,7 @@ typedef struct hw_state {
     unsigned ryzen_smu_pm_ver;    /* ryzen_smu pm_table_version, 0 when absent */
     int smu_codename;             /* ryzen_smu codename, -1 when absent */
     int smu_mp1_ver;              /* ryzen_smu mp1_if_version, -1 when absent */
-    bool smu_limits_live;         /* ppt_* / cpu_temp_lim backed by live pm_table */
+    bool pl_limits_live;          /* pl1..pl3 / cpu_temp_lim backed by live read-back */
     int busiest_util;          /* highest thread utilisation, % (-1) */
     hw_paths_t paths;                         /* cached device paths */
     hw_cache_t cache;                         /* per-instance poll/probe caches */
@@ -402,18 +456,19 @@ typedef struct hw_state {
     bool pd_online[4];     /* per-port online state */
     int pd_mw[4], pd_mv[4], pd_ma[4]; /* per-port contract mW/mV/mA (-1 unknown) */
     char pd_status[4][16]; /* per-port power_supply status */
-    int ppt_spl, ppt_sppt, ppt_fppt;   /* W, -1 unknown/stale */
-    int ppt_mode;                      /* hw_ppt_mode_t */
-    bool ppt_off;                       /* limits removed (platform maxima) */
-    int ppt_saved_spl, ppt_saved_sppt, ppt_saved_fppt; /* to restore */
-    /* Same-boot memory for write-only PPT (Dragon Range ryzenadj exposes no
-     * read-back, and hw_refresh_live resets ppt_spl/sppt/fppt to -1).
+    int pl_n;                          /* 2 (Intel PL1/PL2) or 3 (AMD PL1/PL2/PL3) */
+    int pl1, pl2, pl3;                 /* W, -1 unknown/stale (pl3=-1 when pl_n==2) */
+    int pl_mode;                       /* hw_pl_mode_t */
+    bool pl_off;                       /* limits removed (platform maxima) */
+    int pl_saved_1, pl_saved_2, pl_saved_3; /* to restore */
+    /* Same-boot memory for write-only power limits (e.g. ryzenadj exposes no
+     * read-back, and hw_refresh_live resets pl1..pl3 to -1).
      * Persisted in settings.ini tagged with Linux boot_id so reopening ctron
      * in the same boot honestly shows what was applied as "(set)" without
      * fabricating live kernel reads in --status/--json. */
-    bool ppt_set_valid;
-    int ppt_set_spl, ppt_set_sppt, ppt_set_fppt;
-    bool ppt_set_off;
+    bool pl_set_valid;
+    int pl_set_1, pl_set_2, pl_set_3;
+    bool pl_set_off;
     int cpu_temp_lim;      /* SMU THM_LIMIT_CORE / Tctl ceiling, °C (-1 unknown) */
     bool cpu_temp_set_valid;
     int cpu_temp_set_c;
@@ -603,14 +658,35 @@ const char *hw_aura_effects_label(const hw_state_t *hw, char *out, size_t n);
 bool hw_cpu_present(const hw_state_t *hw, int id);
 
 /* Pure: combine global /sys/devices/system/cpu/cpufreq/boost (-1 absent,
- * 0/1 state) with per-policy /sys/devices/system/cpu/cpuN/cpufreq/boost
- * counts (`power-profiles-daemon` toggles per-policy boost on Quiet while
- * leaving global boost at 1). Unit-tested. */
+ * 0/1 state), per-policy /sys/devices/system/cpu/cpuN/cpufreq/boost counts,
+ * and Intel /sys/devices/system/cpu/intel_pstate/no_turbo (-1 absent,
+ * 0 = turbo ON, 1 = turbo OFF). Unit-tested. */
+bool hw_eval_cpu_boost_ex(int global_boost, int per_cpu_seen, int per_cpu_on,
+                          int intel_no_turbo);
 bool hw_eval_cpu_boost(int global_boost, int per_cpu_seen, int per_cpu_on);
 
-/* Live read of effective CPU boost across global + per-policy sysfs nodes.
+/* Live read of effective CPU boost across global + per-policy + intel no_turbo.
  * Sets *known_out (when non-NULL) to true if at least one boost node exists. */
 bool hw_cpu_boost_read_live(const hw_state_t *hw, bool *known_out);
+
+/* True when a power-limit triple/pair is complete for `pl_n` (2 or 3). */
+static inline bool hw_pl_vals_valid(int pl_n, int p1, int p2, int p3)
+{
+    return p1 > 0 && p2 > 0 && (pl_n < 3 || p3 > 0);
+}
+
+/* Effective hardware ceiling (MHz) for `cpu_id`, falling back to hw->cpu_mhz_max. */
+int hw_cpu_max_mhz_for(const hw_state_t *hw, int cpu_id);
+/* Effective hardware floor (MHz) for `cpu_id`, falling back to hw->cpu_mhz_min. */
+int hw_cpu_min_mhz_for(const hw_state_t *hw, int cpu_id);
+
+/* Pure: resolve a group token ("0".."15", "ccd0", "p", "e", "lpe", "zen", "zenc")
+ * to its 0..hw->grp_n-1 index, or -1 if absent. Unit-tested. */
+int hw_grp_resolve(const hw_state_t *hw, const char *tok);
+/* Canonical short token for group g (e.g. "ccd0", "p", "e", "zen", "0"). */
+const char *hw_grp_token(const hw_state_t *hw, int g);
+/* Human-readable UI header label for group g (e.g. "CCD1", "P-CORES", "ZEN-C"). */
+const char *hw_grp_label(const hw_state_t *hw, int g);
 
 /* Pure physical-core lookups over hw->core_* (returns -1 / `cpu_id` when
  * hw->topo_odd or `core_n <= 0` or `cpu_id` is not part of a known core):
@@ -622,21 +698,48 @@ int hw_cpu_canonical(const hw_state_t *hw, int cpu_id);
 int hw_cpu_sibling(const hw_state_t *hw, int cpu_id);
 
 /* Pure topology fingerprint for snapshot `# topo:` headers and per-core
- * mismatch guards: e.g. "32t/16c/8+8", "20t/10c/6+4", "16t/8c/8",
- * "32t/16c/8+8/adj", "31t/16c/8+8@0-3,5-31", or "2t/odd@0,4".
+ * mismatch guards: e.g. "32t/16c/8+8", "24t/12c/4Z+8Zc", "20t/14c/6P+8E/adj",
+ * "22t/16c/6P+8E+2L/adj", "24t/24c/8P+16E", "31t/16c/8+8@0-3,5-31", or "2t/odd@0,4".
  * Empty ("") when hw->cpu_n <= 0. Unit-tested. */
 void hw_topology_fingerprint(const hw_state_t *hw, char *out, size_t n);
 
+/* Pure hybrid core classifier over physical cores. Unit-tested.
+ *   vendor      : HW_CPU_AMD / HW_CPU_INTEL / HW_CPU_UNKNOWN
+ *   core_cpu    : canonical primary thread id per physical core
+ *   core_max    : per-core max MHz (0 if unknown)
+ *   core_has_l3 : true if core exposes an L3 shared_cpu_list
+ *   p_cpus      : /sys/devices/cpu_core/cpus string (NULL/"" if absent)
+ *   e_cpus      : /sys/devices/cpu_atom/cpus string (NULL/"" if absent)
+ * Fills core_kind[0..core_n). */
+void hw_classify_cores(hw_cpu_vendor_t vendor, const int *core_cpu,
+                       const int *core_max, const bool *core_has_l3,
+                       int core_n, const char *p_cpus, const char *e_cpus,
+                       hw_core_kind_t *core_kind);
+
+/* Pure: assign canonical CLI tokens & UI labels to groups 0..grp_n-1. */
+void hw_grp_assign_names(hw_cpu_vendor_t vendor, const hw_core_kind_t *grp_kind,
+                         int grp_n, char grp_tok[][16], char grp_label[][16]);
+
 /* Pure physical-topology grouping over sysfs-style list strings.
- * ids[0..n) are the present cpus; sib[i]/l3[i] are that cpu's
- * thread_siblings_list / L3 shared_cpu_list (NULL or "" = unknown).
- * Fills core_cpu/core_sib/core_ccd and *ccd_n_out; sets *odd_out when a
- * core would have more than two present threads (caller falls back to a
- * per-cpu grid). Returns core_n (0 with *odd_out on failure). */
+ * ids[0..n) are present cpus; sib[i]/l3[i] are thread_siblings_list / L3
+ * shared_cpu_list; cpu_max_mhz (optional, indexed by real cpu id) + p_cpus/e_cpus
+ * feed hybrid classification; groups are formed by (core_kind, l3_domain).
+ * Returns core_n (0 with *odd_out on failure). */
+int hw_topology_group_ex(hw_cpu_vendor_t vendor,
+                         const int *ids, const char *const *sib,
+                         const char *const *l3, const int *cpu_max_mhz,
+                         int n, const char *p_cpus, const char *e_cpus,
+                         int *core_cpu, int *core_sib, int *core_grp,
+                         hw_core_kind_t *core_kind,
+                         hw_core_kind_t *grp_kind,
+                         char grp_tok[][16], char grp_label[][16],
+                         int *grp_n_out, bool *odd_out);
+
+/* Homogeneous convenience wrapper (legacy unit-test signature). */
 int hw_topology_group(const int *ids, const char *const *sib,
                       const char *const *l3, int n,
-                      int *core_cpu, int *core_sib, int *core_ccd,
-                      int *ccd_n_out, bool *odd_out);
+                      int *core_cpu, int *core_sib, int *core_grp,
+                      int *grp_n_out, bool *odd_out);
 
 /* Read topology sysfs (once, at init) into the hw->core_* fields. */
 void hw_topology_build(hw_state_t *hw);

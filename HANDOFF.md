@@ -5,7 +5,31 @@
 
 ---
 
-## Latest session — 2026-12-07 (Complete `5 Telemetry` revamp: `RAM`, `STORAGE`, `NET`, `THERMAL 7` hub & `POWER 8` + USB-C PD phantom-watt fix)
+## Latest session — 2026-12-08 (Intel CPU & Unified Hybrid Topology — Phase A + Clean `PL`/`group` Rename)
+
+**Antigravity / ASUS TUF A-series** — implemented **Phase A** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) across all 32 touched files (hardware read/write layers, CLI/JSON/CSV, all TUI views, man/README/completions/tmpfiles, unit tests, all 5 hermetic `CTRON_SYSFS_ROOT` profiles, and offline hybrid TUI smoke tests):
+
+- **Hardware read layer (`src/hw.h`, `src/hw_internal.h`, `src/hw_parse.c`, `src/hw.c`, `src/hw_sensors.c`):**
+  - Added `hw_cpu_vendor_t` (`vendor_id` → `amd`/`intel`/`unknown`), `hw_temp_src_t`, and cached `coretemp` reader (`Package id 0`, `TjMax` via `temp*_crit`, `temp*_max`, and rootless per-core temps matched strictly against raw `core_sysfs_id[i]`); `hw_read_cpu_temp()` re-probes once immediately on stale hwmon after suspend/resume.
+  - Added inverted `intel_pstate/no_turbo` support (`hw_eval_cpu_boost_ex()`), `HW_EPP_DEFAULT` / `HW_EPP_UNKNOWN` (`has_epp`), and `asus-armoury` 2-limit vs 3-limit detection with live `current_value` read-back (`> 5 W` stale guard).
+  - Implemented the unified hybrid topology engine: per-CPU `cpu_mhz_core_min/max[]`, `hw_classify_cores()` (`cpu_core`/`cpu_atom` masks + missing-L3 LP-E + ≥ 15 % max-clock gap for AMD Zen/Zen-c while preserving X3D V-Cache as `STD`), single `(core_kind, l3_domain)` grouping (`hw_topology_group_ex()`, `hw_grp_assign_names()`, `hw_grp_resolve()` matching canonical `grp_tok[]` without colliding with 1-based UI labels `CCD1`/`CCD2`), and v3 `hw_topology_fingerprint()`. Zero mutable static BSS in `hw*.o`.
+- **Control, commands, modes, settings & snapshots (`src/control.{h,c}`, `src/cmds.c`, `src/modes.{h,c}`, `src/settings.c`, `src/profile.{h,c}`):**
+  - Clean breaking renames: `ctrl_pl_*`, `MS_PL`, `pl` command (strict 2-vs-3 arity), `freq group <name|n> <mhz>`, `epp default`, `last_pl{1,2,3,_off}` in `settings.ini`, `pl_n`/`pl1..pl3` and symbolic `grp_tok[PROFILE_GRP_MAX][16]` in `.ctr` snapshots.
+  - Hybrid-aware per-CPU clamping in `ctrl_apply_cpu_ceilings()`, `ctrl_set_cpu_max_mhz_list()`, `profile_meta_from_hw()`, `profile_meta_compact()`, and `profile_cores_differ()` so stock uncapped hybrid CPUs export zero spurious E-core/Zen-c overrides and global `--freq <peak>` verifies cleanly without regressing AMD Quiet→Performance or boost-off checks.
+  - Intel `ctrl_set_cpu_boost()` writes inverted `intel_pstate/no_turbo`; AMD Tctl `ctrl_set_cpu_temp()` refuses cleanly on Intel until Phase B `TCC Offset`.
+- **CLI, JSON, CSV, TUI & docs (`src/main.c`, `src/ui/*`, `man/ctron.1`, `README.md`, `completions/*`, `contrib/ctron.tmpfiles.conf`):**
+  - Updated `--help`, `--doctor [--json]`, `--status [--json]`, and `--csv` (`cpu_pkg_mw`) to the vendor-neutral Phase A schema; updated all TUI views (`editor_corefreq.c`, `panel_workspace.c` hiding `PL3` when `pl_n == 2`, `panel_profiles.c`, `panel_telem_full.c`, `panel_settings.c`) for dynamic group/sensor/limit labels and 3-group Core Ultra layouts.
+  - Synced `man/ctron.1`, `README.md`, bash/zsh/fish completions, `contrib/ctron.tmpfiles.conf` (`intel_pstate/no_turbo`), and stabilized `scripts/completion_test.py` zsh `compinit` prompt synchronization.
+- **Tests & verification:**
+  - Added Phase A unit tests in `tests/test_hw_parse.c`, `tests/test_util_config.c`, `tests/test_snapshots.c`, all **5 hermetic `CTRON_SYSFS_ROOT` profiles** (`amd-dual-ccd`, `amd-strix-hybrid`, `amd-phoenix2-hybrid`, `intel-raptor-hybrid`, `intel-ultra-hybrid`) in `tests/test_sysfs_mock.c`, and `flow_offline_hybrid_tui` (Intel Raptor Lake 6P+8E + AMD Strix Point 4Z+8Zc) in `scripts/tui_smoke.py`.
+  - **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make` (0 warnings), `CFLAGS="-O1 -g -fsanitize=undefined,leak -fno-omit-frame-pointer" LDFLAGS="-fsanitize=undefined,leak" make test` (0 UB, 0 leaks, `core tests ok` + `test_daeboard ok`), `clang --analyze` across all 15 modified `.c` files (0 findings), `nm` zero mutable static BSS in `hw*.o` and zero `popen`/`pclose`/`system` in `build/ctron`, `make tuitest-offline` (19/19 flows, 78 checks), live `make tuitest` (18/18 flows, 76 checks), `make comptest` (bash/zsh/fish 64/64 each), `make check-version`, `make check-help`, `groff -man -Tutf8 -z -ww man/ctron.1` (0 warnings), and live `--doctor [--json]` / `--status [--json]` (valid JSON) all PASS.
+- **Next:** ready to commit Phase A when requested, then proceed to **Phase B** (`HW_PL_INTEL_RAPL` MSR+MMIO write, `energy_uj` watt telemetry, Intel `TCC Offset` `--cpu-temp`, `i915`/`xe` iGPU clocks, `contrib/` rules) or `v0.16.0` Phase 2C CI workflow.
+
+Signed: **Antigravity** — Intel CPU & unified hybrid topology Phase A + clean `PL`/`group` rename.
+
+---
+
+## Previous session — 2026-12-07 (Complete `5 Telemetry` revamp: `RAM`, `STORAGE`, `NET`, `THERMAL 7` hub & `POWER 8` + USB-C PD phantom-watt fix)
 
 **Antigravity / ASUS TUF A-series** — finished revamping all remaining `5 Telemetry` sections so every one of the 8 detail pages shares one unified, grouped visual hierarchy, repurposed the thin `FAN 7` slot into **`THERMAL 7`** (user-chosen whole-machine Thermal & Cooling Hub), and fixed a live phantom-watt bug in USB-C PD reporting:
 

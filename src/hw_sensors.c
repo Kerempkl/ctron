@@ -527,6 +527,9 @@ int hw_smu_limits_read_live(int *spl_w, int *sppt_w, int *fppt_w,
 
 void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
 {
+    if (hw->cpu_temp_src == HW_TEMP_CORETEMP || hw->cpu_vendor == HW_CPU_INTEL)
+        return;
+
     hw_cache_t *c = &hw->cache;
 
     hw->has_core_temp = false;
@@ -571,7 +574,7 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
     if (n <= 0) {
         c->smu_ver = 0; /* module unloaded or gone: re-probe later */
         hw->ryzen_smu_pm_ver = 0;
-        hw->smu_limits_live = false;
+        hw->pl_limits_live = false;
         c->smu_retry_ms = ut_mono_ms();
         return;
     }
@@ -589,14 +592,14 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
     hw->cpu_soc_mv = parsed.soc_mv;
 
     if (parsed.spl_w > 0 && parsed.sppt_w > 0 && parsed.fppt_w > 0) {
-        hw->ppt_spl = parsed.spl_w;
-        hw->ppt_sppt = parsed.sppt_w;
-        hw->ppt_fppt = parsed.fppt_w;
-        hw->smu_limits_live = true;
+        hw->pl1 = parsed.spl_w;
+        hw->pl2 = parsed.sppt_w;
+        hw->pl3 = parsed.fppt_w;
+        hw->pl_limits_live = true;
     }
     if (parsed.tctl_lim_c > 0) {
         hw->cpu_temp_lim = parsed.tctl_lim_c;
-        hw->smu_limits_live = true;
+        hw->pl_limits_live = true;
     }
 
     for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
@@ -866,7 +869,8 @@ static void read_telem_extras(hw_state_t *hw)
      * re-probed automatically if hwmon renumbers after suspend/resume. */
     hw->cpu_temp_ccd1 = hw->cpu_temp_ccd2 = -1;
     hw->cpu_temp_ccd1_mc = hw->cpu_temp_ccd2_mc = -1;
-    if (hw_cached_hwmon(hw->paths.k10temp, "k10temp", base, sizeof base) == 0) {
+    if (hw->cpu_temp_src == HW_TEMP_K10TEMP && hw->paths.cpu_temp[0]) {
+        snprintf(base, sizeof base, "%s", hw->paths.cpu_temp);
         if (strcmp(hw->cache.k10_ccd_base, base) != 0) {
             hw->cache.k10_ccd_ch[0] = hw->cache.k10_ccd_ch[1] = -1;
             int found = 0;
@@ -1054,6 +1058,152 @@ static void read_telem_extras(hw_state_t *hw)
     hw_read_ryzen_smu_core_temps(hw);
 }
 
+/* ---- CPU temperature reader (k10temp or coretemp) --------------------- */
+
+static void coretemp_scan_labels(hw_state_t *hw, const char *base)
+{
+    hw_cache_t *c = &hw->cache;
+    c->coretemp_pkg_ch = -1;
+    c->coretemp_core_n = 0;
+    snprintf(c->coretemp_base, sizeof c->coretemp_base, "%s", base);
+
+    char pat[340], gpat[640];
+    if (ut_path_join(pat, sizeof pat, base, "temp*_label") != 0)
+        return;
+    const char *gp = ut_sys_path(pat, gpat, sizeof gpat);
+    glob_t g;
+    if (!gp || glob(gp, GLOB_NOSORT, NULL, &g) != 0)
+        return;
+
+    int best_pkg_id = -1;
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+        const char *bn = strrchr(canon, '/');
+        bn = bn ? bn + 1 : canon;
+        int ch = -1;
+        if (sscanf(bn, "temp%d_label", &ch) != 1 || ch <= 0)
+            continue;
+        char lbl[48] = {0};
+        if (ut_read_file(canon, lbl, sizeof lbl) != 0)
+            continue;
+        int id = -1;
+        int kind = hw_parse_coretemp_label(lbl, &id);
+        if (kind == 0) {
+            /* Prefer Package id 0; else first seen package */
+            if (c->coretemp_pkg_ch < 0 || (id == 0 && best_pkg_id != 0)) {
+                c->coretemp_pkg_ch = ch;
+                best_pkg_id = id;
+            }
+        } else if (kind == 1 && id >= 0 && c->coretemp_core_n < HW_CPU_MAX) {
+            c->coretemp_core_id[c->coretemp_core_n] = id;
+            c->coretemp_core_ch[c->coretemp_core_n] = ch;
+            c->coretemp_core_n++;
+        }
+    }
+    globfree(&g);
+}
+
+void hw_read_cpu_temp(hw_state_t *hw)
+{
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (!hw->paths.cpu_temp[0]) {
+            hw->cpu_temp_src = HW_TEMP_NONE;
+            const char *first  = hw->cpu_vendor == HW_CPU_INTEL ? "coretemp" : "k10temp";
+            const char *second = hw->cpu_vendor == HW_CPU_INTEL ? "k10temp"  : "coretemp";
+            if (hw_hwmon_path(first, hw->paths.cpu_temp,
+                              sizeof hw->paths.cpu_temp) == 0) {
+                hw->cpu_temp_src = strcmp(first, "coretemp") == 0
+                                       ? HW_TEMP_CORETEMP : HW_TEMP_K10TEMP;
+            } else if (hw_hwmon_path(second, hw->paths.cpu_temp,
+                                     sizeof hw->paths.cpu_temp) == 0) {
+                hw->cpu_temp_src = strcmp(second, "coretemp") == 0
+                                       ? HW_TEMP_CORETEMP : HW_TEMP_K10TEMP;
+            }
+        }
+
+        if (hw->cpu_temp_src == HW_TEMP_NONE || !hw->paths.cpu_temp[0]) {
+            hw->cpu_temp = -1;
+            hw->cpu_temp_mc = -1;
+            return;
+        }
+
+        if (hw->cpu_temp_src == HW_TEMP_K10TEMP) {
+            char q[320];
+            if (ut_path_join(q, sizeof q, hw->paths.cpu_temp, "temp1_input") == 0) {
+                int t = ut_read_int(q);
+                if (t > 0 && t < 150000) {
+                    hw->cpu_temp = t / 1000;
+                    hw->cpu_temp_mc = t;
+                    return;
+                }
+            }
+            hw->cpu_temp = -1;
+            hw->cpu_temp_mc = -1;
+            hw->paths.cpu_temp[0] = '\0';
+            hw->cpu_temp_src = HW_TEMP_NONE;
+            continue; /* stale hwmon after suspend/resume: re-probe once */
+        }
+
+        /* HW_TEMP_CORETEMP: cached temp*_label channel map + rootless per-core
+         * temps strictly matched via raw hw->core_sysfs_id[i] (never core_phys[]). */
+        const char *base = hw->paths.cpu_temp;
+        if (strcmp(hw->cache.coretemp_base, base) != 0)
+            coretemp_scan_labels(hw, base);
+
+        hw->cpu_temp = -1;
+        hw->cpu_temp_mc = -1;
+        hw->cpu_tjmax_c = -1;
+        hw->cpu_temp_max_c = -1;
+
+        long v = -1;
+        bool pkg_ok = false;
+        if (hw->cache.coretemp_pkg_ch > 0) {
+            char leaf[32];
+            snprintf(leaf, sizeof leaf, "temp%d_input", hw->cache.coretemp_pkg_ch);
+            if (hwmon_read_int(base, leaf, &v) == 0 && v > 0 && v < 150000) {
+                hw->cpu_temp = (int)(v / 1000);
+                hw->cpu_temp_mc = (int)v;
+                pkg_ok = true;
+            }
+            snprintf(leaf, sizeof leaf, "temp%d_crit", hw->cache.coretemp_pkg_ch);
+            if (hwmon_read_int(base, leaf, &v) == 0 && v > 0 && v < 150000)
+                hw->cpu_tjmax_c = (int)((v + 500) / 1000);
+            snprintf(leaf, sizeof leaf, "temp%d_max", hw->cache.coretemp_pkg_ch);
+            if (hwmon_read_int(base, leaf, &v) == 0 && v > 0 && v < 150000)
+                hw->cpu_temp_max_c = (int)((v + 500) / 1000);
+        }
+
+        hw->has_core_temp = false;
+        for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++)
+            hw->core_temp_mc[i] = -1;
+        for (int j = 0; j < hw->cache.coretemp_core_n; j++) {
+            int cid = hw->cache.coretemp_core_id[j];
+            int ch  = hw->cache.coretemp_core_ch[j];
+            int match = -1;
+            for (int i = 0; i < hw->core_n && i < HW_CPU_MAX; i++) {
+                if (hw->core_sysfs_id[i] == cid) {
+                    match = i;
+                    break;
+                }
+            }
+            if (match < 0)
+                continue;
+            char leaf[32];
+            snprintf(leaf, sizeof leaf, "temp%d_input", ch);
+            if (hwmon_read_int(base, leaf, &v) == 0 && v > 0 && v < 150000) {
+                hw->core_temp_mc[match] = (int)v;
+                hw->has_core_temp = true;
+            }
+        }
+
+        if (pkg_ok || hw->has_core_temp)
+            return;
+        hw->paths.cpu_temp[0] = '\0';
+        hw->cache.coretemp_base[0] = '\0';
+        hw->cpu_temp_src = HW_TEMP_NONE;
+    }
+}
+
 /* ---- fast poll -------------------------------------------------------- */
 
 void hw_refresh_fast(hw_state_t *hw)
@@ -1065,18 +1215,7 @@ void hw_refresh_fast(hw_state_t *hw)
                             ut_mono_ms() - hw->cache.sweep_last_full_ms >=
                                 HW_SWEEP_STATIC_MS);
 
-    if (hw_cached_hwmon(hw->paths.k10temp, "k10temp", p, sizeof(p)) == 0 &&
-        ut_path_join(q, sizeof(q), p, "temp1_input") == 0) {
-        int t = ut_read_int(q);
-        if (t > 0 && t < 150000) {
-            hw->cpu_temp = t / 1000;
-            hw->cpu_temp_mc = t;
-        } else {
-            hw->cpu_temp = -1;
-            hw->cpu_temp_mc = -1;
-            hw->paths.k10temp[0] = '\0';   /* path gone: re-probe */
-        }
-    }
+    hw_read_cpu_temp(hw);
 
     int cur = ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq");
     if (cur > 0)

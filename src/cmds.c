@@ -17,7 +17,7 @@ int cmd_is_key(const char *key)
 {
     static const char *const keys[] = {
         "profile", "ac-profile", "battery-profile", "epp", "freq", "hz",
-        "battery", "battery-oneshot", "ppt", "cpu-temp", "nv-boost", "nv-temp",
+        "battery", "battery-oneshot", "pl", "cpu-temp", "nv-boost", "nv-temp",
         "gpu-clock", "panel-od", "cpu-boost", "kbd", "aura", "fan",
         "fan-curve", "fan-write", NULL
     };
@@ -50,39 +50,67 @@ static void errf(char *err, size_t errn, const char *fmt, ...)
     va_end(ap);
 }
 
-/* PPT token: Q45 | B60 | P80 | off | on | spl,sppt,fppt */
-static int cmd_ppt(hw_state_t *hw, const char *val, bool dry,
-                   char *err, size_t errn)
+/* Power limit token: Q45 | B60 | P80 | off | on | pl1,pl2[,pl3] */
+static int cmd_pl(hw_state_t *hw, const char *val, bool dry,
+                  char *err, size_t errn)
 {
+    int n = (hw->pl_n == 2) ? 2 : 3;
     if (!strcasecmp(val, "Q45"))
-        return dry ? 0 : ctrl_set_ppt(hw, 45, 55, 55);
+        return dry ? 0 : ctrl_set_pl(hw, 45, 55, n == 2 ? 0 : 55);
     if (!strcasecmp(val, "B60"))
-        return dry ? 0 : ctrl_set_ppt(hw, 60, 75, 75);
+        return dry ? 0 : ctrl_set_pl(hw, 60, 75, n == 2 ? 0 : 75);
     if (!strcasecmp(val, "P80"))
-        return dry ? 0 : ctrl_set_ppt(hw, 80, 80, 80);
+        return dry ? 0 : ctrl_set_pl(hw, 80, 80, n == 2 ? 0 : 80);
     if (!strcasecmp(val, "off")) {
         int smin, smax, pmin, pmax, fmin, fmax;
-        if (!ctrl_ppt_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
-            errf(err, errn, "ppt off: BIOS exposes no safe maxima (set explicit SPL,SPPT,FPPT)");
+        if (!ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
+            errf(err, errn, "pl off: BIOS exposes no safe maxima (set explicit %s)",
+                 n == 2 ? "PL1,PL2" : "PL1,PL2,PL3");
             return -1;
         }
-        return dry ? 0 : ctrl_ppt_off(hw);
+        return dry ? 0 : ctrl_pl_off(hw);
     }
     if (!strcasecmp(val, "on")) {
         /* same verdict for --dry-run and the real write: "on" can only
          * restore limits ctron itself applied earlier this boot */
-        if (hw->ppt_saved_spl <= 0 && hw->ppt_saved_sppt <= 0 &&
-            hw->ppt_saved_fppt <= 0) {
-            errf(err, errn, "ppt on: nothing to restore (no limits applied "
-                            "this boot — set Q45/B60/P80 or spl,sppt,fppt)");
+        if (hw->pl_saved_1 <= 0 && hw->pl_saved_2 <= 0 &&
+            (n == 2 || hw->pl_saved_3 <= 0)) {
+            errf(err, errn, "pl on: nothing to restore (no limits applied "
+                            "this boot — set Q45/B60/P80 or %s)",
+                 n == 2 ? "pl1,pl2" : "pl1,pl2,pl3");
             return -1;
         }
-        return dry ? 0 : ctrl_ppt_restore(hw);
+        return dry ? 0 : ctrl_pl_restore(hw);
     }
-    int a, b, c;
-    if (sscanf(val, "%d,%d,%d", &a, &b, &c) == 3)
-        return dry ? 0 : ctrl_set_ppt(hw, a, b, c);
-    errf(err, errn, "ppt: expected Q45|B60|P80|off|on or spl,sppt,fppt");
+    int a = 0, b = 0, c = 0;
+    char extra[8] = {0};
+    int got3 = sscanf(val, " %d , %d , %d %7s", &a, &b, &c, extra);
+    if (got3 == 3) {
+        if (n == 2) {
+            errf(err, errn, "pl: this platform uses 2 limits (PL1,PL2), got 3");
+            return -1;
+        }
+        if (a <= 0 || b <= 0 || c <= 0) {
+            errf(err, errn, "pl: watt values must be positive");
+            return -1;
+        }
+        return dry ? 0 : ctrl_set_pl(hw, a, b, c);
+    }
+    if (got3 == 2 && strchr(val, ',') && !strchr(strchr(val, ',') + 1, ',')) {
+        if (sscanf(val, " %d , %d %7s", &a, &b, extra) == 2) {
+            if (n != 2) {
+                errf(err, errn, "pl: this platform uses 3 limits (PL1,PL2,PL3), got 2");
+                return -1;
+            }
+            if (a <= 0 || b <= 0) {
+                errf(err, errn, "pl: watt values must be positive");
+                return -1;
+            }
+            return dry ? 0 : ctrl_set_pl(hw, a, b, 0);
+        }
+    }
+    errf(err, errn, "pl: expected Q45|B60|P80|off|on or %s",
+         n == 2 ? "pl1,pl2" : "pl1,pl2,pl3");
     return -1;
 }
 
@@ -200,7 +228,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
     if (!strcasecmp(key, "epp")) {
         int e = hw_epp_from_name(val);
         if (e < 0) {
-            errf(err, errn, "epp: power|balance_power|balance_performance|performance");
+            errf(err, errn, "epp: power|balance_power|balance_performance|performance|default");
             return -1;
         }
         return dry ? 0 : ctrl_set_epp(hw, (hw_epp_t)e);
@@ -228,29 +256,30 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
                 ids[nids++] = sib;
             return ctrl_set_cpu_max_mhz_list(hw, ids, nids, mhz);
         }
-        if (!strncasecmp(val, "ccd", 3) &&
-            (val[3] == ' ' || val[3] == '\t' || val[3] == '\0')) {
-            int ccd;
-            if (sscanf(val + 3, " %d %d %7s", &ccd, &mhz, extra) != 2 ||
+        if (!strncasecmp(val, "group", 5) &&
+            (val[5] == ' ' || val[5] == '\t' || val[5] == '\0')) {
+            char gtok[32] = {0};
+            if (sscanf(val + 5, " %31s %d %7s", gtok, &mhz, extra) != 2 ||
                 mhz < 100 || mhz > 10000) {
-                errf(err, errn, "freq: ccd <0..%d> <100..10000 MHz>",
-                     hw->ccd_n > 0 ? hw->ccd_n - 1 : 0);
+                errf(err, errn, "freq: group <name|0..%d> <100..10000 MHz>",
+                     hw->grp_n > 0 ? hw->grp_n - 1 : 0);
                 return -1;
             }
-            if (hw->topo_odd || hw->ccd_n <= 0) {
-                errf(err, errn, "freq: ccd %d unavailable (topology unknown)",
-                     ccd);
+            if (hw->topo_odd || hw->grp_n <= 0) {
+                errf(err, errn, "freq: group '%s' unavailable (topology unknown)",
+                     gtok);
                 return -1;
             }
-            if (ccd < 0 || ccd >= hw->ccd_n) {
-                errf(err, errn, "freq: ccd %d (CCD%d) not present (live 0..%d)",
-                     ccd, ccd + 1, hw->ccd_n - 1);
+            int g = hw_grp_resolve(hw, gtok);
+            if (g < 0 || g >= hw->grp_n) {
+                errf(err, errn, "freq: group '%s' not present on this CPU",
+                     gtok);
                 return -1;
             }
             int ids[HW_CPU_MAX];
             int nids = 0;
             for (int k = 0; k < hw->core_n && k < HW_CPU_MAX; k++) {
-                if (hw->core_ccd[k] != ccd)
+                if (hw->core_grp[k] != g)
                     continue;
                 int a = hw->core_cpu[k], b = hw->core_sib[k];
                 if (hw_cpu_present(hw, a) && nids < HW_CPU_MAX)
@@ -259,14 +288,14 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
                     ids[nids++] = b;
             }
             if (nids == 0) {
-                errf(err, errn, "freq: ccd %d has no present cores", ccd);
+                errf(err, errn, "freq: group '%s' has no present cores", gtok);
                 return -1;
             }
             return dry ? 0 : ctrl_set_cpu_max_mhz_list(hw, ids, nids, mhz);
         }
         if (sscanf(val, " %d %7s", &mhz, extra) != 1 ||
             mhz < 100 || mhz > 10000) {
-            errf(err, errn, "freq: <MHz> | core <id> <MHz> | ccd <n> <MHz>");
+            errf(err, errn, "freq: <MHz> | core <id> <MHz> | group <name|n> <MHz>");
             return -1;
         }
         return dry ? 0 : ctrl_set_cpu_max_mhz(hw, mhz);
@@ -283,8 +312,8 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
     }
     if (!strcasecmp(key, "battery-oneshot"))
         return dry ? 0 : ctrl_battery_oneshot();
-    if (!strcasecmp(key, "ppt"))
-        return cmd_ppt(hw, val, dry, err, errn);
+    if (!strcasecmp(key, "pl"))
+        return cmd_pl(hw, val, dry, err, errn);
     if (ut_ascii_ieq(key, "cpu-temp")) {
         if (ut_ascii_ieq(val, "off") || ut_ascii_ieq(val, "reset"))
             return dry ? 0 : ctrl_set_cpu_temp(hw, CTRL_CPU_TEMP_MAX);

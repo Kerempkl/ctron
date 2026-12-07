@@ -8,7 +8,7 @@
 
 /* User modes ("CLI shortcuts"). Stored in modes.ini as
  *   [turbo]
- *   steps = profile performance, ppt P80, fan cool, hz max
+ *   steps = profile performance, pl P80, fan cool, hz max
  * and applied step-by-step through the shared command table. */
 
 #define MODES_MAX     32
@@ -55,7 +55,7 @@ bool mode_steps_ok(const char *steps);
 enum {
     MS_PROFILE = 1 << 0,
     MS_EPP     = 1 << 1,
-    MS_PPT     = 1 << 2,   /* the SPL/SPPT/FPPT triple as one unit */
+    MS_PL      = 1 << 2,   /* the PL1/PL2[/PL3] power limits as one unit */
     MS_HZ      = 1 << 3,
     MS_BAT     = 1 << 4,
     MS_KBD     = 1 << 5,
@@ -73,7 +73,7 @@ enum {
 /* values of the tracked fields at apply time */
 typedef struct {
     int profile, epp;
-    int spl, sppt, fppt;
+    int pl1, pl2, pl3;
     int hz, bat, kbd;
     int boost, od;             /* 0/1 */
     int nvb, nvt, mhz, gclock, cputemp;
@@ -94,7 +94,7 @@ int mode_drift_count(const hw_state_t *hw, unsigned mask,
                      const mode_snap_t *snap);
 
 /* Split a step list on commas that begin a new command. Commas inside
- * values (ppt 45,55,55 and fan-curve csv) stay in the step. Returns
+ * values (pl 45,55,55 and fan-curve csv) stay in the step. Returns
  * the number of steps. `out` may be NULL to count only. Each row of
  * `out` is MODE_STEPS_MAX bytes. */
 int mode_split_steps(const char *steps, char (*out)[MODE_STEPS_MAX], int max);

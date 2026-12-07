@@ -242,8 +242,8 @@ int settings_load(hw_state_t *hw)
 
     char ct[128] = {0}, cp[128] = {0}, gt[128] = {0}, gp[128] = {0};
     char saved_boot[SETTINGS_BOOT_ID_MAX] = {0};
-    int last_spl = -1, last_sppt = -1, last_fppt = -1;
-    int last_ppt_off = -1, last_gpu = -1, last_cputemp = -1;
+    int last_pl1 = -1, last_pl2 = -1, last_pl3 = -1;
+    int last_pl_off = -1, last_gpu = -1, last_cputemp = -1;
     char line[256];
     int r;
     while ((r = ut_fgets_full(line, sizeof(line), f)) != 0) {
@@ -290,20 +290,20 @@ int settings_load(hw_state_t *hw)
             }
         } else if (!strcmp(key, "last_boot_id")) {
             snprintf(saved_boot, sizeof(saved_boot), "%s", val);
-        } else if (!strcmp(key, "last_ppt_spl")) {
+        } else if (!strcmp(key, "last_pl1")) {
             int v = atoi(val);
             if (v >= 1 && v <= 500)
-                last_spl = v;
-        } else if (!strcmp(key, "last_ppt_sppt")) {
+                last_pl1 = v;
+        } else if (!strcmp(key, "last_pl2")) {
             int v = atoi(val);
             if (v >= 1 && v <= 500)
-                last_sppt = v;
-        } else if (!strcmp(key, "last_ppt_fppt")) {
+                last_pl2 = v;
+        } else if (!strcmp(key, "last_pl3")) {
             int v = atoi(val);
             if (v >= 1 && v <= 500)
-                last_fppt = v;
-        } else if (!strcmp(key, "last_ppt_off")) {
-            last_ppt_off = (atoi(val) != 0) ? 1 : 0;
+                last_pl3 = v;
+        } else if (!strcmp(key, "last_pl_off")) {
+            last_pl_off = (atoi(val) != 0) ? 1 : 0;
         } else if (!strcmp(key, "last_gpu_clock")) {
             int v = atoi(val);
             if (v == 0 || (v >= 200 && v <= 8192))
@@ -340,27 +340,28 @@ int settings_load(hw_state_t *hw)
             fan_from_csv(&hw->fan_gpu, gt, gp);
     }
 
-    /* Restore same-boot memory for write-only PPT and NVIDIA GPU clock lock
-     * ONLY when the kernel boot_id matches. After a reboot the SMU/driver
+    /* Restore same-boot memory for write-only power limits and NVIDIA GPU clock
+     * lock ONLY when the kernel boot_id matches. After a reboot the SMU/driver
      * resets both, so mismatched boot_id entries are silently ignored. */
     char cur_boot[SETTINGS_BOOT_ID_MAX] = {0};
     if (saved_boot[0] && settings_boot_id(cur_boot, sizeof(cur_boot)) == 0 &&
         !strcmp(saved_boot, cur_boot)) {
-        if (last_ppt_off == 1) {
-            hw->ppt_off = true;
-            hw->ppt_set_valid = true;
-            hw->ppt_set_off = true;
-            if (last_spl > 0 && last_sppt > 0 && last_fppt > 0) {
-                hw->ppt_set_spl = last_spl;
-                hw->ppt_set_sppt = last_sppt;
-                hw->ppt_set_fppt = last_fppt;
+        bool pl_ok = hw_pl_vals_valid(hw->pl_n, last_pl1, last_pl2, last_pl3);
+        if (last_pl_off == 1) {
+            hw->pl_off = true;
+            hw->pl_set_valid = true;
+            hw->pl_set_off = true;
+            if (pl_ok) {
+                hw->pl_set_1 = last_pl1;
+                hw->pl_set_2 = last_pl2;
+                hw->pl_set_3 = (hw->pl_n == 2) ? -1 : last_pl3;
             }
-        } else if (last_spl > 0 && last_sppt > 0 && last_fppt > 0) {
-            hw->ppt_set_valid = true;
-            hw->ppt_set_off = false;
-            hw->ppt_set_spl = last_spl;
-            hw->ppt_set_sppt = last_sppt;
-            hw->ppt_set_fppt = last_fppt;
+        } else if (pl_ok) {
+            hw->pl_set_valid = true;
+            hw->pl_set_off = false;
+            hw->pl_set_1 = last_pl1;
+            hw->pl_set_2 = last_pl2;
+            hw->pl_set_3 = (hw->pl_n == 2) ? -1 : last_pl3;
         }
         if (last_gpu >= 200 && hw->gpu_clock_lock <= 0) {
             hw->gpu_clock_lock = last_gpu;
@@ -395,13 +396,14 @@ int settings_save(const hw_state_t *hw)
         char cur_boot[SETTINGS_BOOT_ID_MAX] = {0};
         if (settings_boot_id(cur_boot, sizeof(cur_boot)) == 0 && cur_boot[0]) {
             fprintf(f, "last_boot_id = %s\n", cur_boot);
-            if (hw->ppt_set_valid) {
-                fprintf(f, "last_ppt_spl = %d\n", hw->ppt_set_spl);
-                fprintf(f, "last_ppt_sppt = %d\n", hw->ppt_set_sppt);
-                fprintf(f, "last_ppt_fppt = %d\n", hw->ppt_set_fppt);
-                fprintf(f, "last_ppt_off = %d\n", hw->ppt_set_off ? 1 : 0);
-            } else if (hw->ppt_off) {
-                fprintf(f, "last_ppt_off = 1\n");
+            if (hw->pl_set_valid) {
+                fprintf(f, "last_pl1 = %d\n", hw->pl_set_1);
+                fprintf(f, "last_pl2 = %d\n", hw->pl_set_2);
+                if (hw->pl_n != 2 && hw->pl_set_3 > 0)
+                    fprintf(f, "last_pl3 = %d\n", hw->pl_set_3);
+                fprintf(f, "last_pl_off = %d\n", hw->pl_set_off ? 1 : 0);
+            } else if (hw->pl_off) {
+                fprintf(f, "last_pl_off = 1\n");
             }
             if (hw->gpu_clock_lock > 0)
                 fprintf(f, "last_gpu_clock = %d\n", hw->gpu_clock_lock);
