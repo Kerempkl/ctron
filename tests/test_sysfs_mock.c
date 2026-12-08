@@ -1037,8 +1037,19 @@ static void check_mock_sysfs_control_and_cmds(void)
     hw_state_t hw;
     hw_init(&hw);
     hw_refresh_live(&hw);
-    CHECK(hw.pl_mode == HW_PL_ARMOURY && hw.pl_n == 3,
-          "mock_wr: armoury 3-limit PL mode detected");
+    CHECK(hw.pl_mode == HW_PL_ARMOURY && hw.pl_n == 3 && hw.pl_limits_live,
+          "mock_wr: armoury 3-limit PL mode detected with live read-back");
+
+    /* AMD armoury + ryzen_smu MP1 coexistence: ctrl_has_ryzen_smu_tctl must
+     * still detect ryzen_smu even when PL uses asus-armoury! */
+    mock_write_str(root, "/sys/kernel/ryzen_smu_drv/codename", "20\n");
+    mock_write_str(root, "/sys/kernel/ryzen_smu_drv/mp1_if_version", "2\n");
+    mock_write_str(root, "/sys/kernel/ryzen_smu_drv/mp1_smu_cmd", "\x00\x00\x00\x00");
+    mock_write_str(root, "/sys/kernel/ryzen_smu_drv/smu_args", "\x00\x00\x00\x00");
+    hw.smu_codename = 20;
+    hw.smu_mp1_ver = 2;
+    CHECK(ctrl_has_ryzen_smu_tctl(&hw),
+          "mock_wr: ctrl_has_ryzen_smu_tctl true when armoury + ryzen_smu coexist");
 
     /* 1. Direct control.c write + read-back chain across all sysfs domains */
     char buf[128] = {0};
@@ -1449,8 +1460,19 @@ static void check_mock_hybrid_profiles(void)
             CHECK(hw.has_epp && hw.epp == HW_EPP_DEFAULT && hw.cpu_boost,
                   "raptor: epp=default + intel_pstate/no_turbo=0 -> boost on");
             CHECK(hw.pl_mode == HW_PL_ARMOURY && hw.pl_n == 2 &&
+                  hw.pl_limits_live &&
                   hw.pl1 == 55 && hw.pl2 == 80 && hw.pl3 == -1,
-                  "raptor: 2-limit armoury PL1/PL2 read cleanly");
+                  "raptor: 2-limit armoury PL1/PL2 sets pl_limits_live=true");
+
+            /* Stale armoury cache (<= 5 W) clears pl_limits_live honestly */
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "5\n");
+            hw_refresh_live(&hw);
+            CHECK(!hw.pl_limits_live && hw.pl1 == -1,
+                  "raptor: stale armoury current_value (5 W) clears pl_limits_live");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "55\n");
+            hw_refresh_live(&hw);
+            CHECK(hw.pl_limits_live && hw.pl1 == 55 && hw.pl2 == 80,
+                  "raptor: fresh armoury current_value restores pl_limits_live=true");
 
             /* Intel boost write via intel_pstate/no_turbo */
             CHECK(ctrl_set_cpu_boost(&hw, false) == 0 && !hw.cpu_boost &&
@@ -1475,17 +1497,20 @@ static void check_mock_hybrid_profiles(void)
                   ut_read_int("/sys/devices/system/cpu/cpu19/cpufreq/scaling_max_freq") == 3000000,
                   "raptor: freq group e 3000 caps E-cores only");
 
-            /* 2-limit PL write & off; Intel cpu-temp refused honestly */
+            /* 2-limit PL write & off; Intel cpu-temp refused in BOTH dry-run and live */
             CHECK(cmd_run(&hw, "pl", "45,65", err, sizeof err) == 0 &&
+                  hw.pl_limits_live && hw.pl1 == 45 && hw.pl2 == 65 &&
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 45 &&
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 65,
-                  "raptor: 2-limit pl 45,65 writes armoury PL1/PL2");
+                  "raptor: 2-limit pl 45,65 writes & read-back verifies armoury PL1/PL2");
             CHECK(ctrl_pl_off(&hw) == 0 && hw.pl_off &&
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 95 &&
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 115,
                   "raptor: ctrl_pl_off writes 2-limit BIOS maxima");
-            CHECK(ctrl_set_cpu_temp(&hw, 85) != 0,
-                  "raptor: AMD Tctl cpu-temp write honestly refused on Intel");
+            CHECK(cmd_validate(&hw, "cpu-temp", "85", err, sizeof err) != 0 &&
+                  cmd_validate(&hw, "cpu-temp", "off", err, sizeof err) != 0 &&
+                  ctrl_set_cpu_temp(&hw, 85) != 0 && !ctrl_has_ryzen_smu_tctl(&hw),
+                  "raptor: AMD Tctl cpu-temp refused identically in dry-run and live on Intel");
 
             unsetenv("CTRON_SYSFS_ROOT");
             mock_rm_rf(root);

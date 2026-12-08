@@ -1296,6 +1296,36 @@ static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
     }
 }
 
+static int armoury_read_w(const char *attr)
+{
+    char buf[32] = {0};
+    if (hw_armoury_read(attr, buf, sizeof buf) != 0)
+        return -1;
+    int v = atoi(buf);
+    return v > 5 ? v : -1;
+}
+
+/* Read-back verification for asus-armoury writes (Rule 4):
+ *  +1 = live current_value matches within ±1 W
+ *   0 = unreadable or stale cache (<= 5 W) — unverifiable, not a hard fail
+ *  -1 = firmware returned a different valid watt value (clamped/ignored) */
+static int armoury_verify_pl(int n, int pl1, int pl2, int pl3,
+                             int *l1_out, int *l2_out, int *l3_out)
+{
+    int l1 = armoury_read_w("ppt_pl1_spl");
+    int l2 = armoury_read_w("ppt_pl2_sppt");
+    int l3 = (n >= 3) ? armoury_read_w("ppt_pl3_fppt") : -1;
+    if (l1_out) *l1_out = l1;
+    if (l2_out) *l2_out = l2;
+    if (l3_out) *l3_out = l3;
+    if (!hw_pl_vals_valid(n, l1, l2, l3))
+        return 0;
+    if (abs(l1 - pl1) <= 1 && abs(l2 - pl2) <= 1 &&
+        (n == 2 || abs(l3 - pl3) <= 1))
+        return 1;
+    return -1;
+}
+
 static void pl_log_ok(const hw_state_t *hw, int pl1, int pl2, int pl3,
                       bool verified)
 {
@@ -1307,7 +1337,7 @@ static void pl_log_ok(const hw_state_t *hw, int pl1, int pl2, int pl3,
 
     switch (hw->pl_mode) {
     case HW_PL_ARMOURY:
-        ut_log("pl: %s via armoury", wbuf);
+        ut_log("pl: %s via armoury%s", wbuf, verified ? " (verified)" : "");
         break;
     case HW_PL_RYZEN_SMU:
         if (verified)
@@ -1387,18 +1417,25 @@ int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)
     if (rc == 0) {
         int ls = -1, lp = -1, lf = -1;
         int vrc = 0;
-        if (hw->cpu_vendor != HW_CPU_INTEL &&
-            (hw->pl_mode == HW_PL_RYZEN_SMU || hw->pl_mode == HW_PL_RYZENADJ))
+        if (hw->pl_mode == HW_PL_ARMOURY)
+            vrc = armoury_verify_pl(n, pl1, pl2, pl3, &ls, &lp, &lf);
+        else if (hw->cpu_vendor != HW_CPU_INTEL &&
+                 (hw->pl_mode == HW_PL_RYZEN_SMU || hw->pl_mode == HW_PL_RYZENADJ))
             vrc = smu_verify_ppt(pl1, pl2, pl3, &ls, &lp, &lf);
         if (vrc < 0) {
-            if (ls > 0 && lp > 0 && lf > 0) {
+            if (hw_pl_vals_valid(n, ls, lp, lf)) {
                 hw->pl1 = ls;
                 hw->pl2 = lp;
-                hw->pl3 = lf;
+                hw->pl3 = (n == 2) ? -1 : lf;
                 hw->pl_limits_live = true;
             }
-            ut_log("pl: %d/%d/%d W verify FAILED (SMU live %d/%d/%d W)",
-                   pl1, pl2, pl3, ls, lp, lf);
+            const char *src = (hw->pl_mode == HW_PL_ARMOURY) ? "armoury" : "SMU";
+            if (n == 2)
+                ut_log("pl: %d/%d W verify FAILED (%s live %d/%d W)",
+                       pl1, pl2, src, ls, lp);
+            else
+                ut_log("pl: %d/%d/%d W verify FAILED (%s live %d/%d/%d W)",
+                       pl1, pl2, pl3, src, ls, lp, lf);
             return -1;
         }
         hw->pl1 = (vrc > 0 && ls > 0) ? ls : pl1;
@@ -1423,13 +1460,23 @@ int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)
     return rc;
 }
 
+bool ctrl_has_ryzen_smu_tctl(const hw_state_t *hw)
+{
+    unsigned op_tctl = 0;
+    if (!hw || hw->cpu_vendor != HW_CPU_AMD)
+        return false;
+    return ut_path_exists(RYZEN_SMU_MP1) &&
+           ut_path_exists(RYZEN_SMU_ARGS) &&
+           hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
+                                NULL, NULL, NULL, &op_tctl) == 0;
+}
+
 static int tctl_write(hw_state_t *hw, int celsius)
 {
     if (hw->cpu_vendor == HW_CPU_INTEL)
         return -1;
     unsigned op_tctl = 0;
-    bool have_smu = ut_path_exists(RYZEN_SMU_MP1) &&
-                    ut_path_exists(RYZEN_SMU_ARGS) &&
+    bool have_smu = ctrl_has_ryzen_smu_tctl(hw) &&
                     hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
                                          NULL, NULL, NULL, &op_tctl) == 0;
     if (have_smu && smu_mp1_send_direct(op_tctl, (unsigned)celsius) == 0)

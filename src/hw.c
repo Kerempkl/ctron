@@ -200,6 +200,32 @@ static int pl_from_armoury(const char *attr)
     return v > 5 ? v : -1;
 }
 
+static void hw_read_sysfs_pl(hw_state_t *hw)
+{
+    if (hw->pl_mode == HW_PL_ARMOURY) {
+        int a1 = pl_from_armoury("ppt_pl1_spl");
+        int a2 = pl_from_armoury("ppt_pl2_sppt");
+        int a3 = hw->pl_n >= 3 ? pl_from_armoury("ppt_pl3_fppt") : -1;
+        if (hw_pl_vals_valid(hw->pl_n, a1, a2, a3)) {
+            hw->pl1 = a1;
+            hw->pl2 = a2;
+            hw->pl3 = a3;
+            hw->pl_limits_live = true;
+        } else if (hw->ryzen_smu_pm_ver == 0) {
+            hw->pl1 = a1;
+            hw->pl2 = a2;
+            hw->pl3 = a3;
+            hw->pl_limits_live = false;
+        }
+        return;
+    }
+    if (!hw->pl_limits_live) {
+        hw->pl1 = ppt_from_node("ppt_pl1_spl");
+        hw->pl2 = ppt_from_node("ppt_pl2_sppt");
+        hw->pl3 = hw->pl_n >= 3 ? ppt_from_node("ppt_fppt") : -1;
+    }
+}
+
 /* ---- fan curve hwmon -------------------------------------------------- */
 
 static void fan_read_one(const char *base, const char *pwm, fan_curve_t *fc)
@@ -726,17 +752,7 @@ void hw_init(hw_state_t *hw)
     hw->fan_cpu_stock = hw->fan_cpu;
     hw->fan_gpu_stock = hw->fan_gpu;
 
-    if (!hw->pl_limits_live) {
-        if (hw->pl_mode == HW_PL_ARMOURY) {
-            hw->pl1 = pl_from_armoury("ppt_pl1_spl");
-            hw->pl2 = pl_from_armoury("ppt_pl2_sppt");
-            hw->pl3 = hw->pl_n >= 3 ? pl_from_armoury("ppt_pl3_fppt") : -1;
-        } else {
-            hw->pl1 = ppt_from_node("ppt_pl1_spl");
-            hw->pl2 = ppt_from_node("ppt_pl2_sppt");
-            hw->pl3 = hw->pl_n >= 3 ? ppt_from_node("ppt_fppt") : -1;
-        }
-    }
+    hw_read_sysfs_pl(hw);
     int v = nbwmi_read("nv_dynamic_boost");
     hw->nv_boost = (v >= 5 && v <= 90) ? v : -1;
     v = nbwmi_read("nv_temp_target");
@@ -809,17 +825,7 @@ void hw_refresh_live(hw_state_t *hw)
     hw_fan_hwmon_read(hw);
     hw_asusd_auto_read(hw);
 
-    if (!hw->pl_limits_live) {
-        if (hw->pl_mode == HW_PL_ARMOURY) {
-            hw->pl1 = pl_from_armoury("ppt_pl1_spl");
-            hw->pl2 = pl_from_armoury("ppt_pl2_sppt");
-            hw->pl3 = hw->pl_n >= 3 ? pl_from_armoury("ppt_pl3_fppt") : -1;
-        } else {
-            hw->pl1 = ppt_from_node("ppt_pl1_spl");
-            hw->pl2 = ppt_from_node("ppt_pl2_sppt");
-            hw->pl3 = hw->pl_n >= 3 ? ppt_from_node("ppt_fppt") : -1;
-        }
-    }
+    hw_read_sysfs_pl(hw);
     int v = nbwmi_read("nv_dynamic_boost");
     if (v >= 5 && v <= 90)
         hw->nv_boost = v;

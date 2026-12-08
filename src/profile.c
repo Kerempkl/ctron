@@ -345,7 +345,17 @@ void profile_meta_compact(const hw_state_t *hw, profile_meta_t *m)
                     bool fold_grp = (grp_cores >= 2)
                                         ? (best_cnt * 2 > grp_cores)
                                         : (orig_has_grp[g] && !orig_has_core_in_grp[g]);
-                    if (fold_grp && best_v > 0 && best_v != m->freq &&
+                    bool best_matches_agg = (m->freq > 0);
+                    if (best_matches_agg) {
+                        for (int k = 0; k < ncores; k++) {
+                            if (hw->core_grp[k] == g &&
+                                best_v != eff_mhz_for_cpu(hw, hw->core_cpu[k], m->freq)) {
+                                best_matches_agg = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (fold_grp && best_v > 0 && !best_matches_agg &&
                         m->grp_n < PROFILE_GRP_MAX) {
                         snprintf(m->grp_tok[m->grp_n], sizeof(m->grp_tok[0]),
                                  "%s", hw_grp_token(hw, g));
@@ -519,6 +529,8 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
     fprintf(f, "[power]\n");
     if (m->pl_off == 1)
         fprintf(f, "pl = off\n");
+    else if (m->pl_preset[0])
+        fprintf(f, "pl = %s\n", m->pl_preset);
     else if (m->pl_n == 2 && m->pl1 > 0 && m->pl2 > 0)
         fprintf(f, "pl = %d,%d\n", m->pl1, m->pl2);
     else if (m->pl1 > 0 && m->pl2 > 0 && m->pl3 > 0)
@@ -1263,6 +1275,8 @@ void profile_meta_summary(const profile_meta_t *m, char *out, size_t n)
     else snprintf(bat, sizeof(bat), "bat -");
     if (m->pl_off == 1)
         snprintf(pl, sizeof(pl), " · pl off");
+    else if (m->pl_preset[0])
+        snprintf(pl, sizeof(pl), " · %s", m->pl_preset);
     else if (m->pl_n == 2 && m->pl1 > 0 && m->pl2 > 0)
         snprintf(pl, sizeof(pl), " · %d/%dW", m->pl1, m->pl2);
     else if (m->pl1 > 0 && m->pl2 > 0 && m->pl3 > 0)
@@ -1573,17 +1587,29 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                 char extra[8] = {0};
                 if (!strcasecmp(val, "off")) {
                     m->pl_off = 1;
+                    m->pl_preset[0] = '\0';
+                    m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0;
                 } else if (!strcasecmp(val, "Q45")) {
-                    m->pl_n = 3; m->pl1 = 45; m->pl2 = 55; m->pl3 = 55;
+                    m->pl_off = -1;
+                    snprintf(m->pl_preset, sizeof(m->pl_preset), "Q45");
+                    m->pl_n = 0; m->pl1 = 45; m->pl2 = 55; m->pl3 = 55;
                 } else if (!strcasecmp(val, "B60")) {
-                    m->pl_n = 3; m->pl1 = 60; m->pl2 = 75; m->pl3 = 75;
+                    m->pl_off = -1;
+                    snprintf(m->pl_preset, sizeof(m->pl_preset), "B60");
+                    m->pl_n = 0; m->pl1 = 60; m->pl2 = 75; m->pl3 = 75;
                 } else if (!strcasecmp(val, "P80")) {
-                    m->pl_n = 3; m->pl1 = 80; m->pl2 = 80; m->pl3 = 80;
+                    m->pl_off = -1;
+                    snprintf(m->pl_preset, sizeof(m->pl_preset), "P80");
+                    m->pl_n = 0; m->pl1 = 80; m->pl2 = 80; m->pl3 = 80;
                 } else if (sscanf(val, " %d , %d , %d %7s", &a, &b, &c, extra) == 3 &&
                            a > 0 && b > 0 && c > 0) {
+                    m->pl_off = -1;
+                    m->pl_preset[0] = '\0';
                     m->pl_n = 3; m->pl1 = a; m->pl2 = b; m->pl3 = c;
                 } else if (sscanf(val, " %d , %d %7s", &a, &b, extra) == 2 &&
                            a > 0 && b > 0) {
+                    m->pl_off = -1;
+                    m->pl_preset[0] = '\0';
                     m->pl_n = 2; m->pl1 = a; m->pl2 = b; m->pl3 = 0;
                 }
             } else if (!strcasecmp(key, "fan_cpu"))
@@ -1726,14 +1752,22 @@ static int diff_collect(const hw_state_t *hw, const profile_meta_t *m,
         ADD_LABEL("cpu-boost");
     if (m->gpu_clock >= 0 && m->gpu_clock != hw->gpu_clock_lock)
         ADD_LABEL("gpu-clock");
-    if (m->pl_off == 1 && !hw->pl_off)
+    if (m->pl_off == 1 && !hw->pl_off) {
         ADD_LABEL("pl");
-    else if (m->pl1 > 0 && hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
-        bool diff = (m->pl1 != hw->pl1 || m->pl2 != hw->pl2);
-        if (m->pl_n != 2 && hw->pl_n != 2 && m->pl3 > 0 && m->pl3 != hw->pl3)
-            diff = true;
-        if (diff)
+    } else if (m->pl1 > 0) {
+        int host_n = (hw->pl_n == 2) ? 2 : 3;
+        bool arity_bad = (!m->pl_preset[0] &&
+                          (m->pl_n == 2 || m->pl_n == 3) &&
+                          m->pl_n != host_n);
+        if (arity_bad) {
             ADD_LABEL("pl");
+        } else if (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3)) {
+            bool diff = (m->pl1 != hw->pl1 || m->pl2 != hw->pl2);
+            if (host_n != 2 && m->pl3 > 0 && m->pl3 != hw->pl3)
+                diff = true;
+            if (diff)
+                ADD_LABEL("pl");
+        }
     }
     if (m->cpu_temp > 0) {
         int live_ct = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim

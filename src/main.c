@@ -168,6 +168,8 @@ static int cmd_status(hw_state_t *hw)
     printf("  CPU            : %s\n", hw->cpu);
     {
         const char *tsrc = hw_temp_src_name(hw->cpu_temp_src);
+        if (!tsrc)
+            tsrc = "none";
         char tlim[64] = "";
         if (hw->cpu_temp_lim > 0)
             snprintf(tlim, sizeof(tlim), " · limit %d °C", hw->cpu_temp_lim);
@@ -436,17 +438,23 @@ static int cmd_status(hw_state_t *hw)
     if (hw->bat_health >= 0)
         printf(" (%d%% health)", hw->bat_health);
     printf("\n");
-    if (hw->pl_n == 2) {
-        printf("  Power limits   : %s / %s W (PL1/PL2%s)\n",
-               dash_if(v1, sizeof(v1), hw->pl1),
-               dash_if(v2, sizeof(v2), hw->pl2),
-               hw->pl_limits_live ? "; live" : "; -- until written");
-    } else {
-        printf("  Power limits   : %s / %s / %s W (PL1/PL2/PL3%s)\n",
-               dash_if(v1, sizeof(v1), hw->pl1),
-               dash_if(v2, sizeof(v2), hw->pl2),
-               dash_if(v3, sizeof(v3), hw->pl3),
-               hw->pl_limits_live ? "; live ryzen_smu" : "; -- until written");
+    {
+        const char *lsrc = hw->pl_mode == HW_PL_ARMOURY ? "; live armoury"
+                         : hw->ryzen_smu_pm_ver != 0 ? "; live ryzen_smu"
+                         : hw->pl_mode == HW_PL_INTEL_RAPL ? "; live intel_rapl"
+                         : "; live";
+        if (hw->pl_n == 2) {
+            printf("  Power limits   : %s / %s W (PL1/PL2%s)\n",
+                   dash_if(v1, sizeof(v1), hw->pl1),
+                   dash_if(v2, sizeof(v2), hw->pl2),
+                   hw->pl_limits_live ? lsrc : "; -- until written");
+        } else {
+            printf("  Power limits   : %s / %s / %s W (PL1/PL2/PL3%s)\n",
+                   dash_if(v1, sizeof(v1), hw->pl1),
+                   dash_if(v2, sizeof(v2), hw->pl2),
+                   dash_if(v3, sizeof(v3), hw->pl3),
+                   hw->pl_limits_live ? lsrc : "; -- until written");
+        }
     }
     printf("  NV boost/temp  : %s W / %s °C\n",
            dash_if(v4, sizeof(v4), hw->nv_boost), dash_if(v5, sizeof(v5), hw->nv_temp));
@@ -941,7 +949,8 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     }
     settings_dir(dir, sizeof(dir));
     const display_ops_t *d = display_get();
-    bool pl_sysfs = ut_path_exists("/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl");
+    bool pl_sysfs = ut_path_exists("/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl") ||
+                    ut_path_exists("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value");
     int smin, smax, pmin, pmax, fmin, fmax;
     bool pl_bios_lim = ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
     const char *pl_iface = hw->pl_mode == HW_PL_ARMOURY ? "armoury"
@@ -957,9 +966,10 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
                                           ? "coretemp" : "ryzen_smu")
                                    : NULL;
     const char *cputemp_iface = (hw->cpu_vendor == HW_CPU_AMD)
-                                    ? (hw->pl_mode == HW_PL_RYZEN_SMU
+                                    ? (ctrl_has_ryzen_smu_tctl(hw)
                                            ? "ryzen_smu"
-                                           : (ut_have_cmd("ryzenadj") ? "ryzenadj" : NULL))
+                                           : ((!ut_sys_root() && ut_have_cmd("ryzenadj"))
+                                                  ? "ryzenadj" : NULL))
                                     : NULL;
     const char *igpu_drv = (hw->paths.amdgpu[0] || hw->paths.amdgpu_dev[0])
                                ? "amdgpu" : NULL;
@@ -1060,7 +1070,10 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     }
     printf("  pl sysfs      : %s\n", pl_sysfs ? "yes" : "no");
     printf("  pl iface      : %s (%d limits)\n",
-           hw->pl_mode == HW_PL_ARMOURY ? "armoury firmware-attributes"
+           hw->pl_mode == HW_PL_ARMOURY
+             ? (hw->pl_limits_live
+                    ? "armoury firmware-attributes (live read-back)"
+                    : "armoury firmware-attributes")
            : hw->pl_mode == HW_PL_RYZEN_SMU
              ? (hw->pl_limits_live
                     ? "ryzen_smu MP1 mailbox (live pm_table read-back)"

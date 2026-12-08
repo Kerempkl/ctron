@@ -1167,8 +1167,68 @@ static void check_snapshot_topology_v2(void)
                   em.grp_mhz[0] == 3000,
               "compact on mismatched vendor preserves symbolic group 'e' intact");
 
+        /* Single E-core cap on hybrid CPU must NOT emit redundant group e 3700! */
+        for (int i = 12; i < 20; i++)
+            rhw.cpu_mhz_core[i] = 3700;
+        rhw.cpu_mhz_core[19] = 3000;
+        CHECK(profile_export("raptor-one-e", &rhw) == 0, "export raptor-one-e");
+        snprintf(rpth, sizeof rpth, "%s/profiles/raptor-one-e.ctr", tmp);
+        rbody[0] = '\0';
+        CHECK(ut_read_file_all(rpth, rbody, sizeof rbody) == 0 &&
+                  strstr(rbody, "\nfreq = 5000\n") != NULL &&
+                  strstr(rbody, "freq = group") == NULL &&
+                  strstr(rbody, "\nfreq = core 19 3000\n") != NULL,
+              "raptor-one-e: single E-core cap emits core 19 only (no redundant group e 3700)");
+
+        /* Portable preset pl = B60 round-trips as B60 on 2-limit host & diffs cleanly */
+        rhw.pl1 = 60; rhw.pl2 = 75;
+        snprintf(rpth, sizeof rpth, "%s/profiles/b60-snap.ctr", tmp);
+        CHECK(ut_write_file(rpth, "[power]\npl = B60\n") == 0, "write b60-snap");
+        profile_meta_t bm;
+        CHECK(profile_meta_parse("b60-snap", &bm) == 0 &&
+                  !strcmp(bm.pl_preset, "B60") && bm.pl_n == 0 &&
+                  bm.pl1 == 60 && bm.pl2 == 75 && bm.pl3 == 75 &&
+                  profile_meta_diff_count(&rhw, &bm) == 0,
+              "pl = B60 parses as portable preset and matches 2-limit 60/75W live");
+        CHECK(profile_save_meta("b60-snap", &bm) == 0 &&
+                  ut_read_file_all(rpth, rbody, sizeof rbody) == 0 &&
+                  strstr(rbody, "\npl = B60\n") != NULL,
+              "pl = B60 round-trips back to 'pl = B60' (never expands to 3-limit)");
+        CHECK(profile_dry_run("b60-snap", &rhw, NULL, rerr, sizeof rerr) == 0 &&
+                  profile_dry_run("b60-snap", &hw88, NULL, rerr, sizeof rerr) == 0,
+              "pl = B60 validates cleanly on both 2-limit Intel and 3-limit AMD");
+
+        /* Explicit 3-limit numeric PL on 2-limit host MUST show diff (never == live) */
+        rhw.pl1 = 45; rhw.pl2 = 55;
+        snprintf(rpth, sizeof rpth, "%s/profiles/pl3-on-2.ctr", tmp);
+        CHECK(ut_write_file(rpth, "[power]\npl = 45,55,55\n") == 0, "write pl3-on-2");
+        profile_meta_t m3;
+        char d3[128] = "";
+        CHECK(profile_meta_parse("pl3-on-2", &m3) == 0 &&
+                  m3.pl_preset[0] == '\0' && m3.pl_n == 3,
+              "explicit 3-limit pl parses with pl_n=3");
+        profile_meta_diff(&rhw, &m3, d3, sizeof d3);
+        CHECK(profile_meta_diff_count(&rhw, &m3) == 1 &&
+                  strstr(d3, "pl") != NULL &&
+                  profile_dry_run("pl3-on-2", &rhw, NULL, rerr, sizeof rerr) != 0,
+              "3-limit numeric pl on 2-limit host reports pl diff and fails dry-run");
+
+        /* Explicit 2-limit numeric PL on 3-limit host also reports pl diff */
+        hw88.pl_n = 3; hw88.pl1 = 45; hw88.pl2 = 55; hw88.pl3 = 55;
+        snprintf(rpth, sizeof rpth, "%s/profiles/pl2-on-3.ctr", tmp);
+        CHECK(ut_write_file(rpth, "[power]\npl = 45,55\n") == 0, "write pl2-on-3");
+        profile_meta_t m2;
+        CHECK(profile_meta_parse("pl2-on-3", &m2) == 0 &&
+                  profile_meta_diff_count(&hw88, &m2) == 1 &&
+                  profile_dry_run("pl2-on-3", &hw88, NULL, rerr, sizeof rerr) != 0,
+              "2-limit numeric pl on 3-limit host reports pl diff and fails dry-run");
+
         (void)profile_delete("raptor-stock");
         (void)profile_delete("raptor-ecap");
+        (void)profile_delete("raptor-one-e");
+        (void)profile_delete("b60-snap");
+        (void)profile_delete("pl3-on-2");
+        (void)profile_delete("pl2-on-3");
     }
 
     /* cleanup */

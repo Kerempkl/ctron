@@ -315,19 +315,25 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
     if (!strcasecmp(key, "pl"))
         return cmd_pl(hw, val, dry, err, errn);
     if (ut_ascii_ieq(key, "cpu-temp")) {
-        if (ut_ascii_ieq(val, "off") || ut_ascii_ieq(val, "reset"))
-            return dry ? 0 : ctrl_set_cpu_temp(hw, CTRL_CPU_TEMP_MAX);
-        char *end = NULL;
-        long t = strtol(val, &end, 10);
-        while (end && (*end == ' ' || *end == '\t'))
-            end++;
-        if (!val[0] || end == val || (end && *end != '\0') ||
-            t < CTRL_CPU_TEMP_MIN || t > CTRL_CPU_TEMP_MAX) {
-            errf(err, errn, "cpu-temp: %d..%d °C | off",
-                 CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+        int target = CTRL_CPU_TEMP_MAX;
+        if (!ut_ascii_ieq(val, "off") && !ut_ascii_ieq(val, "reset")) {
+            char *end = NULL;
+            long t = strtol(val, &end, 10);
+            while (end && (*end == ' ' || *end == '\t'))
+                end++;
+            if (!val[0] || end == val || (end && *end != '\0') ||
+                t < CTRL_CPU_TEMP_MIN || t > CTRL_CPU_TEMP_MAX) {
+                errf(err, errn, "cpu-temp: %d..%d °C | off",
+                     CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+                return -1;
+            }
+            target = (int)t;
+        }
+        if (hw->cpu_vendor == HW_CPU_INTEL) {
+            errf(err, errn, "cpu-temp: AMD Tctl limit unavailable on Intel CPU");
             return -1;
         }
-        return dry ? 0 : ctrl_set_cpu_temp(hw, (int)t);
+        return dry ? 0 : ctrl_set_cpu_temp(hw, target);
     }
     if (!strcasecmp(key, "nv-boost")) {
         int w = atoi(val);

@@ -216,8 +216,13 @@ static const char *const PW_DESCS[PW_ROWS] = {
     "dGPU clock lock; driver default = no lock (session-only)",
     "off disables turbo/boost frequencies entirely",
     "MHz ceiling for all cores; per-core / group ceilings via 'c' or Enter",
-    "CPU thermal ceiling (60–95 °C; 95 °C = stock default)",
+    "CPU thermal ceiling (60–95 °C; AMD Tctl — unavailable on Intel)",
 };
+
+static bool pw_cputemp_avail(const hw_state_t *hw)
+{
+    return hw && hw->cpu_vendor != HW_CPU_INTEL;
+}
 
 static bool pw_row_hidden(int row)
 {
@@ -264,15 +269,22 @@ static void pw_view_clamp(int budget)
         return;
     }
     int top = (g_ui.pw_top >= 0 && g_ui.pw_top < PW_ROWS) ? g_ui.pw_top : 0;
+    while (top < PW_ROWS - 1 && pw_row_hidden(top))
+        top++;
     int sel = pw_slot(g_ui.pw_sel);
     for (int guard = 0; guard < PW_ROWS + 2; guard++) {
         int tl = pw_slot(top) - (pw_group_name(top) ? 1 : 0);
-        if (sel < tl)
+        if (sel < tl) {
             top = g_ui.pw_sel;
-        else if (sel > tl + budget - 1)
+            while (top > 0 && pw_row_hidden(top))
+                top--;
+        } else if (sel > tl + budget - 1 && top < PW_ROWS - 1) {
             top++;
-        else
+            while (top < PW_ROWS - 1 && pw_row_hidden(top))
+                top++;
+        } else {
             break;
+        }
     }
     for (int t = PW_ROWS - 1; t >= 0; t--) {
         if (pw_row_hidden(t))
@@ -372,7 +384,8 @@ static unsigned pw_write_mask(const hw_state_t *hw)
         g_ui.pwv_mhz > 0 && g_ui.pwv_mhz != hw->cpu_mhz_limit &&
         !(hw->cpu_mhz_limit <= 0 && g_ui.pwv_mhz >= hw->cpu_mhz_max))
         m |= PW_W_CPUFREQ;
-    if ((g_ui.pw_touched & PW_T_CPUTEMP) && g_ui.pwv_cputemp > 0 &&
+    if (pw_cputemp_avail(hw) &&
+        (g_ui.pw_touched & PW_T_CPUTEMP) && g_ui.pwv_cputemp > 0 &&
         (hw->cpu_temp_lim <= 0 || g_ui.pwv_cputemp != hw->cpu_temp_lim))
         m |= PW_W_CPUTEMP;
     if (cf_staged_n() > 0)
@@ -610,6 +623,10 @@ static void pw_nudge_row(int row, int dir)
         break;
     }
     case PW_CPUTEMP:
+        if (!pw_cputemp_avail(hw)) {
+            ut_log("cpu temp limit: unavailable on Intel CPU (AMD Tctl only)");
+            return;
+        }
         if (g_ui.pwv_cputemp <= 0)
             g_ui.pwv_cputemp = dir < 0 ? 85 : 90;
         else
@@ -897,6 +914,10 @@ static void pw_commit_typed(void)
         g_ui.pw_touched |= PW_T_CPUFREQ;
         break;
     case PW_CPUTEMP:
+        if (!pw_cputemp_avail(hw)) {
+            ut_log("cpu temp limit: unavailable on Intel CPU (AMD Tctl only)");
+            return;
+        }
         g_ui.pwv_cputemp = ut_clamp_i(v, CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
         g_ui.pw_touched |= PW_T_CPUTEMP;
         break;
@@ -941,9 +962,12 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
                 hw->pl_set_valid, g_ui.pwv_pl2, pl_touch, rsppt);
     fmt_val_ppt(fppt, sizeof(fppt), hw->pl3, hw->pl_set_3,
                 hw->pl_set_valid, g_ui.pwv_pl3, pl_touch, rfppt);
-    fmt_val_mem_int(ctmp, sizeof(ctmp), hw->cpu_temp_lim, hw->cpu_temp_set_c,
-                    hw->cpu_temp_set_valid, g_ui.pwv_cputemp, ct_touch,
-                    " °C", rctmp);
+    if (!pw_cputemp_avail(hw))
+        snprintf(ctmp, sizeof(ctmp), "-- (unavailable on Intel)");
+    else
+        fmt_val_mem_int(ctmp, sizeof(ctmp), hw->cpu_temp_lim, hw->cpu_temp_set_c,
+                        hw->cpu_temp_set_valid, g_ui.pwv_cputemp, ct_touch,
+                        " °C", rctmp);
     {
         char lg[24], sg[24];
         if (hw->gpu_clock_lock > 0) snprintf(lg, sizeof(lg), "%d MHz", hw->gpu_clock_lock);
@@ -1674,6 +1698,10 @@ void panel_workspace_key(uint32_t key)
             editor_corefreq_open();
             return;
         case 'e': case 'E':
+            if (g_ui.pw_sel == PW_CPUTEMP && !pw_cputemp_avail(g_ui.hw)) {
+                ut_log("cpu temp limit: unavailable on Intel CPU (AMD Tctl only)");
+                return;
+            }
             if (pw_row_numeric(g_ui.pw_sel)) {
                 int cur = pw_staged_value(g_ui.pw_sel);
                 if (cur > 0) {

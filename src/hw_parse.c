@@ -1570,25 +1570,43 @@ void hw_classify_cores(hw_cpu_vendor_t vendor, const int *core_cpu,
             }
             return;
         }
-        /* Fallback (older kernel/VM without cpu_core/cpu_atom): >=15% max clock gap */
+        /* Fallback (older kernel/VM without cpu_core/cpu_atom):
+         * 1. When both L3-bearing and L3-less cores exist (Core Ultra LP-E
+         *    island), separate L3-less cores as LP-E first so their lower
+         *    clock does not drag the P/E midpoint below real E-cores.
+         * 2. Split remaining cores with a >=15% max-frequency tier gap. */
+        bool any_l3 = false, any_no_l3 = false;
+        if (core_has_l3) {
+            for (int k = 0; k < core_n; k++) {
+                if (core_has_l3[k]) any_l3 = true;
+                else any_no_l3 = true;
+            }
+            if (any_l3 && any_no_l3) {
+                for (int k = 0; k < core_n; k++)
+                    if (!core_has_l3[k])
+                        core_kind[k] = HW_CORE_LPE;
+            }
+        }
         if (core_max) {
             int hi = 0, lo = 0;
             for (int k = 0; k < core_n; k++) {
-                if (core_max[k] > 0) {
-                    if (core_max[k] > hi) hi = core_max[k];
-                    if (lo == 0 || core_max[k] < lo) lo = core_max[k];
-                }
+                if (core_kind[k] != HW_CORE_STD || core_max[k] <= 0)
+                    continue;
+                if (core_max[k] > hi) hi = core_max[k];
+                if (lo == 0 || core_max[k] < lo) lo = core_max[k];
             }
             if (hi > 0 && lo > 0 && lo * 100 <= hi * 85) {
                 int mid = (hi + lo) / 2;
                 for (int k = 0; k < core_n; k++) {
-                    if (core_max[k] >= mid) {
-                        core_kind[k] = HW_CORE_P;
-                    } else {
-                        bool has_l3 = core_has_l3 ? core_has_l3[k] : true;
-                        core_kind[k] = has_l3 ? HW_CORE_E : HW_CORE_LPE;
-                    }
+                    if (core_kind[k] != HW_CORE_STD || core_max[k] <= 0)
+                        continue;
+                    core_kind[k] = (core_max[k] >= mid) ? HW_CORE_P : HW_CORE_E;
                 }
+            } else if (any_l3 && any_no_l3) {
+                /* Uniform L3 cores + L3-less LP-E island (no separate E tier) */
+                for (int k = 0; k < core_n; k++)
+                    if (core_kind[k] == HW_CORE_STD)
+                        core_kind[k] = HW_CORE_P;
             }
         }
         return;
@@ -1606,8 +1624,11 @@ void hw_classify_cores(hw_cpu_vendor_t vendor, const int *core_cpu,
          * staying far above X3D (4-9%) and CPPC preferred-core variance. */
         if (hi > 0 && lo > 0 && lo * 100 <= hi * 85) {
             int mid = (hi + lo) / 2;
-            for (int k = 0; k < core_n; k++)
+            for (int k = 0; k < core_n; k++) {
+                if (core_max[k] <= 0)
+                    continue;
                 core_kind[k] = (core_max[k] >= mid) ? HW_CORE_ZEN : HW_CORE_ZENC;
+            }
         }
     }
 }

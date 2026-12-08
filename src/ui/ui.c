@@ -875,7 +875,7 @@ static void draw_footer(struct ncplane *n, unsigned dimy, unsigned dimx)
         const ui_hint_t h[] = {
             { "Esc/c", "power", false },  { "j/k", "core", false },
             { "h/l", "±100", false },     { "e", "exact", false },
-            { "a/A", "CCD·all", false },  { "o", "max", false },
+            { "a/A", "grp·all", false },  { "o", "max", false },
             { "w", "apply", dirty_here }, { "r", "revert", false },
             { "L", "log", false },        { "q", "quit", false },
         };
@@ -913,7 +913,7 @@ static void draw_footer(struct ncplane *n, unsigned dimy, unsigned dimx)
         const ui_hint_t h[] = {
             { "Esc/c", "fields", false }, { "j/k", "core", false },
             { "h/l", "±100", false },     { "e", "exact", false },
-            { "x", "clear", false },      { "a/A", "CCD·all", false },
+            { "x", "clear", false },      { "a/A", "grp·all", false },
             { "r", "undo", false },       { "Enter", "keep", false },
             { "L", "log", false },        { "q", "quit", false },
         };

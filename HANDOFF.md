@@ -5,7 +5,32 @@
 
 ---
 
-## Latest session — 2026-12-08 (Phase A Code Audit → `docs/intel-problems.md`)
+## Latest session — 2026-12-08 (Phase A Audit Fixes — All 12 `docs/intel-problems.md` Items Resolved)
+
+**Antigravity / ASUS TUF A-series** — resolved all 12 findings logged in [docs/intel-problems.md](docs/intel-problems.md) with regression tests across unit, mock-sysfs, CLI, and offline TUI suites:
+
+- **Hardware, write-verify & CLI diagnostics (`src/hw_parse.c`, `src/hw.c`, `src/control.{h,c}`, `src/cmds.c`, `src/main.c`):**
+  - Guarded `cmd_status()` against `NULL` `hw_temp_src_name(HW_TEMP_NONE)` (`"none"` fallback).
+  - Unified `hw_read_sysfs_pl()` in `hw_init()` / `hw_refresh_live()` so valid `asus-armoury` reads set `hw->pl_limits_live = true` (clearing honestly on stale `≤ 5 W` when `ryzen_smu` is absent), added 3-state Rule 4 `armoury_verify_pl()` read-back verification in `ctrl_set_pl()`, dynamic `cmd_status()` live-source label (`live armoury` / `live ryzen_smu` / `live intel_rapl`), and `asus-armoury` detection in `cmd_doctor()` `pl_sysfs`.
+  - Added shared `ctrl_has_ryzen_smu_tctl()` so `cmd_doctor()` accurately reports `cpu_temp_limit_iface = "ryzen_smu"` even when `asus-armoury` handles PL1/2/3 alongside `ryzen_smu`.
+  - Aligned `cmds.c` `--dry-run --cpu-temp` with live Intel refusal (`AMD Tctl limit unavailable on Intel CPU`).
+  - Fixed `hw_classify_cores()` Intel fallback to separate L3-less `LP-E` cores before computing the `P`/`E` frequency midpoint (avoiding promoting Core Ultra E-cores to P-cores) and added `core_max[k] <= 0` guards on both Intel and AMD loops.
+- **Snapshots & PL portability (`src/profile.{h,c}`, `src/ui/panel_profiles.c`):**
+  - Fixed `profile_meta_compact()` to skip emitting redundant `freq = group e ...` when a hybrid group's majority clock already matches `eff_mhz_for_cpu(hw, cpu, m->freq)`.
+  - Added `profile_meta_t.pl_preset[8]` so `pl = Q45|B60|P80` round-trips as a portable preset across 2-limit Intel and 3-limit AMD hosts; explicit 2-vs-3 numeric arity mismatches now surface in `diff_collect()` and `panel_profiles.c` (`⚠`).
+  - Fixed `seed_field_from_live(SF_EPP)` to fall back to `"balance_performance"` when `hw->epp == HW_EPP_UNKNOWN`.
+- **TUI & README polish (`src/ui/{panel_workspace,panel_telem_full,ui}.c`, `README.md`):**
+  - Locked `1 Power` `CPU temp limit` on Intel (`-- (unavailable on Intel)`, refusing staging on `h/l/e`) and prevented `pw_view_clamp()` from landing on hidden `PW_PL3`.
+  - Replaced stale `"CCD·all"` keybars with `"grp·all"`, rendered `"PKG PWR"` across `5 Telemetry` overview (`CPU` + `iGPU`) and iGPU detail on Intel (plus `"no supported iGPU detected"`), and updated remaining `README.md` prose (`PL1/PL2[/PL3]`, `group`).
+- **Tests & verification (`tests/test_{hw_parse,snapshots,sysfs_mock}.c`, `scripts/tui_smoke.py`, `docs/intel-problems.md`):**
+  - Added regression tests covering all 12 items; verified with `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, UBSan+LSan `make test`, `clang --analyze` (0 findings across 10 modified files), zero mutable static BSS in `hw*.o`, zero shell symbols in `build/ctron`, `make tuitest-offline` (19/19), live `make tuitest` (18/18), `make comptest` (3×64/64), `make check-version`, `make check-help`, and live `--doctor --json` / `--status --json`.
+- **Next:** ready to commit the Phase A fixes when requested, then proceed to **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
+
+Signed: **Antigravity** — Phase A audit fixes (`docs/intel-problems.md` 12/12 closed).
+
+---
+
+## Previous session — 2026-12-08 (Phase A Code Audit → `docs/intel-problems.md`)
 
 **Antigravity / ASUS TUF A-series** — performed a line-by-line post-commit audit of Phase A (`7851284`) against [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) and `AGENTS.md` rules, and captured every finding with exact file/line locations, fixes, and regression test plans in [docs/intel-problems.md](docs/intel-problems.md):
 

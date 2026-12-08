@@ -3,19 +3,19 @@
 - **Denetlenen commit:** `7851284` (`feat(cpu)!: add Intel CPU, unified hybrid topology & PL/group rename (Phase A)`)
 - **Referans tasarım:** [`docs/design-intel-hybrid-cpu.md`](design-intel-hybrid-cpu.md)
 - **Tarih:** 2026-12-08
-- **Durum:** Açık (bir sonraki oturumda Faz B'ye geçmeden önce tek bir `fix(cpu): ...` commit'i ile kapatılacak)
+- **Durum:** Çözüldü (tüm 12 madde regresyon testleriyle kapatıldı; Faz B'ye hazır)
 
 ---
 
 ## 1. Gerçek Hatalar (Öncelikli)
 
-### [ ] 1.1. CPU sıcaklık sensörü yokken `cmd_status()` içinde `NULL` ile `printf("%s")` UB/çökme riski
+### [x] 1.1. CPU sıcaklık sensörü yokken `cmd_status()` içinde `NULL` ile `printf("%s")` UB/çökme riski
 - **Konum:** `src/main.c:170-189`
 - **Sorun:** `hw_temp_src_name(hw->cpu_temp_src)` fonksiyonu `HW_TEMP_NONE` durumunda `NULL` döner. `cmd_doctor()` bunu `temp_sensor ? temp_sensor : "none"` ile korurken, `cmd_status()` 179, 183 ve 187. satırlarda `tsrc` işaretçisini doğrudan `printf("(%s)", tsrc)` içine veriyor. `k10temp`/`coretemp` bulunmayan ortamlarda (VM vb.) glibc `(null)` basar, musl/UBSan altında UB/çökme oluşur.
 - **Çözüm:** `const char *tsrc = hw_temp_src_name(hw->cpu_temp_src);` ardından `if (!tsrc) tsrc = "none";` (veya `tsrc ? tsrc : "none"`).
 - **Regresyon testi:** Sensörsüz (`k10temp`/`coretemp` olmayan) mock sysfs ortamında `--status` çalıştırıp `(null)` çıkmadığını ve UBSan hatası oluşmadığını doğrula.
 
-### [ ] 1.2. `asus-armoury` canlı okuma bayrağı, Kural 4 geri-okuma doğrulaması ve `--status`/`--doctor` etiketleri
+### [x] 1.2. `asus-armoury` canlı okuma bayrağı, Kural 4 geri-okuma doğrulaması ve `--status`/`--doctor` etiketleri
 - **Konum:**
   - `src/hw.c:729-739`, `src/hw.c:812-821`
   - `src/control.c:1389-1415`
@@ -33,13 +33,13 @@
   - `cmd_doctor()` `pl_sysfs` kontrolüne `asus-armoury` `ppt_pl1_spl/current_value` yolunu da ekle.
 - **Regresyon testi:** `tests/test_sysfs_mock.c` içinde `intel-ultra-hybrid` (`asus-armoury` 2-limit) profilinde `pl_limits_live == true`, `ctrl_set_pl()` read-back ve `cmd_doctor` `pl_sysfs == true` doğrulamaları.
 
-### [ ] 1.3. Hibrit CPU'da tek yavaş çekirdeğe tavan koyarken gereksiz `freq = group e ...` üretilmesi
+### [x] 1.3. Hibrit CPU'da tek yavaş çekirdeğe tavan koyarken gereksiz `freq = group e ...` üretilmesi
 - **Konum:** `src/profile.c:345-355` (`profile_meta_compact()`)
 - **Sorun:** Hibrit CPU'da (ör. Raptor Lake `P=5000`, `E=3700`) `m->freq = 5000` iken 8 E-core'dan yalnızca 1 tanesi `3000`'e çekildiğinde, kalan 7 E-core `3700` olduğu için `best_v = 3700` bulunur. Satır 348'deki `best_v != m->freq` (`3700 != 5000`) koşulu doğru çıkar ve `.ctr` dosyasına gereksiz `freq = group e 3700` satırı eklenir — oysa `eff_mhz_for_cpu(hw, E, 5000)` zaten `3700`'dür.
 - **Çözüm:** Grup içindeki tüm çekirdekler için `best_v == eff_mhz_for_cpu(hw, hw->core_cpu[k], m->freq)` ise grup kuralına katlamayı atla (`matches_parent` kontrolü ekle).
 - **Regresyon testi:** `tests/test_snapshots.c` içinde hibrit `6P+8E` topolojide `m->freq = 5000` + tek E-core `3000` senaryosunda `profile_meta_compact()` sonrasında `grp_n == 0` ve `core_n == 1` olduğunu doğrula.
 
-### [ ] 1.4. Snapshot `pl = Q45|B60|P80` ve 2-vs-3 PL arity tutarsızlığı (`diff` ↔ `apply` çelişkisi)
+### [x] 1.4. Snapshot `pl = Q45|B60|P80` ve 2-vs-3 PL arity tutarsızlığı (`diff` ↔ `apply` çelişkisi)
 - **Konum:**
   - `src/profile.c:1576-1588` (`profile_meta_parse()`)
   - `src/profile.c:1731-1737` (`diff_collect()`)
@@ -52,7 +52,7 @@
   - Açık sayısal `pl` girdisinde (`m->pl_n == 2` veya `3`) `m->pl_n != hw->pl_n` durumunu `diff_collect()` ve `panel_profiles.c` içinde fark + uyarı (`⚠ 3-limit vs 2-limit`) olarak işaretle.
 - **Regresyon testi:** `tests/test_snapshots.c` içinde 2-limit mock host üzerinde `pl = B60` round-trip ve `pl = 45,55,55` diff/uyumsuzluk testleri.
 
-### [ ] 1.5. Intel'de `--dry-run --cpu-temp` ve TUI `1 Power` `CPU temp limit` tutarsızlığı
+### [x] 1.5. Intel'de `--dry-run --cpu-temp` ve TUI `1 Power` `CPU temp limit` tutarsızlığı
 - **Konum:**
   - `src/cmds.c:317-331`
   - `src/ui/panel_workspace.c:612-619`, `src/ui/panel_workspace.c:899-902`, `src/ui/panel_workspace.c:944-946`, `src/ui/panel_workspace.c:1676-1689`
@@ -64,7 +64,7 @@
   - `src/ui/panel_workspace.c`: Intel'de (desteklenen thermal-limit arayüzü yokken) `PW_CPUTEMP` değerini `-- (unavailable)` göster, `pw_nudge_row()`, `e` tuşu ve `pw_commit_typed()` içinde sahnelemeyi log mesajıyla engelle (`PW_EPP` modelindeki gibi).
 - **Regresyon testi:** Intel mock sysfs ile `--dry-run --cpu-temp 85` reddi + TUI offline testinde `CPU temp limit` satırının Intel'de sahnelenmediğinin doğrulaması.
 
-### [ ] 1.6. `--doctor` `cpu_temp_limit_iface` tespiti `asus-armoury` + `ryzen_smu` birlikteyken hatalı
+### [x] 1.6. `--doctor` `cpu_temp_limit_iface` tespiti `asus-armoury` + `ryzen_smu` birlikteyken hatalı
 - **Konum:** `src/main.c:959-963` (karşılaştırma: `src/control.c:1431-1434`)
 - **Sorun:** `tctl_write()` `hw->pl_mode`'dan bağımsız olarak `ryzen_smu` MP1 arayüzünü kontrol edip kullanırken, `cmd_doctor()` yalnızca `hw->pl_mode == HW_PL_RYZEN_SMU` ise `"ryzen_smu"` raporluyor. `asus-armoury` ile PL1/2/3 yazıp `ryzen_smu` yüklü olan AMD cihazlarda `cpu_temp_limit_iface` yanlış (`ryzenadj` veya `null`) görünüyor.
 - **Çözüm:** `cmd_doctor()` içinde `ryzen_smu` MP1 uygunluğunu (`hw->pl_mode` yerine `RYZEN_SMU_MP1` + `RYZEN_SMU_ARGS` + `hw_ryzen_smu_mp1_ops(...)` veya ortak bir `ctrl_has_ryzen_smu_tctl(hw)` yardımcısı üzerinden) doğrudan kontrol et.
@@ -73,7 +73,7 @@
 
 ## 2. Orta / Uç Durum Hataları
 
-### [ ] 2.1. `hw_classify_cores()` Intel fallback yolunda 3-katmanlı Core Ultra E-core'larının yanlış sınıflandırılması
+### [x] 2.1. `hw_classify_cores()` Intel fallback yolunda 3-katmanlı Core Ultra E-core'larının yanlış sınıflandırılması
 - **Konum:** `src/hw_parse.c:1573-1612`
 - **Sorun:** `cpu_core`/`cpu_atom` sysfs düğümleri yokken (eski çekirdek / VM) `P=4800`, `E=3800`, `LP-E=2500` saatlerinde `lo=2500` alınır → `mid=(4800+2500)/2=3650` olur ve `3800 MHz` E-core'lar `HW_CORE_P` sayılır. Ayrıca hem Intel fallback hem AMD döngüsünde `core_max[k] <= 0` koruması yok; okunamayan bir çekirdek `0 < mid` ile yanlışlıkla `E`/`ZEN-C` sınıflandırılır.
 - **Çözüm:**
@@ -81,12 +81,12 @@
   - Her iki sınıflandırma döngüsünde `if (core_max[k] <= 0) continue;` ekle.
 - **Regresyon testi:** `tests/test_hw_parse.c` içine `cpu_core`/`cpu_atom` olmadan `6P(4800)+8E(3800)+2LPE(2500, no L3)` ve `core_max=0` test vakaları ekle.
 
-### [ ] 2.2. Snapshot Editor'da `EPP` bilinmiyorken `x` ile geri açmanın etkisiz kalması
+### [x] 2.2. Snapshot Editor'da `EPP` bilinmiyorken `x` ile geri açmanın etkisiz kalması
 - **Konum:** `src/ui/panel_profiles.c:678-680` (`seed_field_from_live()`)
 - **Sorun:** `hw->epp == HW_EPP_UNKNOWN` iken `live.epp` boş string (`""`) döner; Snapshot Editor'da `EPP` satırında `x` basıldığında alan boş kopyalanır ve atlanmış (`skip`) durumda kalır.
 - **Çözüm:** `snprintf(m->epp, sizeof(m->epp), "%s", live.epp[0] ? live.epp : "balance_performance");`.
 
-### [ ] 2.3. Kısa terminalde 2-limit makinede `pw_view_clamp()` kaydırmasının gizli `PW_PL3` satırına oturması
+### [x] 2.3. Kısa terminalde 2-limit makinede `pw_view_clamp()` kaydırmasının gizli `PW_PL3` satırına oturması
 - **Konum:** `src/ui/panel_workspace.c:268-276`
 - **Sorun:** `pw_view_clamp()` döngüsünde `top++` gizli satırları (`pw_row_hidden(top)`) atlamadığı için `g_ui.pw_top` gizli `PW_PL3` satırında durabilir.
 - **Çözüm:** `top++` sonrasında `while (top < PW_ROWS - 1 && pw_row_hidden(top)) top++;` ekle (başlangıç clamp'inde de `pw_row_hidden(top)` kontrolü yap).
@@ -95,11 +95,11 @@
 
 ## 3. Kozmetik / Eski Etiket & Dokümantasyon Kırıntıları
 
-- [ ] **`src/ui/ui.c:878` ve `src/ui/ui.c:916`:** Alt tuş çubuğunda hâlâ `"CCD·all"` yazıyor → `"grp·all"` yapılmalı.
-- [ ] **`src/ui/panel_telem_full.c:162` ve `src/ui/panel_telem_full.c:666`:**
+- [x] **`src/ui/ui.c:878` ve `src/ui/ui.c:916`:** Alt tuş çubuğunda hâlâ `"CCD·all"` yazıyor → `"grp·all"` yapılmalı.
+- [x] **`src/ui/panel_telem_full.c:162` ve `src/ui/panel_telem_full.c:666`:**
   - `5 Telemetry` genel bakış CPU kartı (`sec_cpu` → `grid_rows` → `CD_CPU`) Intel'de hâlâ `"APU PPT"` etiketi basıyor (`detail_cpu` `"PKG PWR"` olarak değiştiriyor ama grid kutusu değiştirmiyor).
   - `sec_igpu()` iGPU yokken Intel makinede de `"no AMD iGPU detected"` yazıyor → vendor-duyarlı veya `"no supported iGPU detected"` olmalı.
-- [ ] **`README.md:56`, `README.md:72`, `README.md:142`:** `--help` bayrak bloğu güncel ama üstteki özet/tablo metinlerinde hâlâ `PPT`, `SPL,SPPT,FPPT`, `CCD` ifadeleri kalmış (`PL1/PL2[/PL3]`, `group` ile güncellenmeli).
+- [x] **`README.md:56`, `README.md:72`, `README.md:142`:** `--help` bayrak bloğu güncel ama üstteki özet/tablo metinlerinde hâlâ `PPT`, `SPL,SPPT,FPPT`, `CCD` ifadeleri kalmış (`PL1/PL2[/PL3]`, `group` ile güncellenmeli).
 
 ---
 

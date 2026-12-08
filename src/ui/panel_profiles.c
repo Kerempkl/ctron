@@ -556,19 +556,43 @@ static void field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
                    profile_cores_differ(hw, m);
         break;
     }
-    case SF_PL:
+    case SF_PL: {
+        int host_n = (hw->pl_n == 2) ? 2 : 3;
         if (m->pl_off == 1) {
             snprintf(sv, sizeof(sv), "off (unconstrained)");
             *differs = !hw->pl_off;
-        } else if (m->pl_n == 2) {
-            snprintf(sv, sizeof(sv), "%d / %d W", m->pl1, m->pl2);
-            *differs = hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
-                       (m->pl1 != hw->pl1 || m->pl2 != hw->pl2);
-        } else {
-            snprintf(sv, sizeof(sv), "%d / %d / %d W", m->pl1, m->pl2, m->pl3);
+        } else if (m->pl_preset[0]) {
+            if (host_n == 2)
+                snprintf(sv, sizeof(sv), "%s (%d/%d W)", m->pl_preset,
+                         m->pl1, m->pl2);
+            else
+                snprintf(sv, sizeof(sv), "%s (%d/%d/%d W)", m->pl_preset,
+                         m->pl1, m->pl2, m->pl3);
             *differs = hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
                        (m->pl1 != hw->pl1 || m->pl2 != hw->pl2 ||
-                        (hw->pl_n != 2 && m->pl3 != hw->pl3));
+                        (host_n != 2 && m->pl3 != hw->pl3));
+        } else if (m->pl_n == 2) {
+            bool bad = (host_n != 2);
+            if (bad)
+                snprintf(sv, sizeof(sv), "%d / %d W  ⚠ %d-limit host",
+                         m->pl1, m->pl2, host_n);
+            else
+                snprintf(sv, sizeof(sv), "%d / %d W", m->pl1, m->pl2);
+            *differs = bad ||
+                       (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
+                        (m->pl1 != hw->pl1 || m->pl2 != hw->pl2));
+        } else {
+            bool bad = (m->pl_n == 3 && host_n == 2);
+            if (bad)
+                snprintf(sv, sizeof(sv), "%d / %d / %d W  ⚠ 2-limit host",
+                         m->pl1, m->pl2, m->pl3);
+            else
+                snprintf(sv, sizeof(sv), "%d / %d / %d W",
+                         m->pl1, m->pl2, m->pl3);
+            *differs = bad ||
+                       (hw_pl_vals_valid(hw->pl_n, hw->pl1, hw->pl2, hw->pl3) &&
+                        (m->pl1 != hw->pl1 || m->pl2 != hw->pl2 ||
+                         (host_n != 2 && m->pl3 != hw->pl3)));
         }
         if (hw->pl_off)
             snprintf(lv, sizeof(lv), "off");
@@ -579,6 +603,7 @@ static void field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
                 snprintf(lv, sizeof(lv), "%d/%d/%dW", hw->pl1, hw->pl2, hw->pl3);
         }
         break;
+    }
     case SF_CPU_TEMP: {
         snprintf(sv, sizeof(sv), "%d °C", m->cpu_temp);
         int lct = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim
@@ -676,7 +701,8 @@ static void seed_field_from_live(profile_meta_t *m, const hw_state_t *hw, int f)
         snprintf(m->profile, sizeof(m->profile), "%s", live.profile);
         break;
     case SF_EPP:
-        snprintf(m->epp, sizeof(m->epp), "%s", live.epp);
+        snprintf(m->epp, sizeof(m->epp), "%s",
+                 live.epp[0] ? live.epp : "balance_performance");
         break;
     case SF_BOOST:
         m->cpu_boost = live.cpu_boost;
@@ -686,6 +712,7 @@ static void seed_field_from_live(profile_meta_t *m, const hw_state_t *hw, int f)
                 : (hw->cpu_mhz_max > 0 ? hw->cpu_mhz_max : 4500);
         break;
     case SF_PL:
+        m->pl_preset[0] = '\0';
         if (live.pl_off == 1) {
             m->pl_off = 1;
             m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0;
@@ -755,7 +782,7 @@ static void toggle_skip_field(profile_meta_t *m, const hw_state_t *hw, int f)
         case SF_EPP:       m->epp[0] = '\0'; break;
         case SF_BOOST:     m->cpu_boost = -1; break;
         case SF_FREQ:      m->freq = 0; m->grp_n = 0; m->core_n = 0; break;
-        case SF_PL:        m->pl_off = -1; m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0; break;
+        case SF_PL:        m->pl_off = -1; m->pl_preset[0] = '\0'; m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0; break;
         case SF_CPU_TEMP:  m->cpu_temp = 0; break;
         case SF_GPU_CLOCK: m->gpu_clock = -1; break;
         case SF_ASUSD_AC:  m->asusd_ac = -2; break;
@@ -823,6 +850,7 @@ static void step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir)
         int smin, smax, pmin, pmax, fmin, fmax;
         int n = (hw->pl_n == 2) ? 2 : 3;
         ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
+        m->pl_preset[0] = '\0';
         if (m->pl_off == 1 || m->pl1 <= 0) {
             m->pl_off = -1;
             m->pl_n = n;
@@ -831,6 +859,8 @@ static void step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir)
             m->pl3 = (n == 2) ? 0 : 75;
         } else if (m->pl_n == 0) {
             m->pl_n = n;
+            if (n == 2)
+                m->pl3 = 0;
         }
         m->pl1 += 5 * dir;
         m->pl2 += 5 * dir;
@@ -980,6 +1010,8 @@ static void start_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
     case SF_PL:
         if (m->pl_off == 1)
             snprintf(seed, sizeof(seed), "off");
+        else if (m->pl_preset[0])
+            snprintf(seed, sizeof(seed), "%s", m->pl_preset);
         else if (m->pl_n == 2 && m->pl1 > 0 && m->pl2 > 0)
             snprintf(seed, sizeof(seed), "%d,%d", m->pl1, m->pl2);
         else if (m->pl1 > 0 && m->pl2 > 0 && m->pl3 > 0)
@@ -1116,22 +1148,26 @@ static void commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
         int n = (hw->pl_n == 2) ? 2 : 3;
         if (ut_ascii_ieq(s, "off")) {
             int smin, smax, pmin, pmax, fmin, fmax;
-            m->pl_off = 1; m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0;
+            m->pl_off = 1; m->pl_preset[0] = '\0'; m->pl_n = 0; m->pl1 = m->pl2 = m->pl3 = 0;
             g_ui.prof_edit_dirty = true;
             if (!ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax))
                 ut_log("note: 'pl = off' needs BIOS max_value (unavailable on this machine)");
         } else if (ut_ascii_ieq(s, "Q45")) {
-            m->pl_off = -1; m->pl_n = n; m->pl1 = 45; m->pl2 = 55; m->pl3 = n == 2 ? 0 : 55;
+            m->pl_off = -1; snprintf(m->pl_preset, sizeof(m->pl_preset), "Q45");
+            m->pl_n = 0; m->pl1 = 45; m->pl2 = 55; m->pl3 = 55;
             g_ui.prof_edit_dirty = true;
         } else if (ut_ascii_ieq(s, "B60")) {
-            m->pl_off = -1; m->pl_n = n; m->pl1 = 60; m->pl2 = 75; m->pl3 = n == 2 ? 0 : 75;
+            m->pl_off = -1; snprintf(m->pl_preset, sizeof(m->pl_preset), "B60");
+            m->pl_n = 0; m->pl1 = 60; m->pl2 = 75; m->pl3 = 75;
             g_ui.prof_edit_dirty = true;
         } else if (ut_ascii_ieq(s, "P80")) {
-            m->pl_off = -1; m->pl_n = n; m->pl1 = 80; m->pl2 = 80; m->pl3 = n == 2 ? 0 : 80;
+            m->pl_off = -1; snprintf(m->pl_preset, sizeof(m->pl_preset), "P80");
+            m->pl_n = 0; m->pl1 = 80; m->pl2 = 80; m->pl3 = 80;
             g_ui.prof_edit_dirty = true;
         } else if (sscanf(s, "%d,%d,%d", &a, &b, &c) == 3 &&
                    a >= 5 && b >= 5 && c >= 5) {
             m->pl_off = -1;
+            m->pl_preset[0] = '\0';
             m->pl_n = 3;
             m->pl1 = ut_clamp_i(a, 5, 250);
             m->pl2 = ut_clamp_i(b, m->pl1, 250);
@@ -1139,6 +1175,7 @@ static void commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
             g_ui.prof_edit_dirty = true;
         } else if (sscanf(s, "%d,%d", &a, &b) == 2 && a >= 5 && b >= 5) {
             m->pl_off = -1;
+            m->pl_preset[0] = '\0';
             m->pl_n = 2;
             m->pl1 = ut_clamp_i(a, 5, 250);
             m->pl2 = ut_clamp_i(b, m->pl1, 250);
@@ -1146,6 +1183,7 @@ static void commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
             g_ui.prof_edit_dirty = true;
         } else if (sscanf(s, "%d", &a) == 1 && a >= 5) {
             m->pl_off = -1;
+            m->pl_preset[0] = '\0';
             a = ut_clamp_i(a, 5, 250);
             m->pl_n = n;
             m->pl1 = m->pl2 = a;

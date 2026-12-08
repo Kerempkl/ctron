@@ -58,7 +58,8 @@ typedef struct {
     int core_ids[HW_CPU_MAX];
     int core_mhz[HW_CPU_MAX];
     int pl_off;                      /* -1 omitted, 1 limits removed */
-    int pl_n;                        /* 0 omitted, 2 (PL1,PL2) or 3 (PL1,PL2,PL3) */
+    int pl_n;                        /* 0 omitted or preset, 2 (PL1,PL2) or 3 (PL1,PL2,PL3) */
+    char pl_preset[8];               /* "" numeric/off, or "Q45" | "B60" | "P80" */
     int pl1, pl2, pl3;               /* 0 omitted, >0 W */
     int cpu_temp;                    /* 0 omitted, 60..95 °C (Tctl ceiling) */
     int gpu_clock;                   /* -1 omitted, 0 reset, >0 MHz */

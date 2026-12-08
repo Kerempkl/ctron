@@ -1776,7 +1776,25 @@ def flow_offline_hybrid_tui():
         _write_tree(raptor, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "80\n")
 
         os.environ["CTRON_SYSFS_ROOT"] = raptor
-        with IsolatedConfig():
+        with IsolatedConfig() as cfg:
+            # CLI checks on Intel Raptor Lake mock: --status, --doctor --json, --dry-run --cpu-temp
+            st = subprocess.run([BIN, "--config-dir", cfg, "--status"],
+                                capture_output=True, text=True, timeout=10)
+            if st.returncode != 0 or "; live armoury)" not in st.stdout:
+                fail("hybrid_intel", f"Intel --status missing live armoury: rc={st.returncode} out={st.stdout!r}")
+                return
+            dr = subprocess.run([BIN, "--config-dir", cfg, "--doctor", "--json"],
+                                capture_output=True, text=True, timeout=10)
+            if dr.returncode != 0 or '"pl_sysfs": true' not in dr.stdout or '"power_limits_live": true' not in dr.stdout:
+                fail("hybrid_intel", f"Intel --doctor --json armoury flags bad: rc={dr.returncode} out={dr.stdout!r}")
+                return
+            dry_ct = subprocess.run([BIN, "--config-dir", cfg, "--dry-run", "--cpu-temp", "85"],
+                                    capture_output=True, text=True, timeout=10)
+            if dry_ct.returncode == 0:
+                fail("hybrid_intel", "Intel --dry-run --cpu-temp 85 must fail consistently with live")
+                return
+            ok("hybrid_intel", "Intel CLI --status (live armoury), --doctor (pl_sysfs/live), --dry-run --cpu-temp refusal")
+
             s = Session("hybrid_intel")
             try:
                 if not s.wait_render(6.0):
@@ -1789,10 +1807,43 @@ def flow_offline_hybrid_tui():
                 if b"PL3" in f_pow:
                     fail("hybrid_intel", "2-limit Intel Power view must hide PL3 row")
                     return
+                if b"unavailable on Intel" not in f_pow:
+                    fail("hybrid_intel", "Intel Power view must mark CPU temp limit unavailable")
+                    return
+
+                # Move to CPU temp limit (row 12 with PL3 hidden): h/l and e must not stage
+                for _ in range(12):
+                    s.key(b"j")
+                m_ct = s.mark()
+                s.key(b"l")
+                s.key(b"e")
+                time.sleep(0.25)
+                f_ct = s.bytes_since(m_ct)
+                if b"will write" in f_ct or b"1 pending" in f_ct:
+                    fail("hybrid_intel", "Intel CPU temp limit row must refuse staging on h/l/e")
+                    return
+
+                # Focus Core Limits ('c'): keybar must show grp·all (not CCD·all)
+                m_cl = s.mark()
+                s.key(b"c")
+                if not s.wait_for(b"grp", since=m_cl, timeout=6.0):
+                    fail("hybrid_intel", "Core Limits keybar missing 'grp'")
+                    return
+                if b"CCD\xc2\xb7all" in s.bytes_since(m_cl):
+                    fail("hybrid_intel", "Core Limits keybar still shows stale 'CCD·all'")
+                    return
+                s.key(b"\x1b")
+                time.sleep(0.15)
+
                 m_t = s.mark()
                 s.key(b"5")
-                if not s.wait_for(b"TELEMETRY", since=m_t, timeout=6.0):
-                    fail("hybrid_intel", "'5' did not open Telemetry")
+                if not s.wait_for(b"TELEMETRY", since=m_t, timeout=6.0) or \
+                   not s.wait_for(b"KG PWR", since=m_t, timeout=6.0):
+                    fail("hybrid_intel", "'5' did not render Intel Telemetry overview with PKG PWR")
+                    return
+                ov = s.bytes_since(m_t)
+                if b"APU PPT" in ov or b"no AMD iGPU" in ov:
+                    fail("hybrid_intel", "Intel Telemetry overview must not show APU PPT or 'no AMD iGPU'")
                     return
                 m_c = s.mark()
                 s.key(b"\r")
@@ -1803,12 +1854,30 @@ def flow_offline_hybrid_tui():
                 if b"E-CORES" not in tf or b"PKG" not in tf:
                     fail("hybrid_intel", "Intel CPU telemetry detail missing E-CORES or PKG")
                     return
-                ok("hybrid_intel", "Intel Raptor Lake 6P+8E renders P-CORES/E-CORES, hides PL3, shows PKG")
+                m_ig = s.mark()
+                s.key(b"3")
+                if not s.wait_for(b"i915/xe", since=m_ig, timeout=6.0):
+                    fail("hybrid_intel", "Intel iGPU telemetry detail missing Intel i915/xe status")
+                    return
+                ig_f = s.bytes_since(m_ig)
+                if b"APU PPT" in ig_f or b"no AMD iGPU" in ig_f:
+                    fail("hybrid_intel", "Intel iGPU telemetry detail must not show APU PPT or 'no AMD iGPU'")
+                    return
+                ok("hybrid_intel", "Intel Raptor Lake 6P+8E TUI: P/E headers, PL3 hidden, cpu-temp locked, grp·all, PKG PWR, iGPU note")
                 rc = s.quit_expect0()
                 if rc != 0:
                     fail("hybrid_intel", f"q exit {rc!r}")
             finally:
                 s.close()
+
+            # Sensorless --status check (no hwmon): must print '(none)', never '(null)'
+            shutil.rmtree(raptor + "/sys/class/hwmon", ignore_errors=True)
+            st0 = subprocess.run([BIN, "--config-dir", cfg, "--status"],
+                                 capture_output=True, text=True, timeout=10)
+            if st0.returncode != 0 or "(none)" not in st0.stdout or "(null)" in st0.stdout:
+                fail("hybrid_intel", f"sensorless --status failed: rc={st0.returncode} out={st0.stdout!r}")
+                return
+            ok("hybrid_intel", "sensorless --status prints (none) safely without NULL printf")
     finally:
         shutil.rmtree(raptor, ignore_errors=True)
 
@@ -1849,7 +1918,7 @@ def flow_offline_hybrid_tui():
         _write_tree(strix, "/sys/class/hwmon/hwmon0/temp1_input", "58000\n")
 
         os.environ["CTRON_SYSFS_ROOT"] = strix
-        with IsolatedConfig():
+        with IsolatedConfig() as cfg:
             s = Session("hybrid_strix")
             try:
                 if not s.wait_render(6.0):
@@ -1875,6 +1944,22 @@ def flow_offline_hybrid_tui():
                     fail("hybrid_strix", f"q exit {rc!r}")
             finally:
                 s.close()
+
+            # AMD armoury + ryzen_smu coexistence: --doctor --json reports both cleanly
+            _write_tree(strix, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "45\n")
+            _write_tree(strix, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "65\n")
+            _write_tree(strix, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/current_value", "80\n")
+            _write_tree(strix, "/sys/kernel/ryzen_smu_drv/codename", "20\n")
+            _write_tree(strix, "/sys/kernel/ryzen_smu_drv/mp1_if_version", "2\n")
+            _write_tree(strix, "/sys/kernel/ryzen_smu_drv/mp1_smu_cmd", "\x00\x00\x00\x00")
+            _write_tree(strix, "/sys/kernel/ryzen_smu_drv/smu_args", "\x00\x00\x00\x00")
+            dr_a = subprocess.run([BIN, "--config-dir", cfg, "--doctor", "--json"],
+                                  capture_output=True, text=True, timeout=10)
+            if (dr_a.returncode != 0 or '"pl_iface": "armoury"' not in dr_a.stdout or
+                    '"cpu_temp_limit_iface": "ryzen_smu"' not in dr_a.stdout):
+                fail("hybrid_strix", f"AMD armoury+SMU --doctor --json bad: rc={dr_a.returncode} out={dr_a.stdout!r}")
+                return
+            ok("hybrid_strix", "AMD armoury + ryzen_smu reports cpu_temp_limit_iface=ryzen_smu")
     finally:
         shutil.rmtree(strix, ignore_errors=True)
         if old_root is None:

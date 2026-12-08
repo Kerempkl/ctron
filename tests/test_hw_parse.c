@@ -1401,6 +1401,30 @@ static void check_intel_and_hybrid_parse(void)
         hw_classify_cores(HW_CPU_INTEL, ccpu, cmax_flat, has_l3, 4, NULL, NULL, k);
         CHECK(k[0] == HW_CORE_STD && k[2] == HW_CORE_STD,
               "intel fallback: <15% gap stays STD");
+
+        /* 3-tier Core Ultra fallback without cpu_core/cpu_atom:
+         * P=4800, E=3800 (L3), LP-E=2500 (no L3) must NOT promote E to P! */
+        int ucpu[6] = { 0, 2, 4, 5, 6, 7 };
+        int umax[6] = { 4800, 4800, 3800, 3800, 2500, 2500 };
+        bool ul3[6] = { true, true, true, true, false, false };
+        hw_core_kind_t uk[6];
+        hw_classify_cores(HW_CPU_INTEL, ucpu, umax, ul3, 6, NULL, NULL, uk);
+        CHECK(uk[0] == HW_CORE_P && uk[1] == HW_CORE_P &&
+              uk[2] == HW_CORE_E && uk[3] == HW_CORE_E &&
+              uk[4] == HW_CORE_LPE && uk[5] == HW_CORE_LPE,
+              "intel fallback: 3-tier Core Ultra separates LP-E first so E stays E");
+
+        /* Unreadable core_max == 0 stays STD (never misclassified as E/ZEN-C) */
+        int zcpu[4] = { 0, 2, 4, 5 };
+        int zmax[4] = { 5000, 5000, 3500, 0 };
+        bool zl3[4] = { true, true, true, true };
+        hw_core_kind_t zk[4];
+        hw_classify_cores(HW_CPU_INTEL, zcpu, zmax, zl3, 4, NULL, NULL, zk);
+        CHECK(zk[0] == HW_CORE_P && zk[2] == HW_CORE_E && zk[3] == HW_CORE_STD,
+              "intel fallback: unreadable core_max=0 stays STD");
+        hw_classify_cores(HW_CPU_AMD, zcpu, zmax, zl3, 4, NULL, NULL, zk);
+        CHECK(zk[0] == HW_CORE_ZEN && zk[2] == HW_CORE_ZENC && zk[3] == HW_CORE_STD,
+              "amd hybrid: unreadable core_max=0 stays STD");
     }
 
     /* 5d. AMD Strix Point (4 Zen5 + 8 Zen5c, 2 L3 domains) */

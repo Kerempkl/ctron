@@ -539,6 +539,9 @@ static void grid_rows(struct ncplane *n, const rect_t *r,
         for (int h = 0; h < halves && used < avail; h++, used++, y++) {
             const char *lab = h ? cd[i].label2 : cd[i].label;
             int sidx = h ? cd[i].sidx2 : cd[i].sidx;
+            if (sidx == TS_IGPU_MW && g_ui.hw &&
+                g_ui.hw->cpu_vendor == HW_CPU_INTEL)
+                lab = "PKG PWR";
             double last = telem_last(sidx);
             char cur[40], labn[24];
             fmt_val(cur, sizeof cur, cd[i].u, last);
@@ -663,7 +666,10 @@ static void sec_igpu(struct ncplane *n, const rect_t *r)
     hw_state_t *hw = g_ui.hw;
     char vg[24], vn[24], line[160];
     if (!igpu_present(hw)) {
-        snprintf(line, sizeof line, " no AMD iGPU detected");
+        snprintf(line, sizeof line,
+                 hw->cpu_vendor == HW_CPU_INTEL
+                     ? " no supported iGPU detected"
+                     : " no AMD iGPU detected");
     } else if (hw->igpu_vram_total_mb > 0) {
         char vu[16];
         fmt_int(vu, sizeof vu, "", hw->igpu_vram_used_mb);
@@ -2224,8 +2230,12 @@ static void detail_igpu(struct ncplane *n, const rect_t *r)
         y++;
         used++;
     }
-    for (int i = 0; i < ntp && used < avail; i++, y++, used++)
-        stat_row(n, x, y, tpwr[i], tpwr[i]->sidx, tpwr[i]->label, ce);
+    for (int i = 0; i < ntp && used < avail; i++, y++, used++) {
+        const char *lab = (tpwr[i]->sidx == TS_IGPU_MW &&
+                           hw->cpu_vendor == HW_CPU_INTEL)
+                              ? "PKG PWR" : tpwr[i]->label;
+        stat_row(n, x, y, tpwr[i], tpwr[i]->sidx, lab, ce);
+    }
     if (spaced && used < avail) {
         y++;
         used++;
@@ -2285,7 +2295,9 @@ static void detail_igpu(struct ncplane *n, const rect_t *r)
         if (!present) {
             if (used < avail) {
                 info_line(n, x, y, w,
-                          " no AMD iGPU detected (amdgpu hwmon/DRM absent)");
+                          hw->cpu_vendor == HW_CPU_INTEL
+                              ? " no supported iGPU detected (Intel i915/xe planned in Phase B)"
+                              : " no AMD iGPU detected (amdgpu hwmon/DRM absent)");
                 y++;
                 used++;
             }
@@ -2344,9 +2356,11 @@ static void detail_igpu(struct ncplane *n, const rect_t *r)
         }
         if (rem >= 1) {
             ui_putln(n, x, y, w,
-                     hw->cpu_pkg_mw >= 0
-                         ? " APU PPT = ryzen_smu SOCKET_POWER (CPU+iGPU+SoC) · SOC+IGPU = VDDCR_SOC rail"
-                         : " APU PPT = amdgpu power1_input (whole APU: CPU + iGPU; no iGPU-only watt rail)",
+                     hw->cpu_vendor == HW_CPU_INTEL
+                         ? " PKG PWR = package power (Intel RAPL & i915/xe telemetry planned in Phase B)"
+                         : (hw->cpu_pkg_mw >= 0
+                                ? " APU PPT = ryzen_smu SOCKET_POWER (CPU+iGPU+SoC) · SOC+IGPU = VDDCR_SOC rail"
+                                : " APU PPT = amdgpu power1_input (whole APU: CPU + iGPU; no iGPU-only watt rail)"),
                      pal->muted, false);
             y++;
             rem--;

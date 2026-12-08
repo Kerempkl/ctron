@@ -93,6 +93,7 @@ void ctrl_smu_mp1_pack(unsigned op, unsigned arg0,
  * stock AMD Zen 3+/4 ceiling is 95 °C). Pure argv helpers are unit-tested. */
 #define CTRL_CPU_TEMP_MIN 60
 #define CTRL_CPU_TEMP_MAX 95
+bool ctrl_has_ryzen_smu_tctl(const hw_state_t *hw);
 int ctrl_set_cpu_temp(hw_state_t *hw, int celsius);
 void ctrl_tctl_ryzen_argv(const char *path, int celsius,
                           const char *av[6], char buf[16]);

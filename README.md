@@ -53,7 +53,7 @@ Most laptop control centers run a persistent GUI/daemon stack or wrap shell pipe
 
 | Area | Capabilities |
 | --- | --- |
-| **Power & Clocks** | Platform profiles (`quiet` / `balanced` / `performance`), `asusd` AC & battery auto-profile takeover, CPU EPP (with automatic `amd-pstate-epp` governor unlock), CPU PPT watt limits (`Q45` / `B60` / `P80` or custom `SPL,SPPT,FPPT`), CPU thermal ceiling (`--cpu-temp`, `60–95 °C` `Tctl`) via `asus-armoury`, native `ryzen_smu` MP1 mailbox (with live `pm_table` read-back), or `ryzenadj` fallback; global & per-CPU boost (including stale kernel `processor_thermal` `FREQ_QOS_MAX` latch recovery); all-thread, per-CCD, and per-physical-core (`+SMT`) frequency ceilings; NVIDIA core-clock lock (`--gpu-clock`), dynamic boost (`--nv-boost`), and temp target (`--nv-temp`). |
+| **Power & Clocks** | Platform profiles (`quiet` / `balanced` / `performance`), `asusd` AC & battery auto-profile takeover, CPU EPP (with automatic `amd-pstate-epp` governor unlock), CPU power limits (`--pl Q45` / `B60` / `P80` or custom `PL1,PL2[,PL3]`), AMD CPU thermal ceiling (`--cpu-temp`, `60–95 °C` `Tctl`) via `asus-armoury`, native `ryzen_smu` MP1 mailbox (with live `pm_table` read-back), or `ryzenadj` fallback; global & per-CPU boost (including `intel_pstate/no_turbo` and stale kernel `processor_thermal` `FREQ_QOS_MAX` latch recovery); all-thread, per-group (`CCD` / `P`·`E`·`LP-E` / `Zen`·`Zen-c`), and per-physical-core (`+SMT`) frequency ceilings; NVIDIA core-clock lock (`--gpu-clock`), dynamic boost (`--nv-boost`), and temp target (`--nv-temp`). |
 | **Fans** | Interactive dual 8-point CPU/GPU fan curve graph (`%` and raw `0–255` PWM), live temperature indicator, automatic monotonic curve normalization, uncorrupted OEM Quiet / Balanced / Performance presets, reusable saved fan curves (`fan_curves/*.fc`), per-fan custom on/off toggle, EC write with full `hwmon` read-back verification. |
 | **Display & Battery** | Compositor refresh-rate switching (`KDE Plasma Wayland` & `Hyprland`, read-back verified), panel overdrive (`panel_od`), battery charge limit (`20–100%`), one-shot charge-to-100% (`--battery-oneshot`). |
 | **Lighting** | Keyboard backlight (`off` / `low` / `med` / `high`), single-zone AURA effects, preset colors and custom 6-digit hex codes (strictly filtered to effects the keyboard actually advertises via `asusd`), optional `daeboard` LED daemon start/stop/reload and interactive key-binds editor (`b`). |
@@ -69,12 +69,12 @@ Launch `ctron` with no arguments to open the fullscreen interface. The top bar k
 
 ### 1 · Power & Core Limits
 
-Stage platform profile, `asusd` AC/battery auto-profiles, EPP preference, Quick mode, PPT presets/watt ceilings (`SPL`/`SPPT`/`FPPT`), GPU clock lock, CPU boost, aggregate CPU clock limit, and CPU `Tctl` thermal limit. Press `c` (or click a core) to focus the side-by-side **CORE LIMITS** grid — physical cores grouped by CCD (editing one cell stages both SMT threads together, or select a CCD header to cap the whole CCD at once). Nothing writes until you press `w` or `Enter`; `r` reverts all staged changes to live hardware.
+Stage platform profile, `asusd` AC/battery auto-profiles, EPP preference, Quick mode, power-limit presets/watt ceilings (`PL1`/`PL2` on 2-limit platforms, `PL1`/`PL2`/`PL3` on AMD), GPU clock lock, CPU boost, aggregate CPU clock limit, and AMD CPU `Tctl` thermal limit. Press `c` (or click a core) to focus the side-by-side **CORE LIMITS** grid — physical cores grouped by domain (`CCD1`/`CCD2`, `P-CORES`/`E-CORES`/`LP-E`, or `ZEN`/`ZEN-C`; editing one cell stages both SMT threads together, or select a group header to cap the whole group at once). Nothing writes until you press `w` or `Enter`; `r` reverts all staged changes to live hardware.
 
 <p align="center">
-  <img src="docs/tui-power.png" alt="ctron TUI — 1 Power view with inline CCD/per-core frequency limits grid">
+  <img src="docs/tui-power.png" alt="ctron TUI — 1 Power view with inline group/per-core frequency limits grid">
   <br>
-  <sub><b>1 Power</b> — staged power/clock controls alongside the inline CCD &amp; per-core frequency ceiling grid.</sub>
+  <sub><b>1 Power</b> — staged power/clock controls alongside the inline group &amp; per-core frequency ceiling grid.</sub>
 </p>
 
 ### 2 · Fans
@@ -116,7 +116,7 @@ Splits the left pane into **Snapshots** (`profiles/*.ctr`) on top and **Saved Fa
 Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-section read-only telemetry dashboard**: `CPU`, `GPU`, `iGPU`, `RAM`, `STORAGE`, `NET`, `FAN`, and `POWER`, all zone-colored in real time.
 
 - Walk the grid with `h`/`j`/`k`/`l` and press `Enter` to open a section's **detail page** (`1`–`8` jump directly between sections, `h`/`l` step prev/next, `Esc` returns to the grid).
-- Detail pages show `now / min / avg / max` tables alongside fresh hardware context (PPT/EPP, per-core ceilings, GPU pstate/VRAM/throttle reasons, battery health, load 1/5/15 min, mount usage, Wi-Fi signal). The CPU detail page includes a live per-physical-core utilization & clock grid (SMT merged) plus `busiest` and `avg` series.
+- Detail pages show `now / min / avg / max` tables alongside fresh hardware context (PL/EPP, per-core ceilings, GPU pstate/VRAM/throttle reasons, battery health, load 1/5/15 min, mount usage, Wi-Fi signal). The CPU detail page includes a live per-physical-core utilization & clock grid (SMT merged) plus `busiest` and `avg` series.
 - Press `s` to toggle `MIN/AVG/MAX` between the rolling **60 s window** and **since last reset**; press `r` (or click `[r] reset stats`) to clear all counters.
 
 <p align="center">
@@ -139,7 +139,7 @@ Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-se
 | | `e` | Type exact value (watts, MHz, °C, battery %, 6-digit hex color) |
 | | `w` / `Enter` · `r` | Apply all staged edits · revert staged edits to live hardware |
 | | `c` / `b` | Focus inline **Core Limits** grid (`1 Power`) · **daeboard** binds editor (`3 Display & Light`) |
-| **Core Limits** | `h`/`l` · `e` · `a`/`A` · `o` · `r` | Step ±100 MHz · exact MHz · apply to CCD / all cores · reset to max · undo |
+| **Core Limits** | `h`/`l` · `e` · `a`/`A` · `o` · `r` | Step ±100 MHz · exact MHz · apply to group / all cores · reset to max · undo |
 | **Fans** | `c` / `g` · `<` / `>` | Switch CPU / GPU curve · select curve point |
 | | `h`/`l`/`j`/`k` (`J`/`K`) | Nudge selected point Temp / PWM (`J`/`K` ±5%) |
 | | `e` / `p` · `+` / `-` · `i` | Exact Temp / PWM (or %) · add/remove point · toggle grid guides |
