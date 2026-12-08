@@ -1205,15 +1205,35 @@ static void check_read_u64(void)
     CHECK(ut_write_file(p, "0\n") == 0 &&
           ut_read_u64(p, &v) == 0 && v == 0ULL,
           "ut_read_u64 parses honest 0");
-    CHECK(ut_write_file(p, "-5\n") == 0 && ut_read_u64(p, &v) == -1,
-          "ut_read_u64 rejects negative numbers");
-    CHECK(ut_write_file(p, "123abc\n") == 0 && ut_read_u64(p, &v) == -1,
-          "ut_read_u64 rejects trailing garbage");
-    CHECK(ut_write_file(p, "") == 0 && ut_read_u64(p, &v) == -1,
-          "ut_read_u64 rejects empty file");
+    errno = 0;
+    CHECK(ut_write_file(p, "-5\n") == 0 && ut_read_u64(p, &v) == -1 && errno == EINVAL,
+          "ut_read_u64 rejects negative numbers with EINVAL");
+    errno = 0;
+    CHECK(ut_write_file(p, "123abc\n") == 0 && ut_read_u64(p, &v) == -1 && errno == EINVAL,
+          "ut_read_u64 rejects trailing garbage with EINVAL");
+    errno = 0;
+    CHECK(ut_write_file(p, "99999999999999999999999999999\n") == 0 &&
+          ut_read_u64(p, &v) == -1 && errno == ERANGE,
+          "ut_read_u64 rejects uint64 overflow with ERANGE");
+    errno = 0;
+    CHECK(ut_write_file(p, "") == 0 && ut_read_u64(p, &v) == -1 &&
+          (errno == EIO || errno == EINVAL),
+          "ut_read_u64 rejects empty file with error errno");
+    if (geteuid() != 0) {
+        CHECK(ut_write_file(p, "42\n") == 0, "u64 write before chmod 0000");
+        chmod(p, 0000);
+        errno = 0;
+        CHECK(ut_read_u64(p, &v) == -1 && errno == EACCES,
+              "ut_read_u64 preserves EACCES on 0000 file (CVE-2020-8694)");
+        chmod(p, 0600);
+    }
     unlink(p);
-    CHECK(ut_read_u64(p, &v) == -1 && ut_read_u64(NULL, &v) == -1,
-          "ut_read_u64 rejects missing/NULL path");
+    errno = 0;
+    CHECK(ut_read_u64(p, &v) == -1 && errno == ENOENT,
+          "ut_read_u64 preserves ENOENT on missing file");
+    errno = 0;
+    CHECK(ut_read_u64(NULL, &v) == -1 && errno == EINVAL,
+          "ut_read_u64 rejects NULL path with EINVAL");
 }
 
 void test_util_config_run(void)

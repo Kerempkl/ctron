@@ -5,7 +5,27 @@
 
 ---
 
-## Latest session — 2026-12-08 (Release v0.16.0 Prepared & Verified)
+## Latest session — 2026-12-08 (Test Suite Modernization & Phase B Coverage Refresh)
+
+**Antigravity / ASUS TUF A-series** — refreshed the automated unit, mock-sysfs, shell-completion, and TUI smoke suites atop `v0.16.0` (`a7caf74`):
+
+- **Unit test runner & daeboard coverage (`tests/test_harness.h`, `tests/test_core.c`, `tests/test_daeboard.c`):**
+  - Added global assertion counter (`g_test_checks`), per-suite check counts (`fan` 128, `util_config` 515, `hw_parse` 307, `snapshots` 229, `sysfs_mock` 226 → **1405 checks**), and CLI substring suite filtering (`./build/test_core <substr>`, exit `2` on no match).
+  - Added check counter and `file:line` failure diagnostics to `test_daeboard.c`, plus brightness/color boundary cases and `CTRON_SYSFS_ROOT` offline-shield verification (**19 checks**).
+- **Hardened `errno` & mock-sysfs assertions (`tests/test_util_config.c`, `tests/test_sysfs_mock.c`):**
+  - Verified exact `errno` preservation in `ut_read_u64()` (`EINVAL`, `ERANGE` overflow, empty-file error, `EACCES` on `chmod 0000` CVE-2020-8694 when non-root, and `ENOENT`).
+  - Added `/run/thermald/thermald.pid` edge-case & round-trip checks in `check_sys_path_edges()` and verified `ut_priv_denied()` latching on read-only TCC `cur_state`.
+- **Shell completion & TUI smoke expansion (`scripts/completion_test.py`, `scripts/tui_smoke.py`):**
+  - Added 11 new completion test cases (**75/75 checks** each across bash, zsh, and fish) covering `--freq=`, `--battery`, `--pl`, `--cpu-temp`, `--nv-boost`, `--nv-temp`, and `--apply-startup --dr`.
+  - Updated `scripts/tui_smoke.py` to `v0.16.0` (`sys_path()` synced with `/run/thermald/`, check-count summary, remaining `PPT` test strings updated to `PL`) and expanded `flow_offline_hybrid_tui()` (`hybrid_intel_b` text `--doctor`/`--status`, `4 Snapshots` portable `cpu-temp = off` round-trip, `CVE-2020-8694` CPU Telemetry note; plus `hybrid_intel_i915` verifying Intel `i915` `gt_act_freq_mhz` 950 MHz detail and missing `max_power_uw` → `powercap max unavailable`).
+- **Verification:** UBSan+LSan (`-fno-sanitize-recover=all`) `make test` (`1405 + 19 = 1424 checks`, 0 UB, 0 leaks), clean `make` (0 warnings), `make comptest` (bash/zsh/fish 75/75 each), `make tuitest-offline` (19/19 flows, **91 checks**), live `make tuitest` (18/18 flows, **81 checks**), `make check-version`, and `make check-help` all PASS.
+- **Next:** working tree ready for user commit (`test: refresh unit, mock-sysfs, completion and TUI smoke suites`).
+
+Signed: **Antigravity** — `v0.16.0` test suite refresh complete and verified.
+
+---
+
+## Previous session — 2026-12-08 (Release v0.16.0 Prepared & Verified)
 
 **Antigravity / ASUS TUF A-series** — completed final pre-release audit across the entire codebase and cut **`v0.16.0`** (consolidating the `CTRON_SYSFS_ROOT` offline test shield & 4-unit `hw*.c` split, full `5 Telemetry` revamp, and Intel Core / Core Ultra + unified hybrid topology Phases A & B):
 

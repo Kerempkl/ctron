@@ -939,12 +939,19 @@ static void check_sys_path_edges(void)
     CHECK(ut_sys_path("/etc/asusd/asusd.ron", buf, sizeof buf) != NULL &&
           strcmp(buf, "/etc/asusd/asusd.ron") == 0,
           "sys_path: root='///' yields '/etc/asusd/asusd.ron'");
+    CHECK(ut_sys_path("/run/thermald/thermald.pid", buf, sizeof buf) != NULL &&
+          strcmp(buf, "/run/thermald/thermald.pid") == 0,
+          "sys_path: root='///' yields '/run/thermald/thermald.pid'");
 
     /* Trailing slash normalisation & sibling-prefix safety on ut_sys_unroot */
     setenv("CTRON_SYSFS_ROOT", "/tmp/ctron_m///", 1);
     CHECK(ut_sys_path("/sys/class/hwmon/hwmon0", buf, sizeof buf) != NULL &&
           strcmp(buf, "/tmp/ctron_m/sys/class/hwmon/hwmon0") == 0,
           "sys_path: strips trailing slashes from root");
+    CHECK(ut_sys_path("/run/thermald/thermald.pid", buf, sizeof buf) != NULL &&
+          strcmp(buf, "/tmp/ctron_m/run/thermald/thermald.pid") == 0 &&
+          strcmp(ut_sys_unroot(buf), "/run/thermald/thermald.pid") == 0,
+          "sys_path/unroot: /run/thermald/ round-trips cleanly");
     CHECK(strcmp(ut_sys_unroot("/tmp/ctron_m/sys/class/hwmon/hwmon0"),
                  "/sys/class/hwmon/hwmon0") == 0,
           "sys_unroot: strips root prefix back to canonical /sys/...");
@@ -1951,13 +1958,15 @@ static void check_mock_intel_phase_b(void)
                   ut_read_int("/sys/class/thermal/cooling_device2/cur_state") == 0,
                   "phase_b_ultra: cpu-temp off restores TCC offset 0 (TjMax 110 C)");
 
-            /* Read-only locked cur_state fails cleanly */
+            /* Read-only locked cur_state fails cleanly and sets ut_priv_denied() */
             if (geteuid() != 0) {
                 char cs[640];
                 snprintf(cs, sizeof cs, "%s/sys/class/thermal/cooling_device2/cur_state", root);
                 chmod(cs, 0444);
-                CHECK(ctrl_set_cpu_temp(&hw, 100) != 0,
-                      "phase_b_ultra: read-only TCC cur_state fails cleanly");
+                ut_priv_denied_clear();
+                CHECK(ctrl_set_cpu_temp(&hw, 100) != 0 && ut_priv_denied(),
+                      "phase_b_ultra: read-only TCC cur_state fails cleanly with priv_denied");
+                ut_priv_denied_clear();
                 chmod(cs, 0644);
             }
 

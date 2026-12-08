@@ -8,9 +8,11 @@
 #include <stdio.h>
 
 extern int g_test_failures;
+extern int g_test_checks;
 
 #define CHECK(cond, name)                                                     \
     do {                                                                      \
+        g_test_checks++;                                                      \
         if (!(cond)) {                                                        \
             fprintf(stderr, "FAIL %s (%s:%d)\n", name, __FILE__, __LINE__);   \
             g_test_failures++;                                                \

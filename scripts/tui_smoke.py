@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ctron v0.12.0 TUI smoke harness (Konsept C layout & unified keymap).
+"""ctron v0.16.0 TUI smoke harness (Konsept C layout & unified keymap).
 
 Runs the real ./build/ctron TUI under a pty and drives it with keys and
 mouse clicks. A responder answers notcurses's terminal queries during
@@ -7,9 +7,9 @@ the FIRST ~1 s only, then stays silent while draining output.
 
 Usage:  scripts/tui_smoke.py [--offline] [path-to-ctron] [flow-substring ...]
 
-`--offline` synthesizes a temporary mock /sys + /proc + /etc/asusd tree and
-sets CTRON_SYSFS_ROOT so the entire 18-flow suite runs hermetically without
-real ASUS hardware, sudo, or host daemons (suitable for CI containers).
+`--offline` synthesizes a temporary mock /sys + /proc + /etc/asusd + /run/thermald
+tree and sets CTRON_SYSFS_ROOT so the entire 19-flow suite runs hermetically
+without real ASUS hardware, sudo, or host daemons (suitable for CI containers).
 Flow substrings select a subset, e.g. `scripts/tui_smoke.py --offline ./build/ctron resize`.
 """
 
@@ -34,13 +34,17 @@ RESPONDER_WINDOW_S = 1.0
 TICK = 0.05
 
 failures = []
+passed = 0
 
 
 def sys_path(p):
-    """Resolve a /sys, /proc or /etc/asusd path under CTRON_SYSFS_ROOT when set."""
+    """Resolve a /sys, /proc, /etc/asusd or /run/thermald path under CTRON_SYSFS_ROOT."""
     root = os.environ.get("CTRON_SYSFS_ROOT", "")
     if root.startswith("/") and (
-        p.startswith("/sys/") or p.startswith("/proc/") or p.startswith("/etc/asusd/")
+        p.startswith("/sys/")
+        or p.startswith("/proc/")
+        or p.startswith("/etc/asusd/")
+        or p.startswith("/run/thermald/")
     ):
         return root.rstrip("/") + p
     return p
@@ -255,6 +259,8 @@ def fail(flow, msg):
 
 
 def ok(flow, msg):
+    global passed
+    passed += 1
     print(f"  ok   [{flow}] {msg}")
 
 
@@ -1550,12 +1556,12 @@ def flow_saved_fan_curves():
 
 
 def flow_power_revert_and_boot_snap():
-    """Unapplied PPT stays honest '--' on open and 'r' (zero fake 45 W),
-    BIOS-unavailable PPT limits refuses cleanly, same-boot PPT/GPU memory
+    """Unapplied PL stays honest '--' on open and 'r' (zero fake 45 W),
+    BIOS-unavailable PL limits refuses cleanly, same-boot PL/GPU memory
     shows (set), 'r' reverts Power + CORE LIMITS, and Preferences Boot snapshot."""
     has_live_smu = os.path.exists(sys_path("/sys/kernel/ryzen_smu_drv/pm_table"))
-    # Part A: fresh Power screen -> no fabricated 45/55 W when unset, PPT limits
-    # locked when BIOS maxima are unavailable, exact-typed SPL stages & reverts.
+    # Part A: fresh Power screen -> no fabricated 45/55 W when unset, PL limits
+    # locked when BIOS maxima are unavailable, exact-typed PL1 stages & reverts.
     with IsolatedConfig():
         s0 = Session("power_unset")
         try:
@@ -1567,11 +1573,11 @@ def flow_power_revert_and_boot_snap():
                 fail("power_unset", "fresh Power screen must not show fake 45/55 W")
                 return
             if b"BIOS limits unavailable" not in f0:
-                fail("power_unset", "PPT limits row must show BIOS limits unavailable")
+                fail("power_unset", "PL limits row must show BIOS limits unavailable")
                 return
-            ok("power_unset", "fresh Power screen has no fake PPT values and locks PPT limits off")
+            ok("power_unset", "fresh Power screen has no fake PL values and locks PL limits off")
 
-            # Move to Sustained SPL (row 6), type exact 53 W (live-state independent)
+            # Move to Sustained PL1 (row 6), type exact 53 W (live-state independent)
             for _ in range(6):
                 s0.key(b"j")
             m_q = s0.mark()
@@ -1581,30 +1587,30 @@ def flow_power_revert_and_boot_snap():
             s0.key(b"53")
             s0.key(b"\r")
             if not s0.wait_for(b"53 W", since=m_q, timeout=6.0):
-                fail("power_unset", "typing 53 W on SPL row did not stage 53 W")
+                fail("power_unset", "typing 53 W on PL1 row did not stage 53 W")
                 return
-            # Move to PPT limits (row 9: 3x j) and try toggling off -> must refuse cleanly
+            # Move to PL limits (row 9: 3x j) and try toggling off -> must refuse cleanly
             for _ in range(3):
                 s0.key(b"j")
             m_lim = s0.mark()
             s0.key(b"l")
             if not s0.wait_for(b"no safe maxima", since=m_lim, timeout=6.0):
-                fail("power_unset", "PPT limits toggle did not log honest BIOS refusal")
+                fail("power_unset", "PL limits toggle did not log honest BIOS refusal")
                 return
-            ok("power_unset", "PPT limits off refuses without fabricating 90/120/120 W")
+            ok("power_unset", "PL limits off refuses without fabricating 90/120/120 W")
 
             # Press 'r' -> reverts back to honest baseline (zero stale 53 W / fake 45 W) + synced
             m_r = s0.mark()
             s0.key(b"r")
             if not s0.wait_for(b"reverted", since=m_r, timeout=6.0) or \
                not s0.wait_for(b"synced", since=m_r, timeout=6.0):
-                fail("power_unset", "'r' did not revert staged PPT cleanly to synced")
+                fail("power_unset", "'r' did not revert staged PL cleanly to synced")
                 return
             after_r = s0.bytes_since(m_r)
             if b"53 W" in after_r or (not has_live_smu and b"45 W" in after_r):
                 fail("power_unset", "'r' left staged/fake watts after revert")
                 return
-            ok("power_unset", "'r' reverts staged PPT back to honest baseline (no fake values)")
+            ok("power_unset", "'r' reverts staged PL back to honest baseline (no fake values)")
             rc0 = s0.quit_expect0()
             if rc0 != 0:
                 fail("power_unset", f"q exit {rc0!r}")
@@ -1612,7 +1618,7 @@ def flow_power_revert_and_boot_snap():
         finally:
             s0.close()
 
-    # Part B: same-boot PPT/GPU memory display, Power + CORE LIMITS 'r' revert,
+    # Part B: same-boot PL/GPU memory display, Power + CORE LIMITS 'r' revert,
     # and Preferences -> Boot snapshot selection + --apply-startup --dry-run.
     with open(sys_path("/proc/sys/kernel/random/boot_id"), "r") as bf:
         boot_id = bf.read().strip()
@@ -1642,16 +1648,16 @@ def flow_power_revert_and_boot_snap():
                 return
             frame = s.bytes_since(0)
             if b"1400 MHz (set)" not in frame or (not has_live_smu and b"60 W (set)" not in frame):
-                fail("power_boot", "same-boot PPT/GPU memory not shown as (set)")
+                fail("power_boot", "same-boot PL/GPU memory not shown as (set)")
                 return
             if b"synced" not in frame:
                 fail("power_boot", "remembered boot memory must not mark edits dirty")
                 return
-            ok("power_boot", "same-boot GPU/PPT memory displayed honestly and synced")
+            ok("power_boot", "same-boot GPU/PL memory displayed honestly and synced")
 
-            # Stage exact SPL on left Power list, then stage a core in CORE LIMITS,
+            # Stage exact PL1 on left Power list, then stage a core in CORE LIMITS,
             # then press 'r' inside CORE LIMITS -> BOTH must revert to baseline.
-            for _ in range(6):     # PW_SPL
+            for _ in range(6):     # PW_PL1
                 s.key(b"j")
             m_st = s.mark()
             s.key(b"e")
@@ -1660,7 +1666,7 @@ def flow_power_revert_and_boot_snap():
             s.key(b"53")
             s.key(b"\r")
             if not s.wait_for(b"53 W", since=m_st, timeout=6.0):
-                fail("power_boot", "typing 53 W on SPL row did not stage 53 W")
+                fail("power_boot", "typing 53 W on PL1 row did not stage 53 W")
                 return
             s.key(b"c")            # focus inline CORE LIMITS
             if ccd_n > 1:
@@ -1676,7 +1682,7 @@ def flow_power_revert_and_boot_snap():
                not s.wait_for(b"synced", since=m_rv, timeout=6.0):
                 fail("power_boot", "'r' did not revert Power and rail to synced")
                 return
-            ok("power_boot", "'r' reverts both Power PPT/Presets and CORE LIMITS to baseline")
+            ok("power_boot", "'r' reverts both Power PL/Presets and CORE LIMITS to baseline")
 
             # Preferences (',') -> Boot snapshot (default off -> select daily)
             s.key(b"\x1b")         # leave CORE LIMITS
@@ -1978,6 +1984,12 @@ def flow_offline_hybrid_tui():
         _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_name", "short_term\n")
         _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw", "75000000\n")
         _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_max_power_uw", "115000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/energy_uj", "50000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/max_energy_range_uj", "262143328850\n")
+        ep_ultra = ultra + "/sys/class/powercap/intel-rapl:0/energy_uj"
+        non_root = (os.geteuid() != 0)
+        if non_root:
+            os.chmod(ep_ultra, 0o000)
         _write_tree(ultra, "/sys/class/thermal/cooling_device2/type", "TCC Offset\n")
         _write_tree(ultra, "/sys/class/thermal/cooling_device2/max_state", "15\n")
         _write_tree(ultra, "/sys/class/thermal/cooling_device2/cur_state", "10\n")
@@ -1988,10 +2000,20 @@ def flow_offline_hybrid_tui():
 
         os.environ["CTRON_SYSFS_ROOT"] = ultra
         with IsolatedConfig() as cfg:
+            pdir = os.path.join(cfg, "profiles")
+            os.makedirs(pdir, exist_ok=True)
+            stock_ctr = os.path.join(pdir, "stock.ctr")
+            with open(stock_ctr, "w") as pf:
+                pf.write("# ctron snapshot\n[perf]\nprofile = balanced\n[power]\ncpu-temp = off\n")
+
             dr = subprocess.run([BIN, "--config-dir", cfg, "--doctor", "--json"],
                                 capture_output=True, text=True, timeout=10)
             st = subprocess.run([BIN, "--config-dir", cfg, "--status", "--json"],
                                 capture_output=True, text=True, timeout=10)
+            dr_txt = subprocess.run([BIN, "--config-dir", cfg, "--doctor"],
+                                    capture_output=True, text=True, timeout=10)
+            st_txt = subprocess.run([BIN, "--config-dir", cfg, "--status"],
+                                    capture_output=True, text=True, timeout=10)
             if (dr.returncode != 0 or
                 '"pl_iface": "intel_rapl"' not in dr.stdout or
                 '"thermald_active": true' not in dr.stdout or
@@ -2006,7 +2028,21 @@ def flow_offline_hybrid_tui():
                 '"pl1_w": 45, "pl2_w": 75, "pl3_w": null' not in st.stdout):
                 fail("hybrid_intel_b", f"Phase B --status --json bad: rc={st.returncode} out={st.stdout!r}")
                 return
-            ok("hybrid_intel_b", "Phase B CLI JSON: intel_rapl (45/75 W), thermald_active, tcc_offset (100 C), xe iGPU (1200 MHz)")
+            if (dr_txt.returncode != 0 or
+                "TCC offset    : yes (cooling_device; range 95" not in dr_txt.stdout or
+                "live 100 °C)" not in dr_txt.stdout or
+                "iGPU driver   : xe" not in dr_txt.stdout or
+                "thermald      : active" not in dr_txt.stdout or
+                (non_root and "root-only (0400, CVE-2020-8694" not in dr_txt.stdout)):
+                fail("hybrid_intel_b", f"Phase B text --doctor bad: rc={dr_txt.returncode} out={dr_txt.stdout!r}")
+                return
+            if (st_txt.returncode != 0 or
+                "limit 100 °C (TjMax 110 °C)" not in st_txt.stdout or
+                "1200 MHz (xe" not in st_txt.stdout or
+                "45 / 75 W (PL1/PL2; live intel_rapl)" not in st_txt.stdout):
+                fail("hybrid_intel_b", f"Phase B text --status bad: rc={st_txt.returncode} out={st_txt.stdout!r}")
+                return
+            ok("hybrid_intel_b", "Phase B CLI JSON+text: intel_rapl (45/75 W), thermald, 0400 CVE-2020-8694, TCC (100 C), xe (1200 MHz)")
 
             s = Session("hybrid_intel_b")
             try:
@@ -2026,6 +2062,28 @@ def flow_offline_hybrid_tui():
                     return
                 s.key(b"r")
                 time.sleep(0.15)
+                # 4 Snapshots: portable 'cpu-temp = off' renders as 'off (stock)' and never turns into 95 C
+                m_sp = s.mark()
+                s.key(b"4")
+                if not s.wait_for(b"off (stock)", since=m_sp, timeout=6.0):
+                    fail("hybrid_intel_b", "4 Snapshots did not render portable cpu-temp = off as 'off (stock)'")
+                    return
+                s.key(b"e")
+                time.sleep(0.15)
+                s.key(b"l")  # edit profile balanced -> performance so snapshot is dirty
+                time.sleep(0.15)
+                m_sv = s.mark()
+                s.key(b"w")  # save snapshot
+                if not s.wait_for(b"saved", since=m_sv, timeout=6.0):
+                    fail("hybrid_intel_b", "4 Snapshots did not save edited stock.ctr")
+                    return
+                with open(stock_ctr, "r") as pf:
+                    saved_ctr = pf.read()
+                if "cpu-temp = off\n" not in saved_ctr or "cpu-temp = 95" in saved_ctr:
+                    fail("hybrid_intel_b", f"4 Snapshots corrupted portable cpu-temp = off: {saved_ctr!r}")
+                    return
+                ok("hybrid_intel_b", "4 Snapshots preserves portable cpu-temp = off ('off (stock)') on Intel")
+
                 m_t = s.mark()
                 s.key(b"5")
                 if not s.wait_for(b"TELEMETRY", since=m_t, timeout=6.0) or \
@@ -2037,6 +2095,9 @@ def flow_offline_hybrid_tui():
                 if not s.wait_for(b"METRIC", since=m_c, timeout=6.0):
                     fail("hybrid_intel_b", "Enter did not open Telemetry CPU detail")
                     return
+                if non_root and not s.wait_for(b"CVE-2020-8694", since=m_c, timeout=6.0):
+                    fail("hybrid_intel_b", "CPU telemetry detail missing 0400 CVE-2020-8694 RAPL note")
+                    return
                 m_ig = s.mark()
                 s.key(b"3")
                 if not s.wait_for(b"Intel xe iGPU", since=m_ig, timeout=6.0) or \
@@ -2044,7 +2105,7 @@ def flow_offline_hybrid_tui():
                    not s.wait_for(b"/sys/class/drm/card0", since=m_ig, timeout=6.0):
                     fail("hybrid_intel_b", "Intel xe iGPU detail missing 'Intel xe iGPU' / '1200 MHz' / sysfs path")
                     return
-                ok("hybrid_intel_b", "Phase B TUI: live TCC Offset (95–110 °C) staging & xe iGPU 1200 MHz detail")
+                ok("hybrid_intel_b", "Phase B TUI: live TCC Offset (95–110 °C), CVE-2020-8694 note & xe iGPU 1200 MHz detail")
                 s.key(b"\x1b")
                 time.sleep(0.15)
                 rc = s.quit_expect0()
@@ -2052,7 +2113,63 @@ def flow_offline_hybrid_tui():
                     fail("hybrid_intel_b", f"q exit {rc!r}")
             finally:
                 s.close()
+
+            # 1c. Switch card0 to Intel i915 + remove max_power_uw -> verify powercap max unavailable & i915 detail
+            shutil.rmtree(ultra + "/sys/class/drm/card0/device/tile0", ignore_errors=True)
+            _write_tree(ultra, "/sys/class/drm/card0/gt_act_freq_mhz", "950\n")
+            for rel_rm in (
+                "/sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw",
+                "/sys/class/powercap/intel-rapl:0/constraint_1_max_power_uw",
+                "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_max_power_uw",
+                "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_max_power_uw",
+            ):
+                p_rm = ultra + rel_rm
+                if os.path.exists(p_rm):
+                    os.unlink(p_rm)
+            dr_i915 = subprocess.run([BIN, "--config-dir", cfg, "--doctor", "--json"],
+                                     capture_output=True, text=True, timeout=10)
+            if (dr_i915.returncode != 0 or
+                '"igpu_driver": "i915"' not in dr_i915.stdout or
+                '"pl_limits_bios": false' not in dr_i915.stdout):
+                fail("hybrid_intel_i915", f"i915 --doctor --json bad: rc={dr_i915.returncode} out={dr_i915.stdout!r}")
+                return
+            s_i = Session("hybrid_intel_i915")
+            try:
+                if not s_i.wait_render(6.0):
+                    fail("hybrid_intel_i915", "no frame rendered")
+                    return
+                if b"powercap max unavailable" not in s_i.bytes_since(0):
+                    fail("hybrid_intel_i915", "Intel RAPL without max_power_uw must show 'powercap max unavailable'")
+                    return
+                m_t = s_i.mark()
+                s_i.key(b"5")
+                if not s_i.wait_for(b"TELEMETRY", since=m_t, timeout=6.0):
+                    fail("hybrid_intel_i915", "'5' did not open Telemetry")
+                    return
+                m_c = s_i.mark()
+                s_i.key(b"\r")
+                if not s_i.wait_for(b"METRIC", since=m_c, timeout=6.0):
+                    fail("hybrid_intel_i915", "Enter did not open Telemetry CPU detail")
+                    return
+                m_ig = s_i.mark()
+                s_i.key(b"3")
+                if not s_i.wait_for(b"Intel i915", since=m_ig, timeout=6.0) or \
+                   not s_i.wait_for(b"gt_act_freq_mhz", since=m_ig, timeout=6.0) or \
+                   not s_i.wait_for(b"950 MHz", since=m_ig, timeout=6.0):
+                    fail("hybrid_intel_i915", "Intel i915 detail missing 'Intel i915' / 'gt_act_freq_mhz' / '950 MHz'")
+                    return
+                ok("hybrid_intel_i915", "Intel i915 iGPU (950 MHz) & missing powercap max_power_uw render cleanly")
+                rc_i = s_i.quit_expect0()
+                if rc_i != 0:
+                    fail("hybrid_intel_i915", f"q exit {rc_i!r}")
+            finally:
+                s_i.close()
     finally:
+        if os.path.exists(ultra + "/sys/class/powercap/intel-rapl:0/energy_uj"):
+            try:
+                os.chmod(ultra + "/sys/class/powercap/intel-rapl:0/energy_uj", 0o644)
+            except OSError:
+                pass
         shutil.rmtree(ultra, ignore_errors=True)
 
     # 2. AMD Strix Point (4Z+8Zc, ZEN/ZEN-C)
@@ -2200,9 +2317,9 @@ def main():
         for f in flows:
             f()
     if failures:
-        print(f"\n{len(failures)} failure(s)")
+        print(f"\n{len(failures)} failure(s) ({passed} passed)")
         return 1
-    print("\nall tui smoke flows passed")
+    print(f"\nall {len(flows)} tui smoke flows passed ({passed} checks)")
     return 0
 
 

@@ -11,6 +11,13 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ## [Unreleased]
 
+### Changed
+- **Test suite refresh (`tests/`, `scripts/completion_test.py`, `scripts/tui_smoke.py`):**
+  - Upgraded `tests/test_harness.h` and `tests/test_core.c` with per-assertion counting, per-suite summaries (`1405 checks` across 5 suites), and CLI suite substring filtering (`./build/test_core <substr>`), and expanded `tests/test_daeboard.c` (`19 checks`) with brightness/color boundary and `CTRON_SYSFS_ROOT` offline-shield tests.
+  - Strengthened `tests/test_util_config.c` (`ut_read_u64()` exact `errno` preservation including `ERANGE` overflow and `0000` `EACCES` CVE-2020-8694) and `tests/test_sysfs_mock.c` (`/run/thermald/thermald.pid` `ut_sys_path`/`ut_sys_unroot` coverage and read-only TCC `ut_priv_denied()` assertion).
+  - Expanded `scripts/completion_test.py` from 64 to **75 checks** per shell (bash, zsh, fish) covering `--pl`, `--cpu-temp`, `--freq=`, `--battery`, `--nv-boost`, `--nv-temp`, and `--apply-startup --dry-run`.
+  - Updated `scripts/tui_smoke.py` to `v0.16.0` (`/run/thermald/` in `sys_path()`, check-count summary, `PPT` → `PL` test labels) and expanded offline Intel Phase B coverage (`hybrid_intel_b` text `--doctor`/`--status`, portable `cpu-temp = off` snapshot preservation, `CVE-2020-8694` note; new `hybrid_intel_i915` sub-flow covering Intel `i915` iGPU detail and `powercap max unavailable` handling) — **19/19 offline (91 checks)** and **18/18 live (81 checks)**.
+
 ## [0.16.0] — 2026-12-08
 
 ### Added
