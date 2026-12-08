@@ -250,6 +250,7 @@ typedef struct {
     char igpu_card[256];   /* Intel DRM card dir (/sys/class/drm/cardN) */
     char igpu_hwmon[256];  /* Intel xe hwmon base (optional) */
     bool igpu_looked;      /* true once Intel DRM card scan ran */
+    bool igpu_hwmon_looked; /* true once Intel xe hwmon scan ran */
     char ram0[256], ram1[256];   /* spd5118 RAM module hwmon bases */
     char nvme0[256], nvme1[256]; /* nvme hwmon bases */
     char acpitz[256];            /* acpitz platform thermal hwmon base */
@@ -311,7 +312,7 @@ typedef struct {
     uint64_t rapl_max_uj[3];
     long rapl_prev_ms[3];
     bool rapl_primed[3];
-    bool rapl_energy_denied; /* EACCES/EPERM latch (0400, CVE-2020-8694) */
+    bool rapl_energy_denied[3]; /* per-domain EACCES/EPERM latch (0400, CVE-2020-8694) */
 } hw_cache_t;
 
 /* nth (0-based) hwmon whose name matches; 0 = first */

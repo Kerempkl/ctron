@@ -26,8 +26,11 @@
 Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
                          /usr/sbin/tee /sys/class/firmware-attributes/asus-armoury/*, \
                          /usr/sbin/tee /sys/devices/system/cpu/*, \
-                         /usr/sbin/tee /sys/class/powercap/intel-rapl*/enabled, \
-                         /usr/sbin/tee /sys/class/powercap/intel-rapl*/constraint_*_power_limit_uw, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl:0/enabled, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl:0/constraint_[0-9]_power_limit_uw, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl-mmio:0/enabled, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl-mmio:0/constraint_[0-9]_power_limit_uw, \
+                         /usr/sbin/tee /sys/bus/pci/devices/*/tcc_offset_degree_celsius, \
                          /usr/sbin/tee /sys/firmware/acpi/platform_profile, \
                          /usr/sbin/tee /sys/class/power_supply/*, \
                          /usr/sbin/tee /sys/class/leds/*, \

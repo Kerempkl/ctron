@@ -1791,7 +1791,7 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         if (rem >= 1) {
             const char *n1;
             if (hw->cpu_vendor == HW_CPU_INTEL) {
-                if (hw->cache.rapl_energy_denied)
+                if (hw->cache.rapl_energy_denied[0])
                     n1 = " PKG PWR = intel-rapl energy_uj (0400 root-only, CVE-2020-8694; see SECURITY.md)";
                 else if (hw->paths.rapl_msr[0])
                     n1 = " PKG PWR / CORE / UNCORE = intel-rapl energy_uj · PSI = 10 s CPU stall %";

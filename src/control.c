@@ -1470,6 +1470,9 @@ bool ctrl_pl_limits(const hw_state_t *hw,
         int eff1 = hw_rapl_effective_w(m1, mm1);
         int eff2 = hw_rapl_effective_w(m2, mm2);
         bool both = (eff1 >= 15 && eff2 >= 15 && eff2 >= eff1);
+        if (both && ((hw->pl1 > 0 && eff1 < hw->pl1) ||
+                     (hw->pl2 > 0 && eff2 < hw->pl2)))
+            both = false; /* max_power_uw reports nominal TDP below live stock PL */
         int pmin = (both && eff2 < 25) ? 15 : 25;
         if (pl1_min) *pl1_min = 15;
         if (pl1_max) *pl1_max = both ? eff1 : 115;
@@ -1578,6 +1581,8 @@ int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)
         hw->pl_set_2 = hw->pl2;
         hw->pl_set_3 = hw->pl3;
         hw->pl_set_off = false;
+        if (!prev_denied)
+            ut_priv_denied_clear();
         pl_log_ok(hw, hw->pl1, hw->pl2, hw->pl3, vrc > 0);
     } else if (hw->pl_mode == HW_PL_INTEL_RAPL && !prev_denied && !ut_priv_denied()) {
         ut_log("pl: FAILED (intel-rapl rejected write — MSR locked by firmware?)");
@@ -1685,21 +1690,26 @@ int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
         }
         /* Rule 4 dual read-back: verify cur_state == offset AND coretemp
          * temp<pkg>_max (when exposed) matches TjMax - offset (±1 °C). */
-        int got_off = ut_read_int(hw->paths.tcc_cur);
+        uint64_t got_u = 0;
+        int got_off = (ut_read_u64(hw->paths.tcc_cur, &got_u) == 0 && got_u <= 63)
+                          ? (int)got_u : -1;
         int got_lim = hw_tcc_offset_to_target(got_off, hw->cpu_tjmax_c);
         hw_read_cpu_temp(hw);
         bool cur_ok = (got_off == off);
         bool max_ok = (hw->cpu_temp_max_c <= 0 ||
                        abs(hw->cpu_temp_max_c - celsius) <= 1);
         if (!cur_ok || !max_ok) {
-            if (got_lim > 0)
-                hw->cpu_temp_lim = got_lim;
-            if (!cur_ok)
+            if (!cur_ok) {
+                if (got_lim > 0)
+                    hw->cpu_temp_lim = got_lim;
                 ut_log("cpu temp limit: %d °C verify FAILED (BIOS locked TCC offset: live offset %d → %d °C)",
                        celsius, got_off, got_lim);
-            else
+            } else {
+                if (hw->cpu_temp_max_c > 0)
+                    hw->cpu_temp_lim = hw->cpu_temp_max_c;
                 ut_log("cpu temp limit: %d °C verify FAILED (coretemp temp_max live %d °C — BIOS locked TCC offset?)",
                        celsius, hw->cpu_temp_max_c);
+            }
             return -1;
         }
         hw->cpu_temp_lim = got_lim > 0 ? got_lim : celsius;
@@ -1808,6 +1818,8 @@ int ctrl_pl_off(hw_state_t *hw)
         hw->pl_set_2 = hw->pl2;
         hw->pl_set_3 = hw->pl3;
         hw->pl_set_off = true;
+        if (!prev_denied)
+            ut_priv_denied_clear();
         if (n == 2)
             ut_log("pl: limits removed (%d/%d W maxima%s)",
                    hw->pl1, hw->pl2, vrc > 0 ? "; verified" : "");

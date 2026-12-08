@@ -1219,20 +1219,23 @@ static void check_hw_cache_isolation(void)
     hw1.cache.rapl_max_uj[0] = 999999ULL;
     hw1.cache.rapl_prev_ms[0] = 7777;
     hw1.cache.rapl_primed[0] = true;
-    hw1.cache.rapl_energy_denied = true;
+    hw1.cache.rapl_energy_denied[0] = true;
+    hw1.cache.rapl_energy_denied[1] = true;
+    hw1.paths.igpu_hwmon_looked = true;
 
     /* Mutating hw1 leaves hw2 untouched */
     CHECK(hw2.paths.cpu_temp[0] == '\0' && hw2.paths.amdgpu_dev[0] == '\0' &&
           !hw2.paths.gpu_rt_looked && hw2.paths.rapl_msr[0] == '\0' &&
           hw2.paths.tcc_cur[0] == '\0' && hw2.paths.igpu_card[0] == '\0' &&
-          !hw2.paths.igpu_looked,
+          !hw2.paths.igpu_looked && !hw2.paths.igpu_hwmon_looked,
           "hw_cache_reset: second instance paths stay clean");
     CHECK(hw2.cache.gpu_temp == -1 && hw2.cache.k10_ccd_ch[0] == -1 &&
           hw2.cache.coretemp_pkg_ch == -1 && hw2.cache.coretemp_core_n == 0 &&
           hw2.cache.stat_busy[0] == -1 && !hw2.cache.stat_primed &&
           hw2.cache.smu_ver == 0 && hw2.cache.sweep_last_full_ms == 0 &&
           hw2.cache.rapl_msr_pl1 == -1 && hw2.cache.rapl_mmio_pl2 == -1 &&
-          !hw2.cache.rapl_primed[0] && !hw2.cache.rapl_energy_denied,
+          !hw2.cache.rapl_primed[0] && !hw2.cache.rapl_energy_denied[0] &&
+          !hw2.cache.rapl_energy_denied[1],
           "hw_cache_reset: second instance cache stays isolated");
 
     hw_cache_reset(&hw1);
@@ -1241,7 +1244,8 @@ static void check_hw_cache_isolation(void)
           hw1.paths.rapl_msr[0] == '\0' && hw1.paths.rapl_mmio[0] == '\0' &&
           hw1.paths.rapl_core[0] == '\0' && hw1.paths.rapl_uncore[0] == '\0' &&
           hw1.paths.tcc_cur[0] == '\0' && hw1.paths.igpu_card[0] == '\0' &&
-          hw1.paths.igpu_hwmon[0] == '\0' && !hw1.paths.igpu_looked,
+          hw1.paths.igpu_hwmon[0] == '\0' && !hw1.paths.igpu_looked &&
+          !hw1.paths.igpu_hwmon_looked,
           "hw_cache_reset: clears all cached device paths");
     CHECK(hw1.cache.gpu_temp == -1 && hw1.cache.gpu_temp_mc == -1 &&
           hw1.cache.gpu_mw == -1 &&
@@ -1267,7 +1271,8 @@ static void check_hw_cache_isolation(void)
           hw1.cache.rapl_mmio_pl1 == -1 && hw1.cache.rapl_mmio_pl2 == -1 &&
           hw1.cache.rapl_prev_uj[0] == 0 && hw1.cache.rapl_max_uj[0] == 0 &&
           hw1.cache.rapl_prev_ms[0] == 0 && !hw1.cache.rapl_primed[0] &&
-          !hw1.cache.rapl_energy_denied,
+          !hw1.cache.rapl_energy_denied[0] && !hw1.cache.rapl_energy_denied[1] &&
+          !hw1.cache.rapl_energy_denied[2],
           "hw_cache_reset: resets k10temp/coretemp/SMU/RAPL/stat/sweep caches");
 }
 

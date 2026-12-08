@@ -1223,12 +1223,52 @@ static void check_snapshot_topology_v2(void)
                   profile_dry_run("pl2-on-3", &hw88, NULL, rerr, sizeof rerr) != 0,
               "2-limit numeric pl on 3-limit host reports pl diff and fails dry-run");
 
+        /* Portable cpu-temp = off round-trips as 'off' (never collapses to 95 C on Intel!) */
+        snprintf(rpth, sizeof rpth, "%s/profiles/ct-off.ctr", tmp);
+        CHECK(ut_write_file(rpth, "[power]\ncpu-temp = off\n") == 0, "write ct-off");
+        profile_meta_t mct;
+        char csum[160] = "";
+        CHECK(profile_meta_parse("ct-off", &mct) == 0 && mct.cpu_temp == -1,
+              "cpu-temp = off parses as portable -1 sentinel (not 95 C)");
+        profile_meta_summary(&mct, csum, sizeof csum);
+        CHECK(strstr(csum, "temp off") != NULL,
+              "cpu-temp = off summary prints 'temp off'");
+        CHECK(profile_save_meta("ct-off", &mct) == 0 &&
+                  ut_read_file_all(rpth, rbody, sizeof rbody) == 0 &&
+                  strstr(rbody, "\ncpu-temp = off") != NULL &&
+                  strstr(rbody, "cpu-temp = 95") == NULL,
+              "cpu-temp = off round-trips to 'cpu-temp = off' on save");
+        rhw.tcc_iface = HW_TCC_COOLING;
+        rhw.cpu_tjmax_c = 110;
+        rhw.tcc_max_offset = 15;
+        snprintf(rhw.paths.tcc_cur, sizeof rhw.paths.tcc_cur, "/sys/class/thermal/cooling_device2/cur_state");
+        rhw.cpu_temp_lim = 110;
+        CHECK(profile_meta_diff_count(&rhw, &mct) == 0 &&
+                  profile_dry_run("ct-off", &rhw, NULL, rerr, sizeof rerr) == 0,
+              "cpu-temp = off matches live Intel TjMax 110 C (0 diff, dry-run ok)");
+        rhw.cpu_temp_lim = 100;
+        CHECK(profile_meta_diff_count(&rhw, &mct) == 1,
+              "cpu-temp = off reports diff when Intel TCC live is throttled to 100 C");
+        hw88.cpu_temp_lim = 95;
+        CHECK(profile_meta_diff_count(&hw88, &mct) == 0,
+              "cpu-temp = off matches live AMD 95 C stock ceiling");
+        hw88.cpu_temp_lim = 85;
+        CHECK(profile_meta_diff_count(&hw88, &mct) == 1,
+              "cpu-temp = off reports diff when AMD Tctl live is 85 C");
+        {
+            char cap[256] = "";
+            profile_capture_line(&rhw, cap, sizeof cap);
+            CHECK(strstr(cap, "tcc 100°C") != NULL && strstr(cap, "tctl") == NULL,
+                  "profile_capture_line labels Intel TCC as 'tcc' (not 'tctl')");
+        }
+
         (void)profile_delete("raptor-stock");
         (void)profile_delete("raptor-ecap");
         (void)profile_delete("raptor-one-e");
         (void)profile_delete("b60-snap");
         (void)profile_delete("pl3-on-2");
         (void)profile_delete("pl2-on-3");
+        (void)profile_delete("ct-off");
     }
 
     /* cleanup */

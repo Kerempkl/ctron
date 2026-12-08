@@ -535,7 +535,9 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
         fprintf(f, "pl = %d,%d\n", m->pl1, m->pl2);
     else if (m->pl1 > 0 && m->pl2 > 0 && m->pl3 > 0)
         fprintf(f, "pl = %d,%d,%d\n", m->pl1, m->pl2, m->pl3);
-    if (m->cpu_temp > 0)
+    if (m->cpu_temp == -1)
+        fprintf(f, "cpu-temp = off\n");
+    else if (m->cpu_temp > 0)
         fprintf(f, "cpu-temp = %d\n", m->cpu_temp);
     if (m->gpu_clock == 0)
         fprintf(f, "gpu-clock = reset\n");
@@ -608,7 +610,9 @@ void profile_capture_line(const hw_state_t *hw, char *out, size_t n)
             off += (size_t)w;
     }
     if (hw->cpu_temp_lim > 0 && off < n)
-        snprintf(out + off, n - off, " · tctl %d°C", hw->cpu_temp_lim);
+        snprintf(out + off, n - off, " · %s %d°C",
+                 hw->cpu_vendor == HW_CPU_INTEL ? "tcc" : "tctl",
+                 hw->cpu_temp_lim);
 }
 
 int profile_export(const char *name, const hw_state_t *hw)
@@ -1283,8 +1287,10 @@ void profile_meta_summary(const profile_meta_t *m, char *out, size_t n)
         snprintf(pl, sizeof(pl), " · %d/%d/%dW", m->pl1, m->pl2, m->pl3);
 
     char tctl[28] = "";
-    if (m->cpu_temp > 0)
-        snprintf(tctl, sizeof(tctl), " · tctl %d°C", m->cpu_temp);
+    if (m->cpu_temp == -1)
+        snprintf(tctl, sizeof(tctl), " · temp off");
+    else if (m->cpu_temp > 0)
+        snprintf(tctl, sizeof(tctl), " · temp %d°C", m->cpu_temp);
 
     char aura[16] = "";
     if (m->aura[0]) {
@@ -1576,7 +1582,7 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                 }
             } else if (ut_ascii_ieq(key, "cpu-temp")) {
                 if (ut_ascii_ieq(val, "off") || ut_ascii_ieq(val, "reset")) {
-                    m->cpu_temp = CTRL_CPU_TEMP_MAX;
+                    m->cpu_temp = -1;
                 } else {
                     int ct = atoi(val);
                     if (ct >= 50 && ct <= 115)
@@ -1769,10 +1775,15 @@ static int diff_collect(const hw_state_t *hw, const profile_meta_t *m,
                 ADD_LABEL("pl");
         }
     }
-    if (m->cpu_temp > 0) {
+    if (m->cpu_temp != 0) {
         int live_ct = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim
                     : (hw->cpu_temp_set_valid ? hw->cpu_temp_set_c : -1);
-        if (live_ct > 0 && live_ct != m->cpu_temp)
+        int want_ct = m->cpu_temp;
+        if (want_ct == -1) {
+            int hi = CTRL_CPU_TEMP_MAX;
+            want_ct = ctrl_cpu_temp_range(hw, NULL, &hi) ? hi : -1;
+        }
+        if (live_ct > 0 && want_ct > 0 && live_ct != want_ct)
             ADD_LABEL("cpu-temp");
     }
     if (m->fan_cpu_on >= 0 && m->fan_cpu_on != (int)hw->fan_cpu_on)

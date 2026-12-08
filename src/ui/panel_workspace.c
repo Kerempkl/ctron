@@ -575,8 +575,10 @@ static void pw_nudge_row(int row, int dir)
     case PW_PL_LIMITS:
         pw_refresh_limits();
         if (!pw_lim_known) {
-            ut_log("pl limits: unavailable — BIOS exposes no safe maxima "
-                   "(set %s manually)", hw->pl_n == 2 ? "PL1/PL2" : "PL1/PL2/PL3");
+            ut_log("pl limits: unavailable — %s exposes no safe maxima "
+                   "(set %s manually)",
+                   hw->pl_mode == HW_PL_INTEL_RAPL ? "intel-rapl" : "BIOS",
+                   hw->pl_n == 2 ? "PL1/PL2" : "PL1/PL2/PL3");
             return;
         }
         if (!g_ui.pwv_pl_off) {
@@ -876,7 +878,13 @@ static int pw_staged_value(int row)
     case PW_PL3:      return g_ui.pwv_pl3;
     case PW_GPUCLOCK: return g_ui.pwv_gpuclock;
     case PW_CPUFREQ:  return g_ui.pwv_mhz;
-    case PW_CPUTEMP:  return g_ui.pwv_cputemp > 0 ? g_ui.pwv_cputemp : 85;
+    case PW_CPUTEMP: {
+        if (g_ui.pwv_cputemp > 0)
+            return g_ui.pwv_cputemp;
+        int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
+        (void)ctrl_cpu_temp_range(g_ui.hw, &lo, &hi);
+        return ut_clamp_i(85, lo, hi);
+    }
     default:          return 0;
     }
 }
@@ -1012,7 +1020,10 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
     }
     fmt_val_bool(cb, sizeof(cb), hw->cpu_boost, g_ui.pwv_cpuboost);
     if (!pw_lim_known)
-        snprintf(lim, sizeof(lim), "-- (BIOS limits unavailable)");
+        snprintf(lim, sizeof(lim),
+                 hw->pl_mode == HW_PL_INTEL_RAPL
+                     ? "-- (powercap max unavailable)"
+                     : "-- (BIOS limits unavailable)");
     else if (g_ui.pwv_pl_off != hw->pl_off)
         snprintf(lim, sizeof(lim), "%s → %s ●",
                  hw->pl_off ? "removed (max)" : "on",

@@ -1064,11 +1064,12 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
             int tlo = 0, thi = 0;
             printf("  per-core temp : %s\n",
                    hw->has_core_temp ? "yes (coretemp)" : "unavailable");
-            if (ctrl_cpu_temp_range(hw, &tlo, &thi))
-                printf("  TCC offset    : yes (%s; range %d–%d °C, live %d °C)\n",
+            if (ctrl_cpu_temp_range(hw, &tlo, &thi)) {
+                char tl[16];
+                printf("  TCC offset    : yes (%s; range %d–%d °C, live %s °C)\n",
                        hw->tcc_iface == HW_TCC_COOLING ? "cooling_device" : "tcc_offset",
-                       tlo, thi, hw->cpu_temp_lim);
-            else
+                       tlo, thi, dash_if(tl, sizeof(tl), hw->cpu_temp_lim));
+            } else
                 printf("  TCC offset    : unavailable (unsupported model or firmware-locked)\n");
         } else if (hw->has_core_temp) {
             printf("  ryzen_smu     : yes (pm_table 0x%06x; per-core temp, power, voltage & SMU limits)\n",
@@ -1136,11 +1137,9 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     else if (hw->cpu_vendor == HW_CPU_INTEL)
         printf("  thermald      : not running\n");
     if (hw->cpu_vendor == HW_CPU_INTEL && hw->paths.rapl_msr[0]) {
-        char ep[256];
-        snprintf(ep, sizeof ep, "%s/energy_uj", hw->paths.rapl_msr);
-        if (hw->cache.rapl_energy_denied)
+        if (hw->cache.rapl_energy_denied[0])
             printf("  rapl energy   : root-only (0400, CVE-2020-8694; see SECURITY.md)\n");
-        else if (hw->cache.rapl_primed[0] || ut_path_exists(ep))
+        else if (hw->cache.rapl_primed[0])
             printf("  rapl energy   : readable (intel-rapl energy_uj)\n");
         else
             printf("  rapl energy   : unavailable\n");
@@ -1643,6 +1642,12 @@ int main(int argc, char *argv[])
         return 1;
     }
     if (!strcmp(argv[1], "--status") || !strcmp(argv[1], "-s")) {
+        if (hw.cpu_vendor == HW_CPU_INTEL && hw.cache.rapl_primed[0] &&
+            hw.cpu_pkg_mw < 0 && !ut_sys_root()) {
+            long rem = 40 - (ut_mono_ms() - hw.cache.rapl_prev_ms[0]);
+            if (rem > 0 && rem <= 40)
+                usleep((useconds_t)rem * 1000U);
+        }
         hw_refresh_live(&hw);
         return opt_json ? cmd_status_json(&hw) : cmd_status(&hw);
     }

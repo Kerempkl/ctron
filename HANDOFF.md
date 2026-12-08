@@ -5,7 +5,33 @@
 
 ---
 
-## Latest session — 2026-12-08 (Intel CPU Support — Phase B Complete)
+## Latest session — 2026-12-08 (Phase B Audit — All 13 Findings Fixed & Verified)
+
+**Antigravity / ASUS TUF A-series** — performed a line-by-line adversarial audit of Phase B (`411dc61`) and resolved all **13 findings** (3 high, 5 medium, 5 low) with regression tests:
+
+- **Snapshot `cpu-temp = off` portability & UI seeds (`src/profile.{h,c}`, `src/ui/panel_profiles.c`, `src/ui/panel_workspace.c`, `src/cmds.c`):**
+  - Added portable `m->cpu_temp == -1` sentinel for `cpu-temp = off`/`reset` so `.ctr` round-trips as `cpu-temp = off` (never collapsing to `95 °C` maximum throttle on Intel Core Ultra) and diffs against live `ctrl_cpu_temp_range()` `hi` (`110 °C` on Intel, `95 °C` on AMD).
+  - Clamped fallback `85 °C` seeds via `ctrl_cpu_temp_range()` across `panel_workspace.c` and `panel_profiles.c`, labeled Intel TCC as `tcc` in `profile_capture_line()` and `temp` in `profile_meta_summary()`, and aligned `HW_PL_INTEL_RAPL` missing-maxima messages (`intel-rapl` / `powercap`).
+- **Hardware & control RAPL/TCC/iGPU hardening (`src/hw.{h,c}`, `src/hw_sensors.c`, `src/control.c`, `src/ui/panel_telem_full.c`):**
+  - Preserved true live `hw->cpu_temp_max_c` when Intel TCC dual read-back fails on locked `coretemp` `temp*_max` (never overwriting `hw->cpu_temp_lim` with unapplied `cur_state`).
+  - Guarded `ctrl_pl_limits()` against nominal-TDP `max_power_uw` below live `PL1`/`PL2` so `pl off` never throttles stock power and `B60`/`P80` are not clamped down.
+  - Cleared stale `ut_priv_denied()` on verified `ctrl_set_pl()`/`ctrl_pl_off()` success (partial-domain MMIO `EACCES` while MSR succeeds).
+  - Switched `rapl_energy_denied` to per-domain `rapl_energy_denied[3]` so `0400` `core`/`uncore` sub-domains latch independently without 250 ms `EACCES` churn.
+  - Switched `tcc_probe()`, `hw_read_tcc_live()`, and `ctrl_set_cpu_temp()` read-back to strict `ut_read_u64()` (rejecting non-numeric sysfs garbage instead of `atoi == 0`).
+  - Added `igpu_hwmon_looked` so `xe` iGPUs without an `hwmon` node stop re-globbing `/sys/class/hwmon/hwmon*` every 250 ms (re-probing only if a previously cached hwmon directory vanishes).
+- **`--doctor`, `--status`, `contrib/` & `SECURITY.md` (`src/main.c`, `contrib/{ctron.tmpfiles.conf,99-ctron.rules,sudoers.ctron.example}`, `SECURITY.md`):**
+  - Used `dash_if()` for `--doctor` TCC `live` temperature, dropped misleading `ut_path_exists(ep)` fallback on `rapl energy` status, and added a ≤40 ms priming-window settle in `--status [--json]` strictly when opt-in Intel `energy_uj` is already primed on live hardware (0 ms cost on AMD and default `0400` Intel).
+  - Added least-privilege PCI `tcc_offset_degree_celsius` rules to `ctron.tmpfiles.conf`, `99-ctron.rules`, `sudoers.ctron.example`, and `SECURITY.md`, narrowed `99-ctron.rules` powercap trigger to `ACTION=="add", SUBSYSTEM=="powercap", KERNEL=="intel-rapl:0|intel-rapl-mmio:0"`, and narrowed `sudoers.ctron.example` RAPL targets to `intel-rapl:0` / `intel-rapl-mmio:0` + `constraint_[0-9]_power_limit_uw`.
+- **Tests & verification (`tests/test_{hw_parse,snapshots,sysfs_mock}.c`):**
+  - Added regression assertions for `.ctr` `cpu-temp = off` round-trip/diff, Intel TCC dual-verify preservation, non-numeric TCC rejection, nominal-TDP `max_power_uw` refusal, partial MMIO `EACCES` `priv_denied` clearing, per-domain `rapl_energy_denied[1]`, and `xe` without `hwmon`.
+  - **All checks PASS:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make` (0 warnings), UBSan+LSan `make test` (0 UB, 0 leaks, `core tests ok` + `test_daeboard ok`), `clang --analyze` (0 findings across 9 modified `.c` files), `nm` (0 static BSS in `hw*.o`, 0 `popen`/`pclose`/`system`), `udevadm verify contrib/99-ctron.rules` (`Success: 1, Fail: 0`), `groff -man -Tutf8 -z -ww man/ctron.1` (0 warnings), `make check-version`, `make check-help`, `make comptest` (bash/zsh/fish 64/64 each), `make tuitest-offline` (19/19 flows / 84 checks), live `make tuitest` (18/18 flows / 76 checks), and live `--doctor --json` / `--status --json`.
+- **Next:** working tree ready for user review/commit (`fix(cpu): ...`); real Intel laptop §12 field verification remains open until hardware is available.
+
+Signed: **Antigravity** — Phase B audit fixes complete and verified.
+
+---
+
+## Previous session — 2026-12-08 (Intel CPU Support — Phase B Complete)
 
 **Antigravity / ASUS TUF A-series** — implemented **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) across all 5 packages (Intel RAPL PL1/PL2 + `thermald`, wrap-around-safe `energy_uj` watt telemetry, mainline `TCC Offset` `--cpu-temp`, PCI-verified `i915`/`xe` iGPU telemetry, `contrib/` least-privilege rules, docs, and full hermetic tests):
 

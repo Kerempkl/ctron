@@ -427,7 +427,7 @@ static bool field_is_omitted(const profile_meta_t *m, int f)
     case SF_BOOST:     return m->cpu_boost < 0;
     case SF_FREQ:      return m->freq <= 0 && m->grp_n <= 0 && m->core_n <= 0;
     case SF_PL:        return m->pl_off != 1 && m->pl1 <= 0;
-    case SF_CPU_TEMP:  return m->cpu_temp <= 0;
+    case SF_CPU_TEMP:  return m->cpu_temp == 0;
     case SF_GPU_CLOCK: return m->gpu_clock < 0;
     case SF_HZ:        return m->hz <= 0;
     case SF_PANEL_OD:  return m->panel_od < 0;
@@ -605,12 +605,18 @@ static void field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
         break;
     }
     case SF_CPU_TEMP: {
-        snprintf(sv, sizeof(sv), "%d °C", m->cpu_temp);
+        int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
+        bool have_range = ctrl_cpu_temp_range(hw, &lo, &hi);
+        if (m->cpu_temp == -1)
+            snprintf(sv, sizeof(sv), "off (stock)");
+        else
+            snprintf(sv, sizeof(sv), "%d °C", m->cpu_temp);
         int lct = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim
                 : (hw->cpu_temp_set_valid ? hw->cpu_temp_set_c : -1);
         if (lct > 0)
             snprintf(lv, sizeof(lv), "%d °C", lct);
-        *differs = lct > 0 && m->cpu_temp != lct;
+        int want = (m->cpu_temp == -1) ? (have_range ? hi : -1) : m->cpu_temp;
+        *differs = lct > 0 && want > 0 && want != lct;
         break;
     }
     case SF_GPU_CLOCK:
@@ -728,9 +734,12 @@ static void seed_field_from_live(profile_meta_t *m, const hw_state_t *hw, int f)
             m->pl1 = 60; m->pl2 = 75; m->pl3 = (m->pl_n == 2) ? 0 : 75;
         }
         break;
-    case SF_CPU_TEMP:
-        m->cpu_temp = live.cpu_temp > 0 ? live.cpu_temp : 85;
+    case SF_CPU_TEMP: {
+        int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
+        (void)ctrl_cpu_temp_range(hw, &lo, &hi);
+        m->cpu_temp = live.cpu_temp > 0 ? live.cpu_temp : ut_clamp_i(85, lo, hi);
         break;
+    }
     case SF_GPU_CLOCK:
         m->gpu_clock = live.gpu_clock >= 0 ? live.gpu_clock : 0;
         break;
@@ -873,7 +882,9 @@ static void step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir)
     case SF_CPU_TEMP: {
         int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
         (void)ctrl_cpu_temp_range(hw, &lo, &hi);
-        if (m->cpu_temp <= 0)
+        if (m->cpu_temp == -1)
+            m->cpu_temp = hi;
+        else if (m->cpu_temp <= 0)
             m->cpu_temp = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim : ut_clamp_i(85, lo, hi);
         m->cpu_temp = ut_clamp_i(m->cpu_temp + dir, lo, hi);
         break;
@@ -1027,9 +1038,16 @@ static void start_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
             snprintf(seed, sizeof(seed), hw->pl_n == 2 ? "60,75" : "60,75,75");
         break;
     case SF_CPU_TEMP:
-        snprintf(seed, sizeof(seed), "%d",
-                 m->cpu_temp > 0 ? m->cpu_temp
-               : (hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim : 85));
+        if (m->cpu_temp == -1) {
+            snprintf(seed, sizeof(seed), "off");
+        } else {
+            int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
+            (void)ctrl_cpu_temp_range(hw, &lo, &hi);
+            snprintf(seed, sizeof(seed), "%d",
+                     m->cpu_temp > 0 ? m->cpu_temp
+                   : (hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim
+                                           : ut_clamp_i(85, lo, hi)));
+        }
         break;
     case SF_GPU_CLOCK:
         if (m->gpu_clock == 0)
@@ -1202,7 +1220,7 @@ static void commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
         int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
         (void)ctrl_cpu_temp_range(hw, &lo, &hi);
         if (ut_ascii_ieq(s, "off") || ut_ascii_ieq(s, "reset")) {
-            m->cpu_temp = hi;
+            m->cpu_temp = -1;
             g_ui.prof_edit_dirty = true;
         } else {
             int v = atoi(s);

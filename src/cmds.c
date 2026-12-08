@@ -64,7 +64,8 @@ static int cmd_pl(hw_state_t *hw, const char *val, bool dry,
     if (!strcasecmp(val, "off")) {
         int smin, smax, pmin, pmax, fmin, fmax;
         if (!ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
-            errf(err, errn, "pl off: BIOS exposes no safe maxima (set explicit %s)",
+            errf(err, errn, "pl off: %s exposes no safe maxima (set explicit %s)",
+                 hw->pl_mode == HW_PL_INTEL_RAPL ? "intel-rapl" : "BIOS",
                  n == 2 ? "PL1,PL2" : "PL1,PL2,PL3");
             return -1;
         }

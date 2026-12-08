@@ -357,6 +357,7 @@ static void probe_intel_igpu(hw_state_t *hw)
     hw->paths.igpu_looked = true;
     hw->paths.igpu_card[0] = '\0';
     hw->paths.igpu_hwmon[0] = '\0';
+    hw->paths.igpu_hwmon_looked = false;
     hw->igpu_drv = HW_IGPU_NONE;
     if (hw->cpu_vendor != HW_CPU_INTEL)
         return;
@@ -393,6 +394,7 @@ static void probe_intel_igpu(hw_state_t *hw)
             if (w > 0 && (size_t)w < sizeof hw->paths.igpu_card) {
                 hw->igpu_drv = HW_IGPU_XE;
                 (void)hw_hwmon_path("xe", hw->paths.igpu_hwmon, sizeof hw->paths.igpu_hwmon);
+                hw->paths.igpu_hwmon_looked = true;
                 break;
             }
         }
@@ -427,15 +429,21 @@ static void read_intel_igpu(hw_state_t *hw)
             if (f >= 0 && f < 10000)
                 hw->igpu_mhz = f;
         }
-        char hbase[256];
-        long v;
-        if (hw_cached_hwmon(hw->paths.igpu_hwmon, "xe", hbase, sizeof hbase) == 0) {
-            if (hwmon_read_int(hbase, "temp1_input", &v) == 0 && v > 0 && v < 150000)
-                hw->igpu_temp = (int)(v / 1000);
-            if (hwmon_read_int(hbase, "power1_input", &v) == 0 && v >= 0)
-                hw->igpu_mw = (int)(v / 1000);
-            if (hw->igpu_temp < 0 && hw->igpu_mw < 0)
-                hw->paths.igpu_hwmon[0] = '\0';
+        if (hw->paths.igpu_hwmon[0] || !hw->paths.igpu_hwmon_looked) {
+            hw->paths.igpu_hwmon_looked = true;
+            char hbase[256];
+            long v;
+            if (hw_cached_hwmon(hw->paths.igpu_hwmon, "xe", hbase, sizeof hbase) == 0) {
+                if (hwmon_read_int(hbase, "temp1_input", &v) == 0 && v > 0 && v < 150000)
+                    hw->igpu_temp = (int)(v / 1000);
+                if (hwmon_read_int(hbase, "power1_input", &v) == 0 && v >= 0)
+                    hw->igpu_mw = (int)(v / 1000);
+                if (hw->igpu_temp < 0 && hw->igpu_mw < 0) {
+                    hw->paths.igpu_hwmon[0] = '\0';
+                    if (!ut_path_exists(hbase))
+                        hw->paths.igpu_hwmon_looked = false; /* renumbered: re-probe once */
+                }
+            }
         }
     } else {
         int f = -1;
@@ -731,13 +739,6 @@ void hw_read_intel_rapl_energy(hw_state_t *hw)
     if (!hw || hw->cpu_vendor != HW_CPU_INTEL || !hw->paths.rapl_msr[0])
         return;
     hw_cache_t *c = &hw->cache;
-    if (c->rapl_energy_denied) {
-        hw->cpu_pkg_mw = -1;
-        hw->cpu_cores_mw = -1;
-        hw->cpu_soc_mw = -1;
-        return;
-    }
-
     const char *bases[3] = {
         hw->paths.rapl_msr,
         hw->paths.rapl_core,
@@ -751,7 +752,7 @@ void hw_read_intel_rapl_energy(hw_state_t *hw)
 
     long now_ms = ut_mono_ms();
     for (int d = 0; d < 3; d++) {
-        if (!bases[d][0]) {
+        if (!bases[d][0] || c->rapl_energy_denied[d]) {
             *outs[d] = -1;
             continue;
         }
@@ -761,13 +762,8 @@ void hw_read_intel_rapl_energy(hw_state_t *hw)
         errno = 0;
         if (ut_read_u64(ep, &uj) != 0) {
             int err = errno;
-            if (d == 0 && (err == EACCES || err == EPERM)) {
-                c->rapl_energy_denied = true;
-                hw->cpu_pkg_mw = -1;
-                hw->cpu_cores_mw = -1;
-                hw->cpu_soc_mw = -1;
-                return;
-            }
+            if (err == EACCES || err == EPERM)
+                c->rapl_energy_denied[d] = true;
             *outs[d] = -1;
             c->rapl_primed[d] = false;
             continue;

@@ -342,13 +342,13 @@ static void tcc_probe(hw_state_t *hw)
             if (ut_path_join(mp, sizeof mp, canon, "max_state") != 0 ||
                 ut_path_join(cp, sizeof cp, canon, "cur_state") != 0)
                 continue;
-            int ms = ut_read_int(mp);
-            int cur = ut_read_int(cp);
-            if (ms > 0 && ms <= 63 && cur >= 0) {
+            uint64_t ms_u = 0, cur_u = 0;
+            if (ut_read_u64(mp, &ms_u) == 0 && ms_u > 0 && ms_u <= 63 &&
+                ut_read_u64(cp, &cur_u) == 0 && cur_u <= 63) {
                 int w = snprintf(hw->paths.tcc_cur, sizeof hw->paths.tcc_cur, "%s", cp);
                 if (w > 0 && (size_t)w < sizeof hw->paths.tcc_cur) {
                     hw->tcc_iface = HW_TCC_COOLING;
-                    hw->tcc_max_offset = ms;
+                    hw->tcc_max_offset = (int)ms_u;
                     break;
                 }
             }
@@ -362,8 +362,8 @@ static void tcc_probe(hw_state_t *hw)
     if (p && glob(p, 0, NULL, &g) == 0) {
         for (size_t i = 0; i < g.gl_pathc; i++) {
             const char *canon = ut_sys_unroot(g.gl_pathv[i]);
-            int cur = ut_read_int(canon);
-            if (cur >= 0 && cur <= 63) {
+            uint64_t cur_u = 0;
+            if (ut_read_u64(canon, &cur_u) == 0 && cur_u <= 63) {
                 int w = snprintf(hw->paths.tcc_cur, sizeof hw->paths.tcc_cur, "%s", canon);
                 if (w > 0 && (size_t)w < sizeof hw->paths.tcc_cur) {
                     hw->tcc_iface = HW_TCC_PCI;
@@ -381,8 +381,12 @@ static void hw_read_tcc_live(hw_state_t *hw)
     if (hw->cpu_vendor != HW_CPU_INTEL || hw->tcc_iface == HW_TCC_NONE ||
         !hw->paths.tcc_cur[0] || hw->cpu_tjmax_c <= 50)
         return;
-    int off = ut_read_int(hw->paths.tcc_cur);
-    hw->cpu_temp_lim = hw_tcc_offset_to_target(off, hw->cpu_tjmax_c);
+    uint64_t off_u = 0;
+    if (ut_read_u64(hw->paths.tcc_cur, &off_u) != 0 || off_u > 63) {
+        hw->cpu_temp_lim = -1;
+        return;
+    }
+    hw->cpu_temp_lim = hw_tcc_offset_to_target((int)off_u, hw->cpu_tjmax_c);
 }
 
 static void hw_read_sysfs_pl(hw_state_t *hw)

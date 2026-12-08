@@ -1738,12 +1738,46 @@ static void check_mock_intel_phase_b(void)
                          "%s/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", root);
                 chmod(msr_pl1, 0444);
                 /* Lowering below MSR lock (35/60) still succeeds via MMIO */
-                CHECK(ctrl_set_pl(&hw, 35, 60, 0) == 0 && hw.pl1 == 35 && hw.pl2 == 60,
-                      "phase_b_rapl: MSR-locked lowering (35/60) succeeds via MMIO");
+                ut_priv_denied_clear();
+                CHECK(ctrl_set_pl(&hw, 35, 60, 0) == 0 && hw.pl1 == 35 && hw.pl2 == 60 &&
+                      !ut_priv_denied(),
+                      "phase_b_rapl: MSR-locked lowering (35/60) succeeds via MMIO without stale priv_denied");
                 /* Raising above MSR lock (70/90) fails Rule 4 verify honestly with live 45 W */
                 CHECK(ctrl_set_pl(&hw, 70, 90, 0) != 0 && hw.pl1 == 45,
                       "phase_b_rapl: MSR-locked raising (70/90) fails verify honestly (live 45 W)");
                 chmod(msr_pl1, 0644);
+
+                /* Partial-domain EACCES on MMIO when MSR succeeds & effective limit matches
+                 * target must not leak a stale ut_priv_denied() flag */
+                char mmio_pl1[640];
+                mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw", "90000000\n");
+                snprintf(mmio_pl1, sizeof mmio_pl1,
+                         "%s/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw", root);
+                chmod(mmio_pl1, 0444);
+                ut_priv_denied_clear();
+                CHECK(ctrl_set_pl(&hw, 40, 60, 0) == 0 && hw.pl1 == 40 && !ut_priv_denied(),
+                      "phase_b_rapl: verified MSR write clears partial MMIO EACCES priv_denied");
+                chmod(mmio_pl1, 0644);
+            }
+
+            /* Nominal-TDP max_power_uw below live stock PL must NOT disable higher PL or let pl off throttle */
+            {
+                int nsmin = 0, nsmax = 0, npmin = 0, npmax = 0, nfmin = 0, nfmax = 0;
+                mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", "80000000\n");
+                mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw", "100000000\n");
+                mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw", "80000000\n");
+                mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw", "100000000\n");
+                mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw", "45000000\n");
+                mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_1_max_power_uw", "65000000\n");
+                hw_refresh_live(&hw);
+                CHECK(hw.pl1 == 80 && hw.pl2 == 100 &&
+                      !ctrl_pl_limits(&hw, &nsmin, &nsmax, &npmin, &npmax, &nfmin, &nfmax) &&
+                      nsmax == 115 && npmax == 150 &&
+                      ctrl_pl_off(&hw) != 0,
+                      "phase_b_rapl: nominal-TDP max_power_uw below live PL refuses pl off instead of throttling");
+                /* Restore realistic maxima for remaining sub-checks */
+                mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw", "115000000\n");
+                mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_1_max_power_uw", "135000000\n");
             }
 
             /* energy_uj live watt delta (normal + wrap-around) */
@@ -1766,17 +1800,29 @@ static void check_mock_intel_phase_b(void)
 
             /* energy_uj 0000/0400 EACCES latch (only when non-root; root bypasses DAC) */
             if (geteuid() != 0) {
-                char ep[640];
+                char ep[640], ep_core[640];
                 snprintf(ep, sizeof ep, "%s/sys/class/powercap/intel-rapl:0/energy_uj", root);
+                snprintf(ep_core, sizeof ep_core, "%s/sys/class/powercap/intel-rapl:0:0/energy_uj", root);
                 chmod(ep, 0000);
                 hw_state_t hw_ro;
                 hw_init(&hw_ro);
-                CHECK(hw_ro.cache.rapl_energy_denied && hw_ro.cpu_pkg_mw == -1,
-                      "phase_b_rapl: unreadable energy_uj latches rapl_energy_denied");
+                CHECK(hw_ro.cache.rapl_energy_denied[0] && hw_ro.cpu_pkg_mw == -1,
+                      "phase_b_rapl: unreadable energy_uj latches rapl_energy_denied[0]");
                 hw_refresh_fast(&hw_ro);
-                CHECK(hw_ro.cache.rapl_energy_denied && hw_ro.cpu_pkg_mw == -1,
-                      "phase_b_rapl: latched rapl_energy_denied stays honest -- on poll");
+                CHECK(hw_ro.cache.rapl_energy_denied[0] && hw_ro.cpu_pkg_mw == -1,
+                      "phase_b_rapl: latched rapl_energy_denied[0] stays honest -- on poll");
                 chmod(ep, 0644);
+
+                /* Partial opt-in: package-0 readable while core sub-domain is 0000 latches [1] independently */
+                chmod(ep_core, 0000);
+                hw_state_t hw_part;
+                hw_init(&hw_part);
+                CHECK(!hw_part.cache.rapl_energy_denied[0] &&
+                      hw_part.cache.rapl_primed[0] &&
+                      hw_part.cache.rapl_energy_denied[1] &&
+                      hw_part.cpu_cores_mw == -1,
+                      "phase_b_rapl: per-domain rapl_energy_denied[1] latches core EACCES independently");
+                chmod(ep_core, 0644);
             }
 
             /* thermald zero-fork detection via /run/thermald/thermald.pid & /proc scan */
@@ -1885,9 +1931,10 @@ static void check_mock_intel_phase_b(void)
                   cmd_validate(&hw, "cpu-temp", "off", err, sizeof err) == 0,
                   "phase_b_ultra: cmd_validate enforces dynamic Intel TCC 95..110 C | off");
 
-            /* Rule 4 dual verify: temp1_max stays stuck at 110 C -> catches BIOS lock! */
-            CHECK(ctrl_set_cpu_temp(&hw, 100) != 0,
-                  "phase_b_ultra: dual read-back fails when coretemp temp1_max disagrees (BIOS lock)");
+            /* Rule 4 dual verify: temp1_max stays stuck at 110 C -> catches BIOS lock
+             * AND must preserve live cpu_temp_lim == 110 C (never overwrite with unapplied 100 C)! */
+            CHECK(ctrl_set_cpu_temp(&hw, 100) != 0 && hw.cpu_temp_lim == 110,
+                  "phase_b_ultra: dual read-back fails on temp1_max lock and preserves live 110 C");
 
             /* Remove temp1_max (simulating model exposing crit only) -> cur_state verify succeeds */
             {
@@ -1912,6 +1959,30 @@ static void check_mock_intel_phase_b(void)
                 CHECK(ctrl_set_cpu_temp(&hw, 100) != 0,
                       "phase_b_ultra: read-only TCC cur_state fails cleanly");
                 chmod(cs, 0644);
+            }
+
+            /* Non-numeric garbage in TCC cur_state must be rejected (never parsed as offset 0) */
+            {
+                mock_write_str(root, "/sys/class/thermal/cooling_device2/cur_state", "N/A\n");
+                hw_state_t hw_badtcc;
+                hw_init(&hw_badtcc);
+                CHECK(hw_badtcc.tcc_iface == HW_TCC_NONE && hw_badtcc.cpu_temp_lim == -1,
+                      "phase_b_ultra: non-numeric TCC cur_state rejected (never parsed as 0)");
+                mock_write_str(root, "/sys/class/thermal/cooling_device2/cur_state", "0\n");
+            }
+
+            /* xe iGPU without hwmon sets igpu_hwmon_looked once and stays clean */
+            {
+                char xh[640];
+                snprintf(xh, sizeof xh, "%s/sys/class/hwmon/hwmon1", root);
+                mock_rm_rf(xh);
+                hw_state_t hw_nohwm;
+                hw_init(&hw_nohwm);
+                hw_refresh_live(&hw_nohwm);
+                CHECK(hw_nohwm.igpu_drv == HW_IGPU_XE && hw_nohwm.igpu_mhz == 1200 &&
+                      hw_nohwm.paths.igpu_hwmon_looked && hw_nohwm.paths.igpu_hwmon[0] == '\0' &&
+                      hw_nohwm.igpu_temp == -1 && hw_nohwm.igpu_mw == -1,
+                      "phase_b_ultra: xe without hwmon latches igpu_hwmon_looked cleanly");
             }
 
             /* PCI tcc_offset_degree_celsius fallback when cooling_device absent */

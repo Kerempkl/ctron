@@ -201,7 +201,7 @@ group-write rules of §4.6, the `tee` lines become unnecessary.
 
 | Purpose | Exact invocation | Where |
 |---|---|---|
-| sysfs writes: fan curve points + `pwmN_enable` (asus-nb-wmi hwmon), PL/panel-OD via asus-armoury attributes, Intel `intel-rapl` powercap (`enabled` / `constraint_*_power_limit_uw`) & `TCC Offset` (`cur_state`), `platform_profile`, per-core cpufreq `scaling_max_freq`/`scaling_governor`/`energy_performance_preference`/`boost` + global `boost` / `intel_pstate/no_turbo` + processor `firmware_node/thermal_cooling/cur_state` (`0` refresh only), charge threshold, kbd brightness | `sudo -n tee <path>` | `ut_priv_write` (util.c) / `sysfs_write_paths` (control.c) |
+| sysfs writes: fan curve points + `pwmN_enable` (asus-nb-wmi hwmon), PL/panel-OD via asus-armoury attributes, Intel `intel-rapl` powercap (`enabled` / `constraint_*_power_limit_uw`) & `TCC Offset` (`cur_state` / `tcc_offset_degree_celsius`), `platform_profile`, per-core cpufreq `scaling_max_freq`/`scaling_governor`/`energy_performance_preference`/`boost` + global `boost` / `intel_pstate/no_turbo` + processor `firmware_node/thermal_cooling/cur_state` (`0` refresh only), charge threshold, kbd brightness | `sudo -n tee <path>` | `ut_priv_write` (util.c) / `sysfs_write_paths` (control.c) |
 | PPT & CPU temp limit (SMU) | when `ryzen_smu` is loaded on supported silicon, direct binary writes to `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` if writable, else `sudo -n /usr/local/bin/ctron-ppt <mW> <mW> <mW>` / `tctl <60..95>` if installed, else `sudo -n tee /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}`, else `sudo -n <ryzenadj> -a/-c/-b` / `-f` fallback (`ryzenadj` optional) | `ppt_write` / `tctl_write` (control.c) |
 | GPU clock lock / reset | `sudo -n /usr/sbin/nvidia-smi -lgc <m>,<m>` / `-rgc` — the absolute path is resolved on `PATH` via `ut_find_in_path()` at runtime | `ctrl_gpu_clock_*` (control.c) |
 | daeboard control (optional) | `sudo -n systemd-run --unit=daeboard --collect <bin>` and `sudo -n <install-script>` | daeboard.c |
@@ -236,8 +236,11 @@ does not match the literal — check with `command -v` and §4.5.
 Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
                          /usr/sbin/tee /sys/class/firmware-attributes/asus-armoury/*, \
                          /usr/sbin/tee /sys/devices/system/cpu/*, \
-                         /usr/sbin/tee /sys/class/powercap/intel-rapl*/enabled, \
-                         /usr/sbin/tee /sys/class/powercap/intel-rapl*/constraint_*_power_limit_uw, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl:0/enabled, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl:0/constraint_[0-9]_power_limit_uw, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl-mmio:0/enabled, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl-mmio:0/constraint_[0-9]_power_limit_uw, \
+                         /usr/sbin/tee /sys/bus/pci/devices/*/tcc_offset_degree_celsius, \
                          /usr/sbin/tee /sys/firmware/acpi/platform_profile, \
                          /usr/sbin/tee /sys/class/power_supply/*, \
                          /usr/sbin/tee /sys/class/leds/*, \
@@ -353,7 +356,8 @@ thread's frequency ceiling and EPP, the global boost switch and Intel
 overdrive / NVIDIA nodes, the asus-armoury PL values, Intel RAPL PL1/PL2
 limits (`intel-rapl:0` and `intel-rapl-mmio:0` `enabled` and
 `constraint_*_power_limit_uw`), the Intel `TCC Offset` thermal cooling
-device (`ATTR{type}=="TCC Offset"` `cur_state` only), the battery charge
+device (`ATTR{type}=="TCC Offset"` `cur_state` only, plus the unique PCI
+`tcc_offset_degree_celsius` attribute when present), the battery charge
 limit, and the fan-curve points. Nothing else: neighbours of those files
 in the same device directories (`gpu_mux_mode`, `driver_override`, cpu
 `online`, unrelated `cooling_device*`, …) keep their kernel permissions.
