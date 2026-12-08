@@ -421,6 +421,17 @@ int ctrl_set_epp(hw_state_t *hw, hw_epp_t e)
     if (!hw || hw->cpu_n <= 0 || e < 0 || e >= HW_EPP_COUNT)
         return -1;
 
+    {
+        char ep0[96];
+        snprintf(ep0, sizeof ep0,
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference",
+                 hw->cpu_ids[0]);
+        if (!ut_path_exists(ep0)) {
+            ut_log("epp: energy_performance_preference unavailable on this CPU");
+            return -1;
+        }
+    }
+
     int ncpus = hw->cpu_n < HW_CPU_MAX ? hw->cpu_n : HW_CPU_MAX;
     const char *ename = hw_epp_name(e);
     bool unlocked_gov = false;
@@ -1536,7 +1547,7 @@ int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
         ut_log("cpu temp limit: FAILED (Intel TCC Offset not yet supported)");
     } else if (!ut_sudo_fallback_allowed()) {
         ut_log("cpu temp limit: FAILED (disabled by write_pref=no sudo)");
-    } else if (hw->pl_mode != HW_PL_RYZEN_SMU && !ut_have_cmd("ryzenadj")) {
+    } else if (!ctrl_has_ryzen_smu_tctl(hw) && !ut_have_cmd("ryzenadj")) {
         ut_log("cpu temp limit: FAILED (needs ryzen_smu kernel module or ryzenadj)");
     } else {
         ut_log("cpu temp limit: FAILED (needs the sudoers rule — see --doctor)");
@@ -1560,24 +1571,46 @@ int ctrl_pl_off(hw_state_t *hw)
         hw->pl_saved_3 = n == 2 ? 0 : (hw->pl3 > 0 ? hw->pl3 : (hw->pl_set_valid ? hw->pl_set_3 : 0));
     }
 
-    int rc = pl_write(hw, smax, pmax, n == 2 ? 0 : fmax);
+    int f = (n == 2) ? 0 : fmax;
+    int rc = pl_write(hw, smax, pmax, f);
 
     if (rc == 0) {
-        hw->pl1 = smax;
-        hw->pl2 = pmax;
-        hw->pl3 = (n == 2) ? -1 : fmax;
+        int ls = -1, lp = -1, lf = -1;
+        int vrc = 0;
+        if (hw->pl_mode == HW_PL_ARMOURY)
+            vrc = armoury_verify_pl(n, smax, pmax, f, &ls, &lp, &lf);
+        if (vrc < 0) {
+            if (hw_pl_vals_valid(n, ls, lp, lf)) {
+                hw->pl1 = ls;
+                hw->pl2 = lp;
+                hw->pl3 = (n == 2) ? -1 : lf;
+                hw->pl_limits_live = true;
+            }
+            if (n == 2)
+                ut_log("pl: removing limits %d/%d W verify FAILED (armoury live %d/%d W)",
+                       smax, pmax, ls, lp);
+            else
+                ut_log("pl: removing limits %d/%d/%d W verify FAILED (armoury live %d/%d/%d W)",
+                       smax, pmax, fmax, ls, lp, lf);
+            return -1;
+        }
+        hw->pl1 = (vrc > 0 && ls > 0) ? ls : smax;
+        hw->pl2 = (vrc > 0 && lp > 0) ? lp : pmax;
+        hw->pl3 = (n == 2) ? -1 : ((vrc > 0 && lf > 0) ? lf : fmax);
+        if (vrc > 0)
+            hw->pl_limits_live = true;
         hw->pl_off = true;
         hw->pl_set_valid = true;
-        hw->pl_set_1 = smax;
-        hw->pl_set_2 = pmax;
+        hw->pl_set_1 = hw->pl1;
+        hw->pl_set_2 = hw->pl2;
         hw->pl_set_3 = hw->pl3;
         hw->pl_set_off = true;
         if (n == 2)
-            ut_log("pl: limits removed (%d/%d W maxima — now actually enforced "
-                   "where the interface works)", smax, pmax);
+            ut_log("pl: limits removed (%d/%d W maxima%s)",
+                   hw->pl1, hw->pl2, vrc > 0 ? "; verified" : "");
         else
-            ut_log("pl: limits removed (%d/%d/%d W maxima — now actually enforced "
-                   "where the interface works)", smax, pmax, fmax);
+            ut_log("pl: limits removed (%d/%d/%d W maxima%s)",
+                   hw->pl1, hw->pl2, hw->pl3, vrc > 0 ? "; verified" : "");
     } else if (!ut_sudo_fallback_allowed()) {
         ut_log("pl: removing limits FAILED (disabled by write_pref=no sudo)");
     } else {

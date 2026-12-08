@@ -5,7 +5,20 @@
 
 ---
 
-## Latest session — 2026-12-08 (Phase A Audit Fixes — All 12 `docs/intel-problems.md` Items Resolved)
+## Latest session — 2026-12-08 (Second-Pass Phase A Audit Follow-up Fixes)
+
+**Antigravity / ASUS TUF A-series** — closed 3 remaining edge-case bugs uncovered by a second full pass over Phase A (`7851284`) and `8d54975`:
+
+- **Snapshot Core Limits `A` aggregate preservation (`src/ui/panel_profiles.c`):** `panel_profiles_cores_close()` now copies `res.freq = live_part.freq` (and includes `res.freq` in `changed`) so staging all live cores to a single MHz via `A` inside Snapshot Core Limits persists the collapsed aggregate ceiling instead of silently reverting to the old `freq`.
+- **Control layer consistency (`src/control.c`):** added 3-state `armoury_verify_pl()` Rule 4 read-back verification in `ctrl_pl_off()`, aligned `ctrl_set_cpu_temp()`'s missing-driver log branch with `ctrl_has_ryzen_smu_tctl(hw)` (for `asus-armoury` + `ryzen_smu` coexistence), and guarded `ctrl_set_epp()` against missing `energy_performance_preference` BEFORE unlocking `scaling_governor` (zero side effects on non-EPP CPUs).
+- **Regression tests (`tests/test_sysfs_mock.c`, `scripts/tui_smoke.py`):** added mock-sysfs assertions for `ctrl_pl_off()` read-back + no-side-effect missing-EPP refusal, and offline Intel TUI coverage of Snapshot Core Limits `A` collapsing to `freq = 3200`.
+- **Next:** ready to commit these 3 follow-up fixes, then proceed to **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
+
+Signed: **Antigravity** — Phase A second-pass audit fixes.
+
+---
+
+## Previous session — 2026-12-08 (Phase A Audit Fixes — All 12 `docs/intel-problems.md` Items Resolved)
 
 **Antigravity / ASUS TUF A-series** — resolved all 12 findings logged in [docs/intel-problems.md](docs/intel-problems.md) with regression tests across unit, mock-sysfs, CLI, and offline TUI suites:
 

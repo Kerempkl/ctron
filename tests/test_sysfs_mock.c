@@ -1503,14 +1503,32 @@ static void check_mock_hybrid_profiles(void)
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 45 &&
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 65,
                   "raptor: 2-limit pl 45,65 writes & read-back verifies armoury PL1/PL2");
-            CHECK(ctrl_pl_off(&hw) == 0 && hw.pl_off &&
+            CHECK(ctrl_pl_off(&hw) == 0 && hw.pl_off && hw.pl_limits_live &&
+                  hw.pl1 == 95 && hw.pl2 == 115 &&
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 95 &&
                   ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value") == 115,
-                  "raptor: ctrl_pl_off writes 2-limit BIOS maxima");
+                  "raptor: ctrl_pl_off writes & read-back verifies 2-limit BIOS maxima");
             CHECK(cmd_validate(&hw, "cpu-temp", "85", err, sizeof err) != 0 &&
                   cmd_validate(&hw, "cpu-temp", "off", err, sizeof err) != 0 &&
                   ctrl_set_cpu_temp(&hw, 85) != 0 && !ctrl_has_ryzen_smu_tctl(&hw),
                   "raptor: AMD Tctl cpu-temp refused identically in dry-run and live on Intel");
+
+            /* Missing EPP sysfs node must refuse BEFORE mutating scaling_governor */
+            {
+                char ep0[640], gov[32] = {0};
+                snprintf(ep0, sizeof ep0,
+                         "%s/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference",
+                         root);
+                unlink(ep0);
+                mock_write_str(root,
+                               "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+                               "performance\n");
+                CHECK(ctrl_set_epp(&hw, HW_EPP_BAL_PERF) != 0 &&
+                      ut_read_file("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor",
+                                   gov, sizeof gov) == 0 &&
+                      strcmp(gov, "performance") == 0,
+                      "raptor: ctrl_set_epp refuses missing EPP without mutating scaling_governor");
+            }
 
             unsetenv("CTRON_SYSFS_ROOT");
             mock_rm_rf(root);

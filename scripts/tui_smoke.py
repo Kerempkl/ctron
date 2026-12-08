@@ -1864,6 +1864,51 @@ def flow_offline_hybrid_tui():
                     fail("hybrid_intel", "Intel iGPU telemetry detail must not show APU PPT or 'no AMD iGPU'")
                     return
                 ok("hybrid_intel", "Intel Raptor Lake 6P+8E TUI: P/E headers, PL3 hidden, cpu-temp locked, grp·all, PKG PWR, iGPU note")
+
+                # Snapshot Core Limits 'A' (apply to all cores) must persist collapsed aggregate freq
+                s.key(b"\x1b")  # leave Telemetry detail -> grid
+                time.sleep(0.15)
+                m_sn = s.mark()
+                s.key(b"4")
+                if not s.wait_for(b"SNAPSHOTS", since=m_sn, timeout=6.0):
+                    fail("hybrid_intel", "'4' did not open Snapshots")
+                    return
+                s.key(b"s")
+                time.sleep(0.15)
+                s.key(b"\x15")
+                s.key(b"allcap")
+                s.key(b"\r")
+                time.sleep(0.25)
+                s.key(b"e")            # focus EDIT SNAPSHOT
+                time.sleep(0.15)
+                for _ in range(3):     # row 3 = SF_FREQ (CPU ceiling)
+                    s.key(b"j")
+                m_sc = s.mark()
+                s.key(b"c")            # open SNAPSHOT CORE LIMITS
+                if not s.wait_for(b"SNAPSHOT CORE LIMITS", since=m_sc, timeout=6.0):
+                    fail("hybrid_intel", "'c' did not open SNAPSHOT CORE LIMITS")
+                    return
+                s.key(b"j")            # first P-core under P-CORES header
+                s.key(b"e")
+                time.sleep(0.1)
+                s.key(b"3200")
+                s.key(b"\r")
+                time.sleep(0.15)
+                s.key(b"A")            # apply 3200 MHz to ALL cores
+                time.sleep(0.15)
+                s.key(b"\r")           # keep & close core grid
+                time.sleep(0.2)
+                s.key(b"w")            # save edited snapshot
+                time.sleep(0.35)
+                ac_path = os.path.join(cfg, "profiles", "allcap.ctr")
+                with open(ac_path, "r") as af:
+                    ac_body = af.read()
+                if "\nfreq = 3200\n" not in ac_body or "freq = group" in ac_body or "freq = core" in ac_body:
+                    fail("hybrid_intel", f"Snapshot Core Limits 'A' did not collapse aggregate freq=3200: {ac_body!r}")
+                    return
+                ok("hybrid_intel", "Snapshot Core Limits 'A' persists collapsed aggregate freq = 3200")
+                s.key(b"\x1b")
+                time.sleep(0.15)
                 rc = s.quit_expect0()
                 if rc != 0:
                     fail("hybrid_intel", f"q exit {rc!r}")

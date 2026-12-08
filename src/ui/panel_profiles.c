@@ -1681,6 +1681,7 @@ void panel_profiles_cores_close(int keep)
         }
         profile_meta_compact(hw, &live_part);
 
+        res.freq = live_part.freq;
         res.grp_n = live_part.grp_n;
         memcpy(res.grp_tok, live_part.grp_tok, sizeof(res.grp_tok));
         memcpy(res.grp_mhz, live_part.grp_mhz, sizeof(res.grp_mhz));
@@ -1713,7 +1714,8 @@ void panel_profiles_cores_close(int keep)
         if (absent_cores == 0)
             snprintf(res.topo, sizeof(res.topo), "%s", live_part.topo);
 
-        changed = res.grp_n != g_ui.prof_core_undo.grp_n ||
+        changed = res.freq != g_ui.prof_core_undo.freq ||
+                  res.grp_n != g_ui.prof_core_undo.grp_n ||
                   memcmp(res.grp_mhz, g_ui.prof_core_undo.grp_mhz,
                          (size_t)res.grp_n * sizeof(int)) != 0 ||
                   res.core_n != g_ui.prof_core_undo.core_n ||
@@ -1730,8 +1732,12 @@ void panel_profiles_cores_close(int keep)
     g_ui.prof_edit = res;
     if (changed) {
         g_ui.prof_edit_dirty = true;
-        ut_log("core grid: %d group · %d core rule(s) in snapshot",
-               res.grp_n, res.core_n);
+        if (res.grp_n == 0 && res.core_n == 0 &&
+            res.freq != g_ui.prof_core_undo.freq)
+            ut_log("core grid: aggregate ceiling → %d MHz in snapshot", res.freq);
+        else
+            ut_log("core grid: %d group · %d core rule(s) in snapshot",
+                   res.grp_n, res.core_n);
     }
     memset(g_ui.prof_cf_staged, 0, sizeof(g_ui.prof_cf_staged));
     g_ui.prof_cf_absent_n = 0;
