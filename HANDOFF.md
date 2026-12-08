@@ -5,7 +5,20 @@
 
 ---
 
-## Latest session — 2026-12-08 (Phase B Audit — All 13 Findings Fixed & Verified)
+## Latest session — 2026-12-08 (Release v0.16.0 Prepared & Verified)
+
+**Antigravity / ASUS TUF A-series** — completed final pre-release audit across the entire codebase and cut **`v0.16.0`** (consolidating the `CTRON_SYSFS_ROOT` offline test shield & 4-unit `hw*.c` split, full `5 Telemetry` revamp, and Intel Core / Core Ultra + unified hybrid topology Phases A & B):
+
+- **Pre-release doc cleanup:** replaced remaining `--ppt` examples with `--pl` in `CONTRIBUTING.md` and `.github/ISSUE_TEMPLATE/hardware_report.yml`.
+- **Version bump (`v0.16.0`):** updated `VERSION`, `README.md` badge, `flake.nix`, `contrib/PKGBUILD`, promoted `CHANGELOG.md` `[Unreleased]` → `[0.16.0] — 2026-12-08`, and moved remaining Phase 2C/2D CI & modular refactor work to `v0.17.0` in `NEXT.md`.
+- **Full release verification:** `make` (`build/ctron --version` → `ctron 0.16.0`), `HARDEN=1 LTO=1 make`, `CC=clang make` (0 warnings), UBSan+LSan (`-fno-sanitize-recover=all`) `make test` (`core tests ok` + `test_daeboard ok`, 0 UB, 0 leaks), full-tree `clang --analyze` (all 26 `.c` files, 0 findings), `make check-version`, `make check-help`, `make comptest` (bash/zsh/fish 64/64 each), `udevadm verify contrib/99-ctron.rules`, `groff -man -Tutf8 -z -ww man/ctron.1`, staged `make install PREFIX=/usr DESTDIR=... STRIP=0`, `make tuitest-offline` (19/19 flows / 84 checks), and live `make tuitest` (18/18 flows / 76 checks) all PASS.
+- **Next:** commit release bump + create annotated tag `v0.16.0` (user runs `git commit` / `git tag -a v0.16.0` / `git push` outside sandbox); then proceed to `v0.17.0` (CI workflow + modular UI/control/profile split) and §12 real Intel laptop field verification.
+
+Signed: **Antigravity** — `v0.16.0` release ready.
+
+---
+
+## Previous session — 2026-12-08 (Phase B Audit — All 13 Findings Fixed & Verified)
 
 **Antigravity / ASUS TUF A-series** — performed a line-by-line adversarial audit of Phase B (`411dc61`) and resolved all **13 findings** (3 high, 5 medium, 5 low) with regression tests:
 

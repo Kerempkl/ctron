@@ -61,7 +61,7 @@ pull request; an untested write path does not ship as "verified".
 Safe ways to exercise the CLI without changing anything:
 
 ```bash
-ctron --ppt 45,55,55 --dry-run      # validate, print, never write
+ctron --pl 45,55,55 --dry-run       # validate, print, never write
 CTRON_CONFIG=$(mktemp -d) ctron --status   # a throwaway config directory
 ```
 

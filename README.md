@@ -7,7 +7,7 @@
 *One C11 binary · One dependency ([notcurses](https://github.com/dankamongmen/notcurses)) · No background daemon · Fullscreen TUI & headless CLI*
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-v0.15.2-0072c6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.16.0-0072c6?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-0072c6?style=flat-square">
   <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
   <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">

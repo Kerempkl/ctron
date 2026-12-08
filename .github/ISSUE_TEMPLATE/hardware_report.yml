@@ -47,7 +47,7 @@ body:
     attributes:
       label: Area
       options:
-        - Power (profiles, EPP, PPT, CPU ceilings)
+        - Power (profiles, EPP, PL, CPU ceilings)
         - Fans (curves, presets, saved fan curves)
         - Battery (charge limit)
         - Display (refresh rate, panel overdrive)
@@ -74,8 +74,8 @@ body:
       label: Steps to reproduce
       description: Commands or keys, from starting ctron to the problem. `--dry-run` shows what a command would write without writing it.
       placeholder: |
-        ctron --ppt Q45 --dry-run
-        ctron --ppt Q45
+        ctron --pl Q45 --dry-run
+        ctron --pl Q45
     validations:
       required: true
   - type: textarea

@@ -16,7 +16,7 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.15.2`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.16.0`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
@@ -42,46 +42,13 @@ kimliği v2 tamamlandı):
   `.ctr` `freq` modeli (aggregate → `ccd` → `core`) + `# topo:` parmak izi +
   strict apply-öncesi doğrulama (`docs/design-snapshot-topology-v2.md`;
   ayrıntılar `CHANGELOG.md` `[0.15.0]`).
-- **`v0.16.0` (Offline Test Kalkanı, CI/CD & Modüler Temizlik) — DEVAM EDİYOR:**
-  - **Tamamlandı (Faz 2A + 2B):** `src/hw.c` 4-birimli bölünme (`hw.c`,
-    `hw_parse.c`, `hw_sensors.c`, `hw_asusd.c`) + sıfır gizli `static`
-    önbellek (`hw_state_t`, `ac21c81`); `CTRON_SYSFS_ROOT` hermetik sahte
-    `/sys`+`/proc`+`/etc/asusd` kalkanı + `scripts/tui_smoke.py --offline`
-    (`make tuitest-offline`) + 6 suite'e bölünmüş `tests/` (`56f8bdb`,
-    `b2234b8`).
-  - **Sırada (Faz 2C + 2D):** `.github/workflows/ci.yml` (`gcc`+`clang`,
-    `HARDEN=1 LTO=1`, UBSan/LSan, `clang --analyze`, `shellcheck`,
-    `make check-version`, `make check-help`, `make comptest`,
-    `make tuitest-offline`), ardından büyük UI/control/profile modül
-    bölünmeleri + küçük hijyen & `.clang-format`/`.editorconfig`.
-- **`v0.17.0` (Intel CPU, Birleşik Hibrit Topoloji & `PL1/PL2/PL3` Yeniden Adlandırması) — FAZ A + FAZ B TAMAMLANDI (SAHA DOĞRULAMASI AÇIK):**
-  Tam teknik şartname: [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
-  - **Faz A (Temel Intel + Hibrit CPU & Temiz Yeniden Adlandırma) — TAMAMLANDI:**
-    `hw_cpu_vendor_t` (`vendor_id`), `coretemp` (`Package id 0` + `temp*_label`
-    glob ile `Core <id>` → ham `core_sysfs_id[i]` root'suz per-core sıcaklık
-    + `TjMax`/`temp*_max`), `intel_pstate/no_turbo` (ters mantık +
-    `contrib/ctron.tmpfiles.conf`) ve `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN`;
-    birleşik hibrit topoloji motoru (`cpu_mhz_core_max[]`, Intel `P`/`E`/`LP-E`
-    + AMD `Zen`/`Zen-c` ≥ %15 tavan ayrımı, `(core_kind, l3_domain)` grupları,
-    sembolik `grp_tok[][]` korumalı `# topo:` v3, hybrid-aware tavan
-    doğrulama ve UI etiketleri); 2-limit `asus-armoury` (`PL1/PL2` + canlı
-    `current_value` geri okuma) ve `panel_workspace`/`modes`/`settings`/`profile`
-    `pl_n == 2` uyumu; kırıcı temiz yeniden adlandırma (`--pl`,
-    `--freq group <ad|n> <mhz>`, `--doctor`/`--status --json` + `--csv`
-    vendor-bağımsız şema, `man/ctron.1` ve 3 tamamlama) + 5 hermetik
-    `CTRON_SYSFS_ROOT` profili ve offline hibrit TUI smoke testleri.
-  - **Faz B (Intel Güç Kontrolü, Enerji Telemetrisi, `TCC Offset` & iGPU) — TAMAMLANDI:**
-    `HW_PL_INTEL_RAPL` (`intel-rapl:0` MSR + `intel-rapl-mmio:0` MMIO
-    `constraint_*_name` eşlemeli yazma/doğrulama, MSR kilit biti tespiti &
-    sıfır-fork `thermald` algılaması), `intel-rapl` `energy_uj` wrap-around
-    korumalı watt telemetrisi (`0400` CVE-2020-8694 `EACCES` mandalı,
-    poll'da sıfır `sudo`, `asus-armoury` ile eşzamanlı keşif), mainline
-    `TCC Offset` `--cpu-temp` (dinamik `[max(50, TjMax - max_state)..TjMax]`
-    aralığı, çift `cur_state` + `coretemp` `temp*_max` geri okuma, ham
-    `/dev/cpu/*/msr` yok), PCI `0x8086` `i915`/`xe` iGPU GT saati ve
-    `contrib/` (`tmpfiles.d`/`udev`/`sudoers`) + `SECURITY.md`/`HARDWARE.md`
-    güncellemeleri + Faz B hermetik mock ve TUI smoke testleri.
-    *(Fiziksel Intel ASUS laptop §12 saha doğrulaması aşağıda açık.)*
+- **`v0.16.0` (Intel CPU Faz A+B, Birleşik Hibrit Topoloji, Telemetri Yenilemesi & Offline Test Kalkanı) — KESİLDİ:**
+  - **Offline test kalkanı & modüler okuma katmanı (Faz 2A + 2B):** `src/hw.c` 4-birimli bölünme (`hw.c`, `hw_parse.c`, `hw_sensors.c`, `hw_asusd.c`) + sıfır gizli `static` önbellek (`hw_state_t`, `ac21c81`); `CTRON_SYSFS_ROOT` hermetik sahte `/sys`+`/proc`+`/etc/asusd`+`/run/thermald` kalkanı + `scripts/tui_smoke.py --offline` (`make tuitest-offline`, 19 akış / 84 kontrol) + 6 suite'e bölünmüş `tests/`.
+  - **Telemetri yenilemesi:** `5 Telemetry` CPU/GPU/iGPU/RAM/STORAGE/NET/THERMAL 7/POWER 8 tam yenilemesi, `CPU POWER` + `IOD / SOC` ayrımı, 3-kademeli `nvidia-smi` merdiveni, Raphael/Dragon Range `65.5 W` wraparound koruması (`hw_apu_ppt_mw()`) ve çevrimdışı USB-C PD düzeltmesi.
+  - **Intel CPU & Birleşik Hibrit Topoloji — Faz A + Faz B** ([docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md)): `coretemp` (`Package id 0` + `core_sysfs_id[]` root'suz per-core + `TjMax`), `intel_pstate/no_turbo`, dürüst `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN`, birleşik hibrit topoloji (`P`/`E`/`LP-E`, `Zen`/`Zen-c`, `# topo:` v3), 2-limit `asus-armoury`, `HW_PL_INTEL_RAPL` (MSR+MMIO çift doğrulama, nominal TDP koruması, sıfır-fork `thermald`), CVE-2020-8694 uyumlu `energy_uj` watt telemetrisi (`rapl_energy_denied[3]`), mainline `TCC Offset` `--cpu-temp` (dinamik aralık, çift geri okuma, taşınabilir `.ctr` `cpu-temp = off`), PCI `0x8086` `i915`/`xe` iGPU GT saati, en az yetkili `contrib/` kuralları ve kırıcı temiz yeniden adlandırmalar (`--pl`, `--freq group`, vendor-bağımsız JSON/CSV).
+  - *(Fiziksel Intel ASUS laptop §12 saha doğrulaması aşağıda açık.)*
+- **`v0.17.0` (CI/CD & Modüler Temizlik — Faz 2C + 2D) — SIRADA:**
+  - `.github/workflows/ci.yml` (`gcc`+`clang`, `HARDEN=1 LTO=1`, UBSan/LSan, `clang --analyze`, `shellcheck`, `make check-version`, `make check-help`, `make comptest`, `make tuitest-offline`), ardından büyük UI/control/profile modül bölünmeleri + küçük hijyen & `.clang-format`/`.editorconfig`.
 
 ## Açık saha ve aday maddeler
 
