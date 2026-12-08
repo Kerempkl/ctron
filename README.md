@@ -53,7 +53,7 @@ Most laptop control centers run a persistent GUI/daemon stack or wrap shell pipe
 
 | Area | Capabilities |
 | --- | --- |
-| **Power & Clocks** | Platform profiles (`quiet` / `balanced` / `performance`), `asusd` AC & battery auto-profile takeover, CPU EPP (with automatic `amd-pstate-epp` governor unlock), CPU power limits (`--pl Q45` / `B60` / `P80` or custom `PL1,PL2[,PL3]`), AMD CPU thermal ceiling (`--cpu-temp`, `60–95 °C` `Tctl`) via `asus-armoury`, native `ryzen_smu` MP1 mailbox (with live `pm_table` read-back), or `ryzenadj` fallback; global & per-CPU boost (including `intel_pstate/no_turbo` and stale kernel `processor_thermal` `FREQ_QOS_MAX` latch recovery); all-thread, per-group (`CCD` / `P`·`E`·`LP-E` / `Zen`·`Zen-c`), and per-physical-core (`+SMT`) frequency ceilings; NVIDIA core-clock lock (`--gpu-clock`), dynamic boost (`--nv-boost`), and temp target (`--nv-temp`). |
+| **Power & Clocks** | Platform profiles (`quiet` / `balanced` / `performance`), `asusd` AC & battery auto-profile takeover, CPU EPP (with automatic `amd-pstate-epp` / `intel_pstate` governor unlock), CPU power limits (`--pl Q45` / `B60` / `P80` or custom `PL1,PL2[,PL3]`) via `asus-armoury`, native `ryzen_smu` MP1 mailbox (with live `pm_table` read-back), `ryzenadj` fallback, or Intel `intel-rapl` powercap (MSR + MMIO dual-domain read-back & `thermald` check); CPU thermal ceiling (`--cpu-temp`: AMD `60–95 °C` `Tctl` or Intel mainline `TCC Offset` over `[max(50, TjMax - max_state)..TjMax]`); global & per-CPU boost (including `intel_pstate/no_turbo` and stale kernel `processor_thermal` `FREQ_QOS_MAX` latch recovery); all-thread, per-group (`CCD` / `P`·`E`·`LP-E` / `Zen`·`Zen-c`), and per-physical-core (`+SMT`) frequency ceilings; NVIDIA core-clock lock (`--gpu-clock`), dynamic boost (`--nv-boost`), and temp target (`--nv-temp`). |
 | **Fans** | Interactive dual 8-point CPU/GPU fan curve graph (`%` and raw `0–255` PWM), live temperature indicator, automatic monotonic curve normalization, uncorrupted OEM Quiet / Balanced / Performance presets, reusable saved fan curves (`fan_curves/*.fc`), per-fan custom on/off toggle, EC write with full `hwmon` read-back verification. |
 | **Display & Battery** | Compositor refresh-rate switching (`KDE Plasma Wayland` & `Hyprland`, read-back verified), panel overdrive (`panel_od`), battery charge limit (`20–100%`), one-shot charge-to-100% (`--battery-oneshot`). |
 | **Lighting** | Keyboard backlight (`off` / `low` / `med` / `high`), single-zone AURA effects, preset colors and custom 6-digit hex codes (strictly filtered to effects the keyboard actually advertises via `asusd`), optional `daeboard` LED daemon start/stop/reload and interactive key-binds editor (`b`). |
@@ -69,7 +69,7 @@ Launch `ctron` with no arguments to open the fullscreen interface. The top bar k
 
 ### 1 · Power & Core Limits
 
-Stage platform profile, `asusd` AC/battery auto-profiles, EPP preference, Quick mode, power-limit presets/watt ceilings (`PL1`/`PL2` on 2-limit platforms, `PL1`/`PL2`/`PL3` on AMD), GPU clock lock, CPU boost, aggregate CPU clock limit, and AMD CPU `Tctl` thermal limit. Press `c` (or click a core) to focus the side-by-side **CORE LIMITS** grid — physical cores grouped by domain (`CCD1`/`CCD2`, `P-CORES`/`E-CORES`/`LP-E`, or `ZEN`/`ZEN-C`; editing one cell stages both SMT threads together, or select a group header to cap the whole group at once). Nothing writes until you press `w` or `Enter`; `r` reverts all staged changes to live hardware.
+Stage platform profile, `asusd` AC/battery auto-profiles, EPP preference, Quick mode, power-limit presets/watt ceilings (`PL1`/`PL2` on 2-limit platforms, `PL1`/`PL2`/`PL3` on AMD), GPU clock lock, CPU boost, aggregate CPU clock limit, and CPU thermal limit (AMD `Tctl` or Intel `TCC Offset`). Press `c` (or click a core) to focus the side-by-side **CORE LIMITS** grid — physical cores grouped by domain (`CCD1`/`CCD2`, `P-CORES`/`E-CORES`/`LP-E`, or `ZEN`/`ZEN-C`; editing one cell stages both SMT threads together, or select a group header to cap the whole group at once). Nothing writes until you press `w` or `Enter`; `r` reverts all staged changes to live hardware.
 
 <p align="center">
   <img src="docs/tui-power.png" alt="ctron TUI — 1 Power view with inline group/per-core frequency limits grid">
@@ -384,7 +384,7 @@ Hardware (key = value pairs, same as mode steps):
   --battery <20..100>     charge limit
   --battery-oneshot       charge to full once
   --pl Q45|B60|P80|<pl1>,<pl2>[,<pl3>]|off|on
-  --cpu-temp <60..95|off> CPU thermal limit
+  --cpu-temp <C|off>      CPU thermal limit (AMD 60..95; Intel TCC)
   --nv-boost <5..25 W>    NVIDIA dynamic boost
   --nv-temp <75..87 C>    NVIDIA temp target
   --gpu-clock <mhz>|reset NVIDIA core-clock lock
@@ -467,8 +467,8 @@ Support is **row-by-row, not all-or-nothing** — missing interfaces disable cle
 | --- | --- | --- | --- |
 | **Laptop** | ASUS TUF A-series *(AMD + NVIDIA)* | ASUS ROG / Zephyrus *(untested)* · Vivobook / Zenbook *(subset)* | Non-ASUS laptops *(no ASUS WMI stack)* |
 | **OS / Kernel** | Linux — Arch / CachyOS, NixOS *(kernels `6.18-lts`, `7.2–7.3`)* | Fedora, Debian / Ubuntu, other Linux *(kernel ≥ 6.2)* | Windows · macOS · Linux ≲ 6.1 *(missing WMI/EPP nodes)* |
-| **CPU** | AMD Ryzen *(`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `ryzenadj`, dual-CCD & hybrid Zen/Zen-c)* | Intel Core *(Phase A: `coretemp` pkg+per-core, `intel_pstate/no_turbo`, EPP, hybrid `P`/`E`/`LP-E` ceilings; RAPL PL1/PL2 & TCC Offset planned in Phase B)* | Non-x86 / ARM *(no ASUS WMI or SMU)* |
-| **GPU** | NVIDIA dGPU *(`nvidia-smi` + clock lock)* · AMD iGPU *(`amdgpu`)* | iGPU-only *(NVIDIA rows greyed out cleanly)* | AMD / Intel dGPU clock & boost control |
+| **CPU** | AMD Ryzen *(`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `ryzenadj`, dual-CCD & hybrid Zen/Zen-c)* | Intel Core & Core Ultra *(Phase A+B complete, mock-verified; live laptop field check pending: `coretemp` pkg+per-core+`TjMax`, `intel_pstate/no_turbo`, EPP, hybrid `P`/`E`/`LP-E`, 2-limit `asus-armoury` & `intel-rapl` MSR+MMIO + `thermald` check, opt-in `energy_uj`, mainline `TCC Offset`)* | Non-x86 / ARM *(no ASUS WMI or SMU)* |
+| **GPU** | NVIDIA dGPU *(`nvidia-smi` + clock lock)* · AMD iGPU *(`amdgpu`)* | Intel iGPU *(`i915` / `xe` GT clock, mock-verified)* · iGPU-only *(NVIDIA rows greyed out cleanly)* | AMD / Intel dGPU clock & boost control |
 | **Desktop / Hz** | KDE Plasma Wayland · Hyprland `0.55+` | GNOME · Sway / wlroots · X11 *(everything except Hz)* | GNOME / X11 / `wlr-randr` Hz switching |
 
 For the full machine-by-machine matrix, kernel quirks, and sensor map, see [HARDWARE.md](HARDWARE.md) *(English + Türkçe)*.

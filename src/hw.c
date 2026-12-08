@@ -5,6 +5,8 @@
 #include "util.h"
 #include "display/display.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <glob.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -169,6 +171,10 @@ void hw_cache_reset(hw_state_t *hw)
     hw->cache.k10_ccd_ch[0] = -1;
     hw->cache.k10_ccd_ch[1] = -1;
     hw->cache.coretemp_pkg_ch = -1;
+    hw->cache.rapl_msr_pl1 = -1;
+    hw->cache.rapl_msr_pl2 = -1;
+    hw->cache.rapl_mmio_pl1 = -1;
+    hw->cache.rapl_mmio_pl2 = -1;
     for (int i = 0; i < HW_CPU_MAX; i++) {
         hw->cache.stat_busy[i] = -1;
         hw->cache.stat_total[i] = -1;
@@ -200,6 +206,185 @@ static int pl_from_armoury(const char *attr)
     return v > 5 ? v : -1;
 }
 
+static int rapl_scan_pkg(const char *base, int *pl1_idx, int *pl2_idx)
+{
+    char p[256], name[64] = {0};
+    snprintf(p, sizeof p, "%s/name", base);
+    if (ut_read_file(p, name, sizeof name) != 0 || strcmp(name, "package-0") != 0)
+        return -1;
+    *pl1_idx = -1;
+    *pl2_idx = -1;
+    for (int i = 0; i < 4; i++) {
+        char cn[64] = {0};
+        snprintf(p, sizeof p, "%s/constraint_%d_name", base, i);
+        if (ut_read_file(p, cn, sizeof cn) != 0)
+            continue;
+        if (strcmp(cn, "long_term") == 0 && *pl1_idx < 0)
+            *pl1_idx = i;
+        else if (strcmp(cn, "short_term") == 0 && *pl2_idx < 0)
+            *pl2_idx = i;
+    }
+    return 0;
+}
+
+static void rapl_probe(hw_state_t *hw)
+{
+    if (hw->cpu_vendor != HW_CPU_INTEL)
+        return;
+
+    const char *msr = "/sys/class/powercap/intel-rapl:0";
+    if (rapl_scan_pkg(msr, &hw->cache.rapl_msr_pl1, &hw->cache.rapl_msr_pl2) == 0) {
+        snprintf(hw->paths.rapl_msr, sizeof hw->paths.rapl_msr, "%s", msr);
+        for (int d = 0; d < 4; d++) {
+            char sub[128], np[160], nm[64] = {0};
+            snprintf(sub, sizeof sub, "%s:%d", msr, d);
+            snprintf(np, sizeof np, "%s/name", sub);
+            if (ut_read_file(np, nm, sizeof nm) != 0)
+                continue;
+            if (strcmp(nm, "core") == 0 && !hw->paths.rapl_core[0])
+                snprintf(hw->paths.rapl_core, sizeof hw->paths.rapl_core, "%s", sub);
+            else if (strcmp(nm, "uncore") == 0 && !hw->paths.rapl_uncore[0])
+                snprintf(hw->paths.rapl_uncore, sizeof hw->paths.rapl_uncore, "%s", sub);
+        }
+    }
+
+    const char *mmio = "/sys/class/powercap/intel-rapl-mmio:0";
+    if (rapl_scan_pkg(mmio, &hw->cache.rapl_mmio_pl1, &hw->cache.rapl_mmio_pl2) == 0)
+        snprintf(hw->paths.rapl_mmio, sizeof hw->paths.rapl_mmio, "%s", mmio);
+
+    if (hw->pl_mode == HW_PL_LEGACY && hw->paths.rapl_msr[0] &&
+        hw->cache.rapl_msr_pl1 >= 0 && hw->cache.rapl_msr_pl2 >= 0) {
+        hw->pl_mode = HW_PL_INTEL_RAPL;
+        hw->pl_n = 2;
+    }
+}
+
+static int rapl_read_constraint_w(const char *base, int idx)
+{
+    if (!base || !base[0] || idx < 0)
+        return -1;
+    char p[256];
+    uint64_t uw = 0;
+    snprintf(p, sizeof p, "%s/constraint_%d_power_limit_uw", base, idx);
+    if (ut_read_u64(p, &uw) != 0)
+        return -1;
+    return hw_rapl_uw_to_w(uw);
+}
+
+bool hw_thermald_active(void)
+{
+    char pidbuf[32] = {0};
+    if (ut_read_file("/run/thermald/thermald.pid", pidbuf, sizeof pidbuf) == 0) {
+        char *end = NULL;
+        long pid = strtol(pidbuf, &end, 10);
+        if (end != pidbuf && pid > 0) {
+            char cp[64], comm[64] = {0};
+            snprintf(cp, sizeof cp, "/proc/%ld/comm", pid);
+            if (ut_read_file(cp, comm, sizeof comm) == 0 &&
+                strcmp(comm, "thermald") == 0)
+                return true;
+        }
+    }
+
+    char procp[640];
+    const char *pp = ut_sys_path("/proc/", procp, sizeof procp);
+    DIR *dir = pp ? opendir(pp) : NULL;
+    if (!dir)
+        return false;
+    bool found = false;
+    struct dirent *de;
+    while ((de = readdir(dir)) != NULL) {
+        if (de->d_name[0] < '1' || de->d_name[0] > '9')
+            continue;
+        bool numeric = true;
+        for (const char *s = de->d_name; *s; s++) {
+            if (!isdigit((unsigned char)*s)) {
+                numeric = false;
+                break;
+            }
+        }
+        if (!numeric)
+            continue;
+        char cp[128], comm[64] = {0};
+        int cw = snprintf(cp, sizeof cp, "/proc/%s/comm", de->d_name);
+        if (cw < 0 || (size_t)cw >= sizeof cp)
+            continue;
+        if (ut_read_file(cp, comm, sizeof comm) == 0 &&
+            strcmp(comm, "thermald") == 0) {
+            found = true;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+static void tcc_probe(hw_state_t *hw)
+{
+    hw->tcc_iface = HW_TCC_NONE;
+    hw->tcc_max_offset = 0;
+    hw->paths.tcc_cur[0] = '\0';
+    if (hw->cpu_vendor != HW_CPU_INTEL || hw->cpu_tjmax_c <= 50)
+        return;
+
+    char pat[640];
+    const char *p = ut_sys_path("/sys/class/thermal/cooling_device*", pat, sizeof pat);
+    glob_t g;
+    if (p && glob(p, 0, NULL, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; i++) {
+            const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+            char tp[360], type[64] = {0};
+            if (ut_path_join(tp, sizeof tp, canon, "type") != 0 ||
+                ut_read_file(tp, type, sizeof type) != 0 ||
+                strcmp(type, "TCC Offset") != 0)
+                continue;
+            char mp[360], cp[360];
+            if (ut_path_join(mp, sizeof mp, canon, "max_state") != 0 ||
+                ut_path_join(cp, sizeof cp, canon, "cur_state") != 0)
+                continue;
+            int ms = ut_read_int(mp);
+            int cur = ut_read_int(cp);
+            if (ms > 0 && ms <= 63 && cur >= 0) {
+                int w = snprintf(hw->paths.tcc_cur, sizeof hw->paths.tcc_cur, "%s", cp);
+                if (w > 0 && (size_t)w < sizeof hw->paths.tcc_cur) {
+                    hw->tcc_iface = HW_TCC_COOLING;
+                    hw->tcc_max_offset = ms;
+                    break;
+                }
+            }
+        }
+        globfree(&g);
+    }
+    if (hw->tcc_iface != HW_TCC_NONE)
+        return;
+
+    p = ut_sys_path("/sys/bus/pci/devices/*/tcc_offset_degree_celsius", pat, sizeof pat);
+    if (p && glob(p, 0, NULL, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc; i++) {
+            const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+            int cur = ut_read_int(canon);
+            if (cur >= 0 && cur <= 63) {
+                int w = snprintf(hw->paths.tcc_cur, sizeof hw->paths.tcc_cur, "%s", canon);
+                if (w > 0 && (size_t)w < sizeof hw->paths.tcc_cur) {
+                    hw->tcc_iface = HW_TCC_PCI;
+                    hw->tcc_max_offset = 63;
+                    break;
+                }
+            }
+        }
+        globfree(&g);
+    }
+}
+
+static void hw_read_tcc_live(hw_state_t *hw)
+{
+    if (hw->cpu_vendor != HW_CPU_INTEL || hw->tcc_iface == HW_TCC_NONE ||
+        !hw->paths.tcc_cur[0] || hw->cpu_tjmax_c <= 50)
+        return;
+    int off = ut_read_int(hw->paths.tcc_cur);
+    hw->cpu_temp_lim = hw_tcc_offset_to_target(off, hw->cpu_tjmax_c);
+}
+
 static void hw_read_sysfs_pl(hw_state_t *hw)
 {
     if (hw->pl_mode == HW_PL_ARMOURY) {
@@ -217,6 +402,19 @@ static void hw_read_sysfs_pl(hw_state_t *hw)
             hw->pl3 = a3;
             hw->pl_limits_live = false;
         }
+        return;
+    }
+    if (hw->pl_mode == HW_PL_INTEL_RAPL) {
+        int m1 = rapl_read_constraint_w(hw->paths.rapl_msr, hw->cache.rapl_msr_pl1);
+        int m2 = rapl_read_constraint_w(hw->paths.rapl_msr, hw->cache.rapl_msr_pl2);
+        int mm1 = rapl_read_constraint_w(hw->paths.rapl_mmio, hw->cache.rapl_mmio_pl1);
+        int mm2 = rapl_read_constraint_w(hw->paths.rapl_mmio, hw->cache.rapl_mmio_pl2);
+        int e1 = hw_rapl_effective_w(m1, mm1);
+        int e2 = hw_rapl_effective_w(m2, mm2);
+        hw->pl1 = e1;
+        hw->pl2 = e2;
+        hw->pl3 = -1;
+        hw->pl_limits_live = hw_pl_vals_valid(2, e1, e2, -1);
         return;
     }
     if (!hw->pl_limits_live) {
@@ -692,7 +890,9 @@ void hw_init(hw_state_t *hw)
 
     /* Power-limit write interface (probe, no sudo): official armoury attribute
      * first; next native ryzen_smu MP1 mailbox on supported AMD silicon;
-     * then ryzenadj fallback; else legacy nb-wmi (Phase B adds intel-rapl). */
+     * then ryzenadj fallback; on Intel, intel-rapl powercap (MSR + optional
+     * MMIO); else legacy nb-wmi. Always probe intel-rapl paths on Intel so
+     * opt-in energy_uj telemetry coexists with asus-armoury. */
     hw->pl_mode = HW_PL_LEGACY;
     hw->pl_n = (hw->cpu_vendor == HW_CPU_INTEL) ? 2 : 3;
     hw->smu_codename = ut_read_int("/sys/kernel/ryzen_smu_drv/codename");
@@ -721,6 +921,7 @@ void hw_init(hw_state_t *hw)
             hw->pl_n = 3;
         }
     }
+    rapl_probe(hw);
 
     int min_khz = ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_min_freq");
     int max_khz = ut_read_int("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq");
@@ -746,13 +947,16 @@ void hw_init(hw_state_t *hw)
     hw->busiest_util = -1;
     hw_topology_build(hw);
     hw_read_cpu_temp(hw);
+    tcc_probe(hw);
     hw_read_ryzen_smu_core_temps(hw);
+    hw_read_intel_rapl_energy(hw);
 
     hw_fan_hwmon_read(hw);
     hw->fan_cpu_stock = hw->fan_cpu;
     hw->fan_gpu_stock = hw->fan_gpu;
 
     hw_read_sysfs_pl(hw);
+    hw_read_tcc_live(hw);
     int v = nbwmi_read("nv_dynamic_boost");
     hw->nv_boost = (v >= 5 && v <= 90) ? v : -1;
     v = nbwmi_read("nv_temp_target");
@@ -826,6 +1030,7 @@ void hw_refresh_live(hw_state_t *hw)
     hw_asusd_auto_read(hw);
 
     hw_read_sysfs_pl(hw);
+    hw_read_tcc_live(hw);
     int v = nbwmi_read("nv_dynamic_boost");
     if (v >= 5 && v <= 90)
         hw->nv_boost = v;

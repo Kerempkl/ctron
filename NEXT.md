@@ -54,7 +54,7 @@ kimliği v2 tamamlandı):
     `make check-version`, `make check-help`, `make comptest`,
     `make tuitest-offline`), ardından büyük UI/control/profile modül
     bölünmeleri + küçük hijyen & `.clang-format`/`.editorconfig`.
-- **`v0.17.0` (Intel CPU, Birleşik Hibrit Topoloji & `PL1/PL2/PL3` Yeniden Adlandırması) — FAZ A TAMAMLANDI, FAZ B SIRADA:**
+- **`v0.17.0` (Intel CPU, Birleşik Hibrit Topoloji & `PL1/PL2/PL3` Yeniden Adlandırması) — FAZ A + FAZ B TAMAMLANDI (SAHA DOĞRULAMASI AÇIK):**
   Tam teknik şartname: [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
   - **Faz A (Temel Intel + Hibrit CPU & Temiz Yeniden Adlandırma) — TAMAMLANDI:**
     `hw_cpu_vendor_t` (`vendor_id`), `coretemp` (`Package id 0` + `temp*_label`
@@ -70,14 +70,18 @@ kimliği v2 tamamlandı):
     `--freq group <ad|n> <mhz>`, `--doctor`/`--status --json` + `--csv`
     vendor-bağımsız şema, `man/ctron.1` ve 3 tamamlama) + 5 hermetik
     `CTRON_SYSFS_ROOT` profili ve offline hibrit TUI smoke testleri.
-  - **Faz B (Intel Güç Kontrolü, Enerji Telemetrisi, `TCC Offset` & iGPU) — SIRADA:**
+  - **Faz B (Intel Güç Kontrolü, Enerji Telemetrisi, `TCC Offset` & iGPU) — TAMAMLANDI:**
     `HW_PL_INTEL_RAPL` (`intel-rapl:0` MSR + `intel-rapl-mmio:0` MMIO
-    `constraint_*_name` eşlemeli yazma/doğrulama + MSR kilit biti /
-    `thermald` tespiti), `intel-rapl` `energy_uj` wrap-around korumalı watt
-    telemetrisi (`0400` CVE-2020-8694 uyumlu, poll'da sıfır `sudo`), mainline
-    `TCC Offset` `--cpu-temp` (ham `/dev/cpu/*/msr` yok), PCI `0x8086`
-    `i915`/`xe` iGPU saati ve `contrib/` (`tmpfiles.d`/`udev`/`sudoers`) +
-    `SECURITY.md` güncellemeleri.
+    `constraint_*_name` eşlemeli yazma/doğrulama, MSR kilit biti tespiti &
+    sıfır-fork `thermald` algılaması), `intel-rapl` `energy_uj` wrap-around
+    korumalı watt telemetrisi (`0400` CVE-2020-8694 `EACCES` mandalı,
+    poll'da sıfır `sudo`, `asus-armoury` ile eşzamanlı keşif), mainline
+    `TCC Offset` `--cpu-temp` (dinamik `[max(50, TjMax - max_state)..TjMax]`
+    aralığı, çift `cur_state` + `coretemp` `temp*_max` geri okuma, ham
+    `/dev/cpu/*/msr` yok), PCI `0x8086` `i915`/`xe` iGPU GT saati ve
+    `contrib/` (`tmpfiles.d`/`udev`/`sudoers`) + `SECURITY.md`/`HARDWARE.md`
+    güncellemeleri + Faz B hermetik mock ve TUI smoke testleri.
+    *(Fiziksel Intel ASUS laptop §12 saha doğrulaması aşağıda açık.)*
 
 ## Açık saha ve aday maddeler
 

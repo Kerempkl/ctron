@@ -26,6 +26,8 @@
 Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
                          /usr/sbin/tee /sys/class/firmware-attributes/asus-armoury/*, \
                          /usr/sbin/tee /sys/devices/system/cpu/*, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl*/enabled, \
+                         /usr/sbin/tee /sys/class/powercap/intel-rapl*/constraint_*_power_limit_uw, \
                          /usr/sbin/tee /sys/firmware/acpi/platform_profile, \
                          /usr/sbin/tee /sys/class/power_supply/*, \
                          /usr/sbin/tee /sys/class/leds/*, \
@@ -42,8 +44,9 @@ Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
 youruser ALL=(root) NOPASSWD: CTRON_SYSFS, /usr/local/bin/ctron-ppt
 
 # Once contrib/99-ctron.rules and contrib/ctron.tmpfiles.conf give your
-# group write access to the sysfs nodes (SECURITY.md 4.6), the five tee
-# lines can go; keep the two nvidia-smi lines.
+# group write access to the sysfs nodes (SECURITY.md 4.6), the tee lines
+# (including Intel RAPL; TCC Offset is already scoped in 99-ctron.rules)
+# can go; keep the two nvidia-smi lines.
 #
 # daeboard is deliberately not here: db_start runs a binary from a
 # user-writable path and db_install runs ~/Documents/daeboard/install.sh,

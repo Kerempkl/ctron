@@ -244,19 +244,25 @@ asusctl, as there is no sysfs path for it.
 CPU power limits (PL1/PL2 on 2\-limit Intel platforms; PL1/PL2/PL3 on
 3\-limit AMD platforms): \fBQ45\fP is 45/55[/55] W, \fBB60\fP is
 60/75[/75] W, \fBP80\fP is 80/80[/80] W; or give the exact watt values
-matching the platform limit count.
-\fBoff\fP lifts the limits to what the BIOS reports as maximum and
-remembers the previous values; it is refused when the BIOS does not
-report them. \fBon\fP writes the remembered values back; without limits
-applied this boot it refuses with an error (exit 1, same under
-\fB\-\-dry\-run\fP).
+matching the platform limit count. On Intel without \fBasus\-armoury\fP,
+\fBctron\fP writes \fBintel\-rapl\fP powercap (MSR and optional MMIO,
+verified against the effective \fBmin(MSR, MMIO)\fP limit).
+\fBoff\fP lifts the limits to what the BIOS or powercap \fBmax_power_uw\fP
+reports as maximum and remembers the previous values; it is refused when
+no safe maxima are exposed. \fBon\fP writes the remembered values back;
+without limits applied this boot it refuses with an error (exit 1, same
+under \fB\-\-dry\-run\fP).
 .TP
-.BI \-\-cpu\-temp " 60..95|off"
-CPU thermal ceiling (on AMD: SMU \fBTHM_LIMIT_CORE\fP / Tctl) in \(deC; \fBoff\fP
-(or \fBreset\fP) restores the 95 \(deC stock ceiling. Written natively
-through \fB/sys/kernel/ryzen_smu_drv\fP (read\-back verified via
+.BI \-\-cpu\-temp " C|off"
+CPU thermal ceiling in \(deC. On AMD (60..95 \(deC), writes SMU
+\fBTHM_LIMIT_CORE\fP / Tctl natively through
+\fB/sys/kernel/ryzen_smu_drv\fP (read\-back verified via
 \fBpm_table\fP) when \fBryzen_smu\fP is loaded, falling back to
-\fBryzenadj \-f\fP.
+\fBryzenadj \-f\fP; \fBoff\fP (or \fBreset\fP) restores 95 \(deC.
+On Intel, uses mainline \fBTCC Offset\fP (\fBcooling_device\fP or
+\fBtcc_offset_degree_celsius\fP) over [\fBmax\fP(50, TjMax \- max_state)..TjMax]
+with dual read\-back verification against \fBcur_state\fP and
+\fBcoretemp\fP \fBtemp*_max\fP; \fBoff\fP restores TjMax (offset 0).
 .TP
 .BI \-\-nv\-boost " 5..25"
 NVIDIA dynamic boost in watts.

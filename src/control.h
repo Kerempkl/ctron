@@ -89,10 +89,12 @@ void ctrl_smu_mp1_pack(unsigned op, unsigned arg0,
                        unsigned char args_out[24],
                        unsigned char cmd_out[4]);
 
-/* CPU temperature ceiling (SMU THM_LIMIT_CORE / Tctl, clamped to 60..95 °C;
- * stock AMD Zen 3+/4 ceiling is 95 °C). Pure argv helpers are unit-tested. */
+/* CPU temperature ceiling: AMD SMU THM_LIMIT_CORE / Tctl (60..95 °C; stock 95 °C),
+ * or Intel mainline TCC Offset ([max(50, TjMax - max_offset)..TjMax]; stock TjMax).
+ * Pure argv helpers are unit-tested. */
 #define CTRL_CPU_TEMP_MIN 60
 #define CTRL_CPU_TEMP_MAX 95
+bool ctrl_cpu_temp_range(const hw_state_t *hw, int *min_c, int *max_c);
 bool ctrl_has_ryzen_smu_tctl(const hw_state_t *hw);
 int ctrl_set_cpu_temp(hw_state_t *hw, int celsius);
 void ctrl_tctl_ryzen_argv(const char *path, int celsius,

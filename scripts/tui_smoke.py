@@ -1807,7 +1807,7 @@ def flow_offline_hybrid_tui():
                 if b"PL3" in f_pow:
                     fail("hybrid_intel", "2-limit Intel Power view must hide PL3 row")
                     return
-                if b"unavailable on Intel" not in f_pow:
+                if b"BIOS locked / unsupported" not in f_pow:
                     fail("hybrid_intel", "Intel Power view must mark CPU temp limit unavailable")
                     return
 
@@ -1925,6 +1925,135 @@ def flow_offline_hybrid_tui():
             ok("hybrid_intel", "sensorless --status prints (none) safely without NULL printf")
     finally:
         shutil.rmtree(raptor, ignore_errors=True)
+
+    # 1b. Intel Core Ultra Phase B (intel-rapl MSR+MMIO + thermald + TCC Offset + xe iGPU)
+    ultra = tempfile.mkdtemp(prefix="ctron-tui-ultra-")
+    try:
+        _write_tree(ultra, "/sys/devices/virtual/dmi/id/sys_vendor", "ASUSTeK COMPUTER INC.\n")
+        _write_tree(ultra, "/sys/devices/virtual/dmi/id/product_name", "ASUS TUF Gaming F16 Ultra\n")
+        _write_tree(ultra, "/proc/cpuinfo",
+                    "processor\t: 0\nvendor_id\t: GenuineIntel\n"
+                    "model name\t: Intel(R) Core(TM) Ultra 7 155H\n")
+        _write_tree(ultra, "/proc/sys/kernel/random/boot_id", "dddddddd-eeee-ffff-0000-111111111111\n")
+        _write_tree(ultra, "/proc/loadavg", "0.35 0.30 0.25 1/180 99\n")
+        _write_tree(ultra, "/proc/meminfo", "MemTotal: 16384000 kB\nMemAvailable: 12000000 kB\n")
+        _write_tree(ultra, "/proc/stat",
+                    "cpu  1000 0 500 8500 0 0 0 0 0 0\n" +
+                    "".join(f"cpu{i} 100 0 50 850 0 0 0 0\n" for i in range(4)))
+        _write_tree(ultra, "/proc/7777/comm", "thermald\n")
+        _write_tree(ultra, "/run/thermald/thermald.pid", "7777\n")
+        _write_tree(ultra, "/sys/devices/system/cpu/present", "0-3\n")
+        _write_tree(ultra, "/sys/devices/system/cpu/intel_pstate/no_turbo", "0\n")
+        for cid in range(4):
+            base = f"/sys/devices/system/cpu/cpu{cid}"
+            _write_tree(ultra, f"{base}/cpufreq/cpuinfo_min_freq", "400000\n")
+            _write_tree(ultra, f"{base}/cpufreq/cpuinfo_max_freq", "4800000\n")
+            _write_tree(ultra, f"{base}/cpufreq/scaling_max_freq", "4800000\n")
+            _write_tree(ultra, f"{base}/cpufreq/scaling_cur_freq", "2400000\n")
+            _write_tree(ultra, f"{base}/cpufreq/scaling_driver", "intel_pstate\n")
+            _write_tree(ultra, f"{base}/cpufreq/scaling_governor", "powersave\n")
+            _write_tree(ultra, f"{base}/cpufreq/energy_performance_preference", "balance_performance\n")
+            _write_tree(ultra, f"{base}/topology/thread_siblings_list", f"{cid}\n")
+            _write_tree(ultra, f"{base}/topology/core_id", f"{cid}\n")
+            _write_tree(ultra, f"{base}/cache/index3/level", "3\n")
+            _write_tree(ultra, f"{base}/cache/index3/shared_cpu_list", "0-3\n")
+        _write_tree(ultra, "/sys/firmware/acpi/platform_profile", "balanced\n")
+        _write_tree(ultra, "/sys/class/hwmon/hwmon0/name", "coretemp\n")
+        _write_tree(ultra, "/sys/class/hwmon/hwmon0/temp1_label", "Package id 0\n")
+        _write_tree(ultra, "/sys/class/hwmon/hwmon0/temp1_input", "60000\n")
+        _write_tree(ultra, "/sys/class/hwmon/hwmon0/temp1_crit", "110000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/name", "package-0\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/enabled", "1\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/constraint_0_name", "long_term\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", "55000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw", "95000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/constraint_1_name", "short_term\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw", "80000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl:0/constraint_1_max_power_uw", "115000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/name", "package-0\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/enabled", "1\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_name", "long_term\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw", "45000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_max_power_uw", "95000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_name", "short_term\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw", "75000000\n")
+        _write_tree(ultra, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_max_power_uw", "115000000\n")
+        _write_tree(ultra, "/sys/class/thermal/cooling_device2/type", "TCC Offset\n")
+        _write_tree(ultra, "/sys/class/thermal/cooling_device2/max_state", "15\n")
+        _write_tree(ultra, "/sys/class/thermal/cooling_device2/cur_state", "10\n")
+        _write_tree(ultra, "/sys/class/drm/card0/device/vendor", "0x8086\n")
+        _write_tree(ultra, "/sys/class/drm/card0/device/class", "0x038000\n")
+        _write_tree(ultra, "/sys/class/drm/card0/device/tile0/gt0/freq0/act_freq", "1200\n")
+        _write_tree(ultra, "/sys/class/drm/card0/device/power_state", "D0\n")
+
+        os.environ["CTRON_SYSFS_ROOT"] = ultra
+        with IsolatedConfig() as cfg:
+            dr = subprocess.run([BIN, "--config-dir", cfg, "--doctor", "--json"],
+                                capture_output=True, text=True, timeout=10)
+            st = subprocess.run([BIN, "--config-dir", cfg, "--status", "--json"],
+                                capture_output=True, text=True, timeout=10)
+            if (dr.returncode != 0 or
+                '"pl_iface": "intel_rapl"' not in dr.stdout or
+                '"thermald_active": true' not in dr.stdout or
+                '"cpu_temp_limit_iface": "tcc_offset"' not in dr.stdout or
+                '"igpu_driver": "xe"' not in dr.stdout):
+                fail("hybrid_intel_b", f"Phase B --doctor --json bad: rc={dr.returncode} out={dr.stdout!r}")
+                return
+            if (st.returncode != 0 or
+                '"cpu_limit_c": 100' not in st.stdout or
+                '"igpu_mhz": 1200' not in st.stdout or
+                '"driver": "xe"' not in st.stdout or
+                '"pl1_w": 45, "pl2_w": 75, "pl3_w": null' not in st.stdout):
+                fail("hybrid_intel_b", f"Phase B --status --json bad: rc={st.returncode} out={st.stdout!r}")
+                return
+            ok("hybrid_intel_b", "Phase B CLI JSON: intel_rapl (45/75 W), thermald_active, tcc_offset (100 C), xe iGPU (1200 MHz)")
+
+            s = Session("hybrid_intel_b")
+            try:
+                if not s.wait_render(6.0):
+                    fail("hybrid_intel_b", "no frame rendered")
+                    return
+                f_pow = s.bytes_since(0)
+                if b"100 \xc2\xb0C (95\xe2\x80\x93110)" not in f_pow:
+                    fail("hybrid_intel_b", "Power view missing live Intel TCC range 100 °C (95–110)")
+                    return
+                for _ in range(12):
+                    s.key(b"j")
+                m_tcc = s.mark()
+                s.key(b"h")
+                if not s.wait_for(b"TCC 100", since=m_tcc, timeout=6.0):
+                    fail("hybrid_intel_b", "Intel TCC row did not stage TCC 100->99 °C on 'h'")
+                    return
+                s.key(b"r")
+                time.sleep(0.15)
+                m_t = s.mark()
+                s.key(b"5")
+                if not s.wait_for(b"TELEMETRY", since=m_t, timeout=6.0) or \
+                   not s.wait_for(b"iGPU 3", since=m_t, timeout=6.0):
+                    fail("hybrid_intel_b", "'5' did not open Telemetry grid")
+                    return
+                m_c = s.mark()
+                s.key(b"\r")
+                if not s.wait_for(b"METRIC", since=m_c, timeout=6.0):
+                    fail("hybrid_intel_b", "Enter did not open Telemetry CPU detail")
+                    return
+                m_ig = s.mark()
+                s.key(b"3")
+                if not s.wait_for(b"Intel xe iGPU", since=m_ig, timeout=6.0) or \
+                   not s.wait_for(b"1200 MHz", since=m_ig, timeout=6.0) or \
+                   not s.wait_for(b"/sys/class/drm/card0", since=m_ig, timeout=6.0):
+                    fail("hybrid_intel_b", "Intel xe iGPU detail missing 'Intel xe iGPU' / '1200 MHz' / sysfs path")
+                    return
+                ok("hybrid_intel_b", "Phase B TUI: live TCC Offset (95–110 °C) staging & xe iGPU 1200 MHz detail")
+                s.key(b"\x1b")
+                time.sleep(0.15)
+                rc = s.quit_expect0()
+                if rc != 0:
+                    fail("hybrid_intel_b", f"q exit {rc!r}")
+            finally:
+                s.close()
+    finally:
+        shutil.rmtree(ultra, ignore_errors=True)
 
     # 2. AMD Strix Point (4Z+8Zc, ZEN/ZEN-C)
     strix = tempfile.mkdtemp(prefix="ctron-tui-strix-")

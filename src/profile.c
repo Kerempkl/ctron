@@ -1579,7 +1579,7 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                     m->cpu_temp = CTRL_CPU_TEMP_MAX;
                 } else {
                     int ct = atoi(val);
-                    if (ct >= CTRL_CPU_TEMP_MIN && ct <= CTRL_CPU_TEMP_MAX)
+                    if (ct >= 50 && ct <= 115)
                         m->cpu_temp = ct;
                 }
             } else if (!strcasecmp(key, "pl")) {

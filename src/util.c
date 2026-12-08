@@ -38,7 +38,8 @@ const char *ut_sys_path(const char *path, char *out, size_t n)
         return path;
     if (strncmp(path, "/sys/", 5) != 0 &&
         strncmp(path, "/proc/", 6) != 0 &&
-        strncmp(path, "/etc/asusd/", 11) != 0)
+        strncmp(path, "/etc/asusd/", 11) != 0 &&
+        strncmp(path, "/run/thermald/", 14) != 0)
         return path;
     if (!out || n == 0)
         return NULL;
@@ -67,7 +68,8 @@ const char *ut_sys_unroot(const char *path)
         const char *rest = path + rlen;
         if (strncmp(rest, "/sys/", 5) == 0 ||
             strncmp(rest, "/proc/", 6) == 0 ||
-            strncmp(rest, "/etc/asusd/", 11) == 0)
+            strncmp(rest, "/etc/asusd/", 11) == 0 ||
+            strncmp(rest, "/run/thermald/", 14) == 0)
             return rest;
     }
     return path;
@@ -75,18 +77,24 @@ const char *ut_sys_unroot(const char *path)
 
 int ut_read_file(const char *path, char *out, size_t n)
 {
-    if (!path || !out || n == 0)
+    if (!path || !out || n == 0) {
+        errno = EINVAL;
         return -1;
+    }
     char rp[640];
     const char *p = ut_sys_path(path, rp, sizeof rp);
-    if (!p)
+    if (!p) {
+        errno = ENAMETOOLONG;
         return -1;
+    }
     FILE *f = fopen(p, "r");
     if (!f)
         return -1;
     out[0] = '\0';
     if (!fgets(out, (int)n, f)) {
+        int saved = errno;
         fclose(f);
+        errno = saved ? saved : EIO;
         return -1;
     }
     fclose(f);
@@ -199,25 +207,34 @@ int ut_read_int(const char *path)
 
 int ut_read_u64(const char *path, uint64_t *out)
 {
-    if (!path || !out)
+    if (!path || !out) {
+        errno = EINVAL;
         return -1;
+    }
     char buf[64];
     if (ut_read_file(path, buf, sizeof(buf)) != 0)
         return -1;
     const char *p = buf;
     while (*p == ' ' || *p == '\t')
         p++;
-    if (*p == '\0' || *p == '-')
+    if (*p == '\0' || *p == '-') {
+        errno = EINVAL;
         return -1;
+    }
     errno = 0;
     char *end = NULL;
     unsigned long long v = strtoull(p, &end, 10);
-    if (end == p || errno == ERANGE)
+    if (end == p || errno == ERANGE) {
+        if (!errno)
+            errno = EINVAL;
         return -1;
+    }
     while (*end == ' ' || *end == '\t')
         end++;
-    if (*end != '\0')
+    if (*end != '\0') {
+        errno = EINVAL;
         return -1;
+    }
     *out = (uint64_t)v;
     return 0;
 }

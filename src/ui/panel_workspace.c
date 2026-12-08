@@ -216,12 +216,12 @@ static const char *const PW_DESCS[PW_ROWS] = {
     "dGPU clock lock; driver default = no lock (session-only)",
     "off disables turbo/boost frequencies entirely",
     "MHz ceiling for all cores; per-core / group ceilings via 'c' or Enter",
-    "CPU thermal ceiling (60–95 °C; AMD Tctl — unavailable on Intel)",
+    "CPU thermal ceiling (AMD Tctl or Intel TCC Offset)",
 };
 
 static bool pw_cputemp_avail(const hw_state_t *hw)
 {
-    return hw && hw->cpu_vendor != HW_CPU_INTEL;
+    return ctrl_cpu_temp_range(hw, NULL, NULL);
 }
 
 static bool pw_row_hidden(int row)
@@ -622,18 +622,19 @@ static void pw_nudge_row(int row, int dir)
         g_ui.pw_touched |= PW_T_CPUFREQ;
         break;
     }
-    case PW_CPUTEMP:
-        if (!pw_cputemp_avail(hw)) {
-            ut_log("cpu temp limit: unavailable on Intel CPU (AMD Tctl only)");
+    case PW_CPUTEMP: {
+        int lo = 0, hi = 0;
+        if (!ctrl_cpu_temp_range(hw, &lo, &hi)) {
+            ut_log("cpu temp limit: unavailable (BIOS locked or unsupported)");
             return;
         }
         if (g_ui.pwv_cputemp <= 0)
-            g_ui.pwv_cputemp = dir < 0 ? 85 : 90;
+            g_ui.pwv_cputemp = ut_clamp_i(dir < 0 ? hi - 10 : hi - 5, lo, hi);
         else
-            g_ui.pwv_cputemp = ut_clamp_i(g_ui.pwv_cputemp + dir,
-                                          CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+            g_ui.pwv_cputemp = ut_clamp_i(g_ui.pwv_cputemp + dir, lo, hi);
         g_ui.pw_touched |= PW_T_CPUTEMP;
         break;
+    }
     default:
         break;
     }
@@ -722,10 +723,11 @@ static void pw_diff_summary(char *out, size_t n)
     }
     if (wm & PW_W_CPUTEMP) {
         int bct = pw_cputemp_base(hw);
+        const char *ctag = (hw->cpu_vendor == HW_CPU_INTEL) ? "TCC" : "Tctl";
         if (bct > 0 && bct != g_ui.pwv_cputemp)
-            snprintf(e, sizeof(e), "Tctl %d→%d °C", bct, g_ui.pwv_cputemp);
+            snprintf(e, sizeof(e), "%s %d→%d °C", ctag, bct, g_ui.pwv_cputemp);
         else
-            snprintf(e, sizeof(e), "Tctl →%d °C", g_ui.pwv_cputemp);
+            snprintf(e, sizeof(e), "%s →%d °C", ctag, g_ui.pwv_cputemp);
         sum_app(out, n, &off, e);
     }
     if (wm & PW_W_CORES) {
@@ -847,9 +849,14 @@ static void pw_row_range(int row, char *out, size_t n)
         else
             out[0] = '\0';
         break;
-    case PW_CPUTEMP:
-        snprintf(out, n, "%d–%d °C", CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+    case PW_CPUTEMP: {
+        int lo = 0, hi = 0;
+        if (ctrl_cpu_temp_range(g_ui.hw, &lo, &hi))
+            snprintf(out, n, "%d–%d °C", lo, hi);
+        else
+            out[0] = '\0';
         break;
+    }
     default:
         out[0] = '\0';
     }
@@ -913,14 +920,16 @@ static void pw_commit_typed(void)
         g_ui.pwv_mhz = v;
         g_ui.pw_touched |= PW_T_CPUFREQ;
         break;
-    case PW_CPUTEMP:
-        if (!pw_cputemp_avail(hw)) {
-            ut_log("cpu temp limit: unavailable on Intel CPU (AMD Tctl only)");
+    case PW_CPUTEMP: {
+        int lo = 0, hi = 0;
+        if (!ctrl_cpu_temp_range(hw, &lo, &hi)) {
+            ut_log("cpu temp limit: unavailable (BIOS locked or unsupported)");
             return;
         }
-        g_ui.pwv_cputemp = ut_clamp_i(v, CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+        g_ui.pwv_cputemp = ut_clamp_i(v, lo, hi);
         g_ui.pw_touched |= PW_T_CPUTEMP;
         break;
+    }
     default:
         return;
     }
@@ -952,7 +961,13 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
         snprintf(rcfq, sizeof(rcfq), "%d–%d", hw->cpu_mhz_min, hw->cpu_mhz_max);
     else
         rcfq[0] = '\0';
-    snprintf(rctmp, sizeof(rctmp), "%d–%d", CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+    {
+        int ct_lo = 0, ct_hi = 0;
+        if (ctrl_cpu_temp_range(hw, &ct_lo, &ct_hi))
+            snprintf(rctmp, sizeof(rctmp), "%d–%d", ct_lo, ct_hi);
+        else
+            rctmp[0] = '\0';
+    }
 
     bool pl_touch = (g_ui.pw_touched & PW_T_PL) != 0;
     bool ct_touch = (g_ui.pw_touched & PW_T_CPUTEMP) != 0;
@@ -963,7 +978,7 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
     fmt_val_ppt(fppt, sizeof(fppt), hw->pl3, hw->pl_set_3,
                 hw->pl_set_valid, g_ui.pwv_pl3, pl_touch, rfppt);
     if (!pw_cputemp_avail(hw))
-        snprintf(ctmp, sizeof(ctmp), "-- (unavailable on Intel)");
+        snprintf(ctmp, sizeof(ctmp), "-- (BIOS locked / unsupported)");
     else
         fmt_val_mem_int(ctmp, sizeof(ctmp), hw->cpu_temp_lim, hw->cpu_temp_set_c,
                         hw->cpu_temp_set_valid, g_ui.pwv_cputemp, ct_touch,

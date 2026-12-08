@@ -870,12 +870,14 @@ static void step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir)
                       smin, smax, pmin, pmax, fmin, fmax);
         break;
     }
-    case SF_CPU_TEMP:
+    case SF_CPU_TEMP: {
+        int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
+        (void)ctrl_cpu_temp_range(hw, &lo, &hi);
         if (m->cpu_temp <= 0)
-            m->cpu_temp = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim : 85;
-        m->cpu_temp = ut_clamp_i(m->cpu_temp + dir,
-                                 CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+            m->cpu_temp = hw->cpu_temp_lim > 0 ? hw->cpu_temp_lim : ut_clamp_i(85, lo, hi);
+        m->cpu_temp = ut_clamp_i(m->cpu_temp + dir, lo, hi);
         break;
+    }
     case SF_GPU_CLOCK:
         if (m->gpu_clock <= 0) {
             m->gpu_clock = dir > 0 ? 1200 : 2100;
@@ -1196,21 +1198,23 @@ static void commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
         }
         break;
     }
-    case SF_CPU_TEMP:
+    case SF_CPU_TEMP: {
+        int lo = CTRL_CPU_TEMP_MIN, hi = CTRL_CPU_TEMP_MAX;
+        (void)ctrl_cpu_temp_range(hw, &lo, &hi);
         if (ut_ascii_ieq(s, "off") || ut_ascii_ieq(s, "reset")) {
-            m->cpu_temp = CTRL_CPU_TEMP_MAX;
+            m->cpu_temp = hi;
             g_ui.prof_edit_dirty = true;
         } else {
             int v = atoi(s);
-            if (v >= CTRL_CPU_TEMP_MIN && v <= CTRL_CPU_TEMP_MAX) {
+            if (v >= lo && v <= hi) {
                 m->cpu_temp = v;
                 g_ui.prof_edit_dirty = true;
             } else {
-                ut_log("cpu-temp expects %d..%d °C or 'off'",
-                       CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
+                ut_log("cpu-temp expects %d..%d °C or 'off'", lo, hi);
             }
         }
         break;
+    }
     case SF_GPU_CLOCK:
         if (ut_ascii_ieq(s, "reset") || ut_ascii_ieq(s, "off") || !strcmp(s, "0")) {
             m->gpu_clock = 0;

@@ -67,7 +67,7 @@ static void print_usage(const char *prog)
     printf("  --battery <20..100>     charge limit\n");
     printf("  --battery-oneshot       charge to full once\n");
     printf("  --pl Q45|B60|P80|<pl1>,<pl2>[,<pl3>]|off|on\n");
-    printf("  --cpu-temp <60..95|off> CPU thermal limit\n");
+    printf("  --cpu-temp <C|off>      CPU thermal limit (AMD 60..95; Intel TCC)\n");
     printf("  --nv-boost <5..25 W>    NVIDIA dynamic boost\n");
     printf("  --nv-temp <75..87 C>    NVIDIA temp target\n");
     printf("  --gpu-clock <mhz>|reset NVIDIA core-clock lock\n");
@@ -171,7 +171,10 @@ static int cmd_status(hw_state_t *hw)
         if (!tsrc)
             tsrc = "none";
         char tlim[64] = "";
-        if (hw->cpu_temp_lim > 0)
+        if (hw->cpu_temp_lim > 0 && hw->cpu_tjmax_c > 0)
+            snprintf(tlim, sizeof(tlim), " · limit %d °C (TjMax %d °C)",
+                     hw->cpu_temp_lim, hw->cpu_tjmax_c);
+        else if (hw->cpu_temp_lim > 0)
             snprintf(tlim, sizeof(tlim), " · limit %d °C", hw->cpu_temp_lim);
         else if (hw->cpu_temp_set_valid && hw->cpu_temp_set_c > 0)
             snprintf(tlim, sizeof(tlim), " · limit %d °C (set)", hw->cpu_temp_set_c);
@@ -203,7 +206,14 @@ static int cmd_status(hw_state_t *hw)
             snprintf(vc, sizeof(vc), " @ %.3f V", hw->cpu_vdd_mv / 1000.0);
         if (hw->cpu_soc_mv > 0)
             snprintf(vs, sizeof(vs), " @ %.3f V", hw->cpu_soc_mv / 1000.0);
-        if (hw->cpu_iod_mw >= 0 && hw->cpu_misc_mw > 0)
+        if (hw->cpu_vendor == HW_CPU_INTEL) {
+            printf("  CPU power      : pkg %s", sp);
+            if (hw->cpu_cores_mw >= 0)
+                printf(" · core %s", sc);
+            if (hw->cpu_soc_mw >= 0)
+                printf(" · uncore %s", ss);
+            printf(" (intel-rapl)\n");
+        } else if (hw->cpu_iod_mw >= 0 && hw->cpu_misc_mw > 0)
             printf("  CPU power      : pkg %s · cpu %s%s%s · IOD %.1f W (SoC %s%s · Misc %.1f W)\n",
                    sp, sc, vc, cs, hw->cpu_iod_mw / 1000.0, ss, vs,
                    hw->cpu_misc_mw / 1000.0);
@@ -302,10 +312,17 @@ static int cmd_status(hw_state_t *hw)
         hw_gpu_throttle_str(hw->gpu_throttle, th, sizeof th);
         printf("  GPU throttle   : %s\n", th);
     }
-    if (hw->igpu_temp > 0 || hw->igpu_mhz > 0 || hw->igpu_busy >= 0) {
-        printf("  iGPU           : %s °C · %s MHz (amdgpu",
-               dash_if(v1, sizeof(v1), hw->igpu_temp),
-               dash_if(v3, sizeof(v3), hw->igpu_mhz));
+    if (hw->igpu_drv != HW_IGPU_NONE || hw->igpu_temp > 0 ||
+        hw->igpu_mhz >= 0 || hw->igpu_busy >= 0) {
+        const char *idrv = hw_igpu_drv_name(hw->igpu_drv);
+        if (!idrv)
+            idrv = "amdgpu";
+        if (hw->igpu_temp >= 0)
+            printf("  iGPU           : %d °C · %s MHz (%s",
+                   hw->igpu_temp, dash_if(v3, sizeof(v3), hw->igpu_mhz), idrv);
+        else
+            printf("  iGPU           : %s MHz (%s",
+                   dash_if(v3, sizeof(v3), hw->igpu_mhz), idrv);
         if (hw->igpu_pwr_state[0])
             printf(" · %s", hw->igpu_pwr_state);
         if (hw->igpu_dpm_level[0])
@@ -542,6 +559,8 @@ static int cmd_status_json(const hw_state_t *hw)
     {
         const char *pwr_src = (hw->ryzen_smu_pm_ver != 0 && hw->cpu_pkg_mw >= 0)
                                   ? "ryzen_smu"
+                              : (hw->cpu_vendor == HW_CPU_INTEL && hw->cpu_pkg_mw >= 0)
+                                  ? "intel_rapl"
                                   : NULL;
         printf(",\n  \"cpu_power\": {\"pkg_w\": ");
         if (hw->cpu_pkg_mw >= 0) printf("%.3f", hw->cpu_pkg_mw / 1000.0); else fputs("null", stdout);
@@ -595,7 +614,7 @@ static int cmd_status_json(const hw_state_t *hw)
     printf("}");
 
     printf(",\n  \"igpu\": {\"driver\": ");
-    json_str((hw->paths.amdgpu[0] || hw->paths.amdgpu_dev[0]) ? "amdgpu" : NULL);
+    json_str(hw_igpu_drv_name(hw->igpu_drv));
     printf(", \"busy_pct\": "); json_int_min(hw->igpu_busy, 0);
     printf(", \"vcn_pct\": "); json_int_min(hw->igpu_vcn_busy, 0);
     printf(", \"power_w\": ");
@@ -950,7 +969,9 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
     settings_dir(dir, sizeof(dir));
     const display_ops_t *d = display_get();
     bool pl_sysfs = ut_path_exists("/sys/devices/platform/asus-nb-wmi/ppt_pl1_spl") ||
-                    ut_path_exists("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value");
+                    ut_path_exists("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") ||
+                    hw->paths.rapl_msr[0] != '\0';
+    bool thermald = hw_thermald_active();
     int smin, smax, pmin, pmax, fmin, fmax;
     bool pl_bios_lim = ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
     const char *pl_iface = hw->pl_mode == HW_PL_ARMOURY ? "armoury"
@@ -970,9 +991,11 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
                                            ? "ryzen_smu"
                                            : ((!ut_sys_root() && ut_have_cmd("ryzenadj"))
                                                   ? "ryzenadj" : NULL))
+                                : (hw->cpu_vendor == HW_CPU_INTEL &&
+                                   hw->tcc_iface != HW_TCC_NONE)
+                                    ? "tcc_offset"
                                     : NULL;
-    const char *igpu_drv = (hw->paths.amdgpu[0] || hw->paths.amdgpu_dev[0])
-                               ? "amdgpu" : NULL;
+    const char *igpu_drv = hw_igpu_drv_name(hw->igpu_drv);
     char topo[64] = "";
     hw_topology_fingerprint(hw, topo, sizeof topo);
     bool sudo_ok = !ut_sys_root() &&
@@ -1009,6 +1032,7 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
         printf(", \"pl_iface\": "); json_str(pl_iface);
         printf(", \"pl_count\": %d", hw->pl_n);
         printf(", \"pl_limits_bios\": %s", pl_bios_lim ? "true" : "false");
+        printf(", \"thermald_active\": %s", thermald ? "true" : "false");
         printf(", \"cpu_temp_limit_iface\": "); json_str(cputemp_iface);
         printf(", \"display_backend\": "); json_str(d ? d->name : NULL);
         printf(", \"sudo_nopass\": %s}", sudo_ok ? "true" : "false");
@@ -1037,8 +1061,15 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
             printf(" · TjMax %d °C", hw->cpu_tjmax_c);
         printf(")\n");
         if (hw->cpu_vendor == HW_CPU_INTEL) {
+            int tlo = 0, thi = 0;
             printf("  per-core temp : %s\n",
                    hw->has_core_temp ? "yes (coretemp)" : "unavailable");
+            if (ctrl_cpu_temp_range(hw, &tlo, &thi))
+                printf("  TCC offset    : yes (%s; range %d–%d °C, live %d °C)\n",
+                       hw->tcc_iface == HW_TCC_COOLING ? "cooling_device" : "tcc_offset",
+                       tlo, thi, hw->cpu_temp_lim);
+            else
+                printf("  TCC offset    : unavailable (unsupported model or firmware-locked)\n");
         } else if (hw->has_core_temp) {
             printf("  ryzen_smu     : yes (pm_table 0x%06x; per-core temp, power, voltage & SMU limits)\n",
                    hw->ryzen_smu_pm_ver);
@@ -1050,6 +1081,7 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
         }
         printf("  nvidia-smi    : %s (%s °C)\n", hw->has_nvidia_smi ? "yes" : "no",
                dash_if(t2, sizeof(t2), hw->gpu_temp));
+        printf("  iGPU driver   : %s\n", igpu_drv ? igpu_drv : "none");
         printf("  gpu clock lock: %s%s\n",
                hw->gpu_clock_lock > 0 ? "locked (this session)" : "driver default",
                hw->gpu_mhz_max > 0 ? "" : " (max unknown)");
@@ -1079,18 +1111,39 @@ static int cmd_doctor(hw_state_t *hw, bool as_json)
                     ? "ryzen_smu MP1 mailbox (live pm_table read-back)"
                     : "ryzen_smu MP1 mailbox")
            : hw->pl_mode == HW_PL_RYZENADJ ? "ryzenadj (sudo -n; fallback)"
-           : hw->pl_mode == HW_PL_INTEL_RAPL ? "intel-rapl (Phase B)"
+           : hw->pl_mode == HW_PL_INTEL_RAPL
+             ? (hw->paths.rapl_mmio[0]
+                    ? "intel-rapl powercap (MSR+MMIO, live read-back)"
+                    : "intel-rapl powercap (MSR, live read-back)")
            : "legacy nb-wmi (unverifiable)",
            hw->pl_n);
     if (pl_bios_lim) {
+        const char *lsrc = (hw->pl_mode == HW_PL_INTEL_RAPL)
+                               ? "intel-rapl max_power_uw" : "armoury BIOS";
         if (hw->pl_n == 2)
-            printf("  pl limits     : armoury BIOS (%d–%d / %d–%d W)\n",
-                   smin, smax, pmin, pmax);
+            printf("  pl limits     : %s (%d–%d / %d–%d W)\n",
+                   lsrc, smin, smax, pmin, pmax);
         else
-            printf("  pl limits     : armoury BIOS (%d–%d / %d–%d / %d–%d W)\n",
-                   smin, smax, pmin, pmax, fmin, fmax);
+            printf("  pl limits     : %s (%d–%d / %d–%d / %d–%d W)\n",
+                   lsrc, smin, smax, pmin, pmax, fmin, fmax);
+    } else if (hw->pl_mode == HW_PL_INTEL_RAPL) {
+        printf("  pl limits     : unavailable from powercap (max_power_uw absent; pl off disabled)\n");
     } else {
         printf("  pl limits     : unavailable from BIOS (asus-armoury ENODEV; pl off disabled)\n");
+    }
+    if (thermald)
+        printf("  thermald      : active (WARNING: may override ctron PL1/PL2 limits)\n");
+    else if (hw->cpu_vendor == HW_CPU_INTEL)
+        printf("  thermald      : not running\n");
+    if (hw->cpu_vendor == HW_CPU_INTEL && hw->paths.rapl_msr[0]) {
+        char ep[256];
+        snprintf(ep, sizeof ep, "%s/energy_uj", hw->paths.rapl_msr);
+        if (hw->cache.rapl_energy_denied)
+            printf("  rapl energy   : root-only (0400, CVE-2020-8694; see SECURITY.md)\n");
+        else if (hw->cache.rapl_primed[0] || ut_path_exists(ep))
+            printf("  rapl energy   : readable (intel-rapl energy_uj)\n");
+        else
+            printf("  rapl energy   : unavailable\n");
     }
     printf("  display       : %s\n", d ? d->name : "no backend detected");
     printf("  sudo -n       : %s\n", sudo_ok ? "passwordless" : "unavailable");

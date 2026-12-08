@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 /* hard cap for per-core arrays (largest realistic online CPU count) */
 #define HW_CPU_MAX 256
@@ -25,6 +26,20 @@ typedef enum {
     HW_TEMP_CORETEMP,
 } hw_temp_src_t;
 const char *hw_temp_src_name(hw_temp_src_t s); /* "k10temp" | "coretemp" | NULL */
+
+typedef enum {
+    HW_TCC_NONE = 0,
+    HW_TCC_COOLING, /* thermal cooling_device<N>/cur_state ("TCC Offset") */
+    HW_TCC_PCI,     /* PCI device tcc_offset_degree_celsius */
+} hw_tcc_iface_t;
+
+typedef enum {
+    HW_IGPU_NONE = 0,
+    HW_IGPU_AMDGPU,
+    HW_IGPU_I915,
+    HW_IGPU_XE,
+} hw_igpu_drv_t;
+const char *hw_igpu_drv_name(hw_igpu_drv_t d); /* "amdgpu" | "i915" | "xe" | NULL */
 
 typedef enum {
     HW_CORE_STD = 0, /* homogeneous / standard core */
@@ -232,11 +247,19 @@ typedef struct {
     char mains[256];
     char amdgpu[256];      /* iGPU hwmon base (temp1/freq1/power1) */
     char amdgpu_dev[256];  /* iGPU DRM device dir (gpu_busy_percent/pp_dpm) */
+    char igpu_card[256];   /* Intel DRM card dir (/sys/class/drm/cardN) */
+    char igpu_hwmon[256];  /* Intel xe hwmon base (optional) */
+    bool igpu_looked;      /* true once Intel DRM card scan ran */
     char ram0[256], ram1[256];   /* spd5118 RAM module hwmon bases */
     char nvme0[256], nvme1[256]; /* nvme hwmon bases */
     char acpitz[256];            /* acpitz platform thermal hwmon base */
     char gpu_rt[320];      /* NVIDIA PCI power/runtime_status path */
     bool gpu_rt_looked;    /* true once PCI scan for gpu_rt ran */
+    char rapl_msr[128];    /* /sys/class/powercap/intel-rapl:0 (package-0) */
+    char rapl_mmio[128];   /* /sys/class/powercap/intel-rapl-mmio:0 */
+    char rapl_core[128];   /* /sys/class/powercap/intel-rapl:0:N (core) */
+    char rapl_uncore[128]; /* /sys/class/powercap/intel-rapl:0:N (uncore) */
+    char tcc_cur[320];     /* Intel TCC Offset writable sysfs path */
 } hw_paths_t;
 
 /* Per-instance poll & probe caches (formerly function-local statics).
@@ -278,6 +301,17 @@ typedef struct {
 
     /* cpu_limits_sweep full-sweep monotonic timestamp */
     long sweep_last_full_ms;
+
+    /* intel-rapl powercap constraint indices (-1 = absent) */
+    int rapl_msr_pl1, rapl_msr_pl2;
+    int rapl_mmio_pl1, rapl_mmio_pl2;
+
+    /* intel-rapl energy_uj delta state: [0]=package-0, [1]=core, [2]=uncore */
+    uint64_t rapl_prev_uj[3];
+    uint64_t rapl_max_uj[3];
+    long rapl_prev_ms[3];
+    bool rapl_primed[3];
+    bool rapl_energy_denied; /* EACCES/EPERM latch (0400, CVE-2020-8694) */
 } hw_cache_t;
 
 /* nth (0-based) hwmon whose name matches; 0 = first */
@@ -295,7 +329,7 @@ int hw_gpu_temp_allowed(int pref_on, const char *runtime_status);
  *   ARMOURY     asus-armoury firmware-attributes current_value (2- or 3-limit)
  *   RYZEN_SMU   native /sys/kernel/ryzen_smu_drv MP1 mailbox + pm_table read-back
  *   RYZENADJ    sudo -n ryzenadj SMU mailbox fallback
- *   INTEL_RAPL  Intel /sys/class/powercap/intel-rapl:0 (+ mmio) (Phase B)
+ *   INTEL_RAPL  Intel /sys/class/powercap/intel-rapl:0 (+ mmio)
  *   LEGACY      asus-nb-wmi sysfs fallback */
 typedef enum {
     HW_PL_LEGACY = 0,
@@ -469,7 +503,9 @@ typedef struct hw_state {
     bool pl_set_valid;
     int pl_set_1, pl_set_2, pl_set_3;
     bool pl_set_off;
-    int cpu_temp_lim;      /* SMU THM_LIMIT_CORE / Tctl ceiling, °C (-1 unknown) */
+    int cpu_temp_lim;      /* AMD SMU Tctl or Intel TCC target ceiling, °C (-1) */
+    hw_tcc_iface_t tcc_iface;
+    int tcc_max_offset;    /* Intel TCC max offset °C (e.g. 15 or 63; 0 = none) */
     bool cpu_temp_set_valid;
     int cpu_temp_set_c;
     int nv_boost;          /* W, -1 unknown */
@@ -494,7 +530,8 @@ typedef struct hw_state {
     int mnt_used_mb[HW_MOUNT_MAX], mnt_total_mb[HW_MOUNT_MAX];
     int mnt_avail_mb[HW_MOUNT_MAX];            /* f_bavail (df-style pct) */
     int mnt_dupes;                             /* same-device mounts skipped */
-    int igpu_temp, igpu_mhz, igpu_mw;          /* amdgpu hwmon */
+    hw_igpu_drv_t igpu_drv;                    /* detected iGPU driver */
+    int igpu_temp, igpu_mhz, igpu_mw;          /* amdgpu or xe/i915 telemetry */
     int igpu_vddgfx_mv, igpu_vddnb_mv;         /* amdgpu in0/in1_input */
     int igpu_busy;                             /* drm gpu_busy_percent */
     int igpu_vcn_busy;                         /* drm vcn_busy_percent (-1) */
@@ -674,6 +711,29 @@ static inline bool hw_pl_vals_valid(int pl_n, int p1, int p2, int p3)
 {
     return p1 > 0 && p2 > 0 && (pl_n < 3 || p3 > 0);
 }
+
+/* Pure Intel RAPL helpers (unit-tested):
+ *   hw_rapl_uw_to_w     : convert µW limit to whole watts (<=5 W or >500 W -> -1)
+ *   hw_rapl_effective_w : tighter (min) of valid MSR and MMIO limits (-1 if neither)
+ *   hw_rapl_delta_mw    : average mW from two energy_uj readings over dt_ms
+ *                         with wrap-around handling at max_range_uj (-1 invalid) */
+int hw_rapl_uw_to_w(uint64_t uw);
+int hw_rapl_effective_w(int msr_w, int mmio_w);
+int hw_rapl_delta_mw(uint64_t prev_uj, uint64_t now_uj,
+                     uint64_t max_range_uj, long dt_ms);
+
+/* Read-only, zero-fork check for an active thermald process (for --doctor only;
+ * never called from poll loops). Honors CTRON_SYSFS_ROOT via ut_sys_path(). */
+bool hw_thermald_active(void);
+
+/* Pure Intel TCC Offset conversions (unit-tested):
+ *   hw_tcc_target_to_offset : target °C -> offset (TjMax - target), -1 invalid
+ *   hw_tcc_offset_to_target : offset -> target °C (TjMax - offset), -1 invalid */
+int hw_tcc_target_to_offset(int target_c, int tjmax_c, int max_offset);
+int hw_tcc_offset_to_target(int offset_c, int tjmax_c);
+
+/* Rootless CPU temperature reader (k10temp or coretemp; updates cpu_temp_max_c). */
+void hw_read_cpu_temp(hw_state_t *hw);
 
 /* Effective hardware ceiling (MHz) for `cpu_id`, falling back to hw->cpu_mhz_max. */
 int hw_cpu_max_mhz_for(const hw_state_t *hw, int cpu_id);

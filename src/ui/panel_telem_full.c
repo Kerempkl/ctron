@@ -657,7 +657,8 @@ static void sec_gpu(struct ncplane *n, const rect_t *r)
 
 static bool igpu_present(const hw_state_t *hw)
 {
-    return hw->igpu_temp >= 0 || hw->igpu_mhz >= 0 || hw->igpu_busy >= 0 ||
+    return hw->igpu_drv != HW_IGPU_NONE || hw->igpu_temp >= 0 ||
+           hw->igpu_mhz >= 0 || hw->igpu_busy >= 0 ||
            hw->igpu_vram_total_mb > 0 || hw->igpu_vddgfx_mv > 0;
 }
 
@@ -668,8 +669,21 @@ static void sec_igpu(struct ncplane *n, const rect_t *r)
     if (!igpu_present(hw)) {
         snprintf(line, sizeof line,
                  hw->cpu_vendor == HW_CPU_INTEL
-                     ? " no supported iGPU detected"
+                     ? " no Intel iGPU detected (i915/xe absent)"
                      : " no AMD iGPU detected");
+    } else if (hw->igpu_drv == HW_IGPU_I915 || hw->igpu_drv == HW_IGPU_XE) {
+        const char *drv = hw_igpu_drv_name(hw->igpu_drv);
+        if (hw->igpu_mw >= 0 && hw->igpu_pwr_state[0])
+            snprintf(line, sizeof line, " driver %s · %.1f W · %s",
+                     drv, hw->igpu_mw / 1000.0, hw->igpu_pwr_state);
+        else if (hw->igpu_mw >= 0)
+            snprintf(line, sizeof line, " driver %s · %.1f W",
+                     drv, hw->igpu_mw / 1000.0);
+        else if (hw->igpu_pwr_state[0])
+            snprintf(line, sizeof line, " driver %s · %s",
+                     drv, hw->igpu_pwr_state);
+        else
+            snprintf(line, sizeof line, " driver %s (live GT clock)", drv);
     } else if (hw->igpu_vram_total_mb > 0) {
         char vu[16];
         fmt_int(vu, sizeof vu, "", hw->igpu_vram_used_mb);
@@ -1542,9 +1556,15 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
             used++;
         }
         for (int i = 0; i < npwr && used < avail; i++, y++, used++) {
-            const char *plab = (pwr[i]->sidx == TS_IGPU_MW &&
-                                hw->cpu_vendor == HW_CPU_INTEL)
-                                   ? "PKG PWR" : pwr[i]->label;
+            const char *plab = pwr[i]->label;
+            if (hw->cpu_vendor == HW_CPU_INTEL) {
+                if (pwr[i]->sidx == TS_IGPU_MW)
+                    plab = "PKG PWR";
+                else if (pwr[i]->sidx == TS_CPU_PWR_MW)
+                    plab = "CORE PWR";
+                else if (pwr[i]->sidx == TS_CPU_IOD_MW)
+                    plab = "UNCORE";
+            }
             stat_row(n, x, y, pwr[i], pwr[i]->sidx, plab, ce);
         }
         if (spaced && used < avail) {
@@ -1770,9 +1790,14 @@ static void detail_cpu(struct ncplane *n, const rect_t *r)
         }
         if (rem >= 1) {
             const char *n1;
-            if (hw->cpu_vendor == HW_CPU_INTEL)
-                n1 = " PKG PWR = package power · PSI = 10 s CPU stall % · CAP = per-core scaling_max";
-            else if (has_smu_pwr)
+            if (hw->cpu_vendor == HW_CPU_INTEL) {
+                if (hw->cache.rapl_energy_denied)
+                    n1 = " PKG PWR = intel-rapl energy_uj (0400 root-only, CVE-2020-8694; see SECURITY.md)";
+                else if (hw->paths.rapl_msr[0])
+                    n1 = " PKG PWR / CORE / UNCORE = intel-rapl energy_uj · PSI = 10 s CPU stall %";
+                else
+                    n1 = " PKG PWR = unavailable (intel-rapl absent) · PSI = 10 s CPU stall %";
+            } else if (has_smu_pwr)
                 n1 = hw->cpu_pkg_mw >= 0
                          ? " APU PPT = SMU pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO"
                          : " APU PPT = amdgpu pkg · CPU POWER = VDDCR_VDD · CPU CORES = Σ cores · IOD/SOC = SOC+MISC+VDDIO";
@@ -2231,9 +2256,13 @@ static void detail_igpu(struct ncplane *n, const rect_t *r)
         used++;
     }
     for (int i = 0; i < ntp && used < avail; i++, y++, used++) {
-        const char *lab = (tpwr[i]->sidx == TS_IGPU_MW &&
-                           hw->cpu_vendor == HW_CPU_INTEL)
-                              ? "PKG PWR" : tpwr[i]->label;
+        const char *lab = tpwr[i]->label;
+        if (hw->cpu_vendor == HW_CPU_INTEL) {
+            if (tpwr[i]->sidx == TS_IGPU_MW)
+                lab = "PKG PWR";
+            else if (tpwr[i]->sidx == TS_CPU_SOC_MW)
+                lab = "UNCORE";
+        }
         stat_row(n, x, y, tpwr[i], tpwr[i]->sidx, lab, ce);
     }
     if (spaced && used < avail) {
@@ -2296,8 +2325,32 @@ static void detail_igpu(struct ncplane *n, const rect_t *r)
             if (used < avail) {
                 info_line(n, x, y, w,
                           hw->cpu_vendor == HW_CPU_INTEL
-                              ? " no supported iGPU detected (Intel i915/xe planned in Phase B)"
+                              ? " no Intel iGPU detected (i915/xe DRM absent)"
                               : " no AMD iGPU detected (amdgpu hwmon/DRM absent)");
+                y++;
+                used++;
+            }
+        } else if (hw->igpu_drv == HW_IGPU_I915 || hw->igpu_drv == HW_IGPU_XE) {
+            char l0[192], l1[280], mhzb[24];
+            fmt_int(mhzb, sizeof mhzb, " MHz", hw->igpu_mhz);
+            const char *drv = hw_igpu_drv_name(hw->igpu_drv);
+            if (hw->igpu_mw >= 0)
+                snprintf(l0, sizeof l0,
+                         " driver %s · state %s · GT %s · power %.2f W",
+                         drv, hw->igpu_pwr_state[0] ? hw->igpu_pwr_state : "--",
+                         mhzb, hw->igpu_mw / 1000.0);
+            else
+                snprintf(l0, sizeof l0, " driver %s · state %s · GT %s",
+                         drv, hw->igpu_pwr_state[0] ? hw->igpu_pwr_state : "--",
+                         mhzb);
+            if (used < avail) {
+                info_line(n, x, y, w, l0);
+                y++;
+                used++;
+            }
+            if (hw->paths.igpu_card[0] && used < avail) {
+                snprintf(l1, sizeof l1, " sysfs %s", hw->paths.igpu_card);
+                info_line(n, x, y, w, l1);
                 y++;
                 used++;
             }
@@ -2355,19 +2408,28 @@ static void detail_igpu(struct ncplane *n, const rect_t *r)
             rem--;
         }
         if (rem >= 1) {
-            ui_putln(n, x, y, w,
-                     hw->cpu_vendor == HW_CPU_INTEL
-                         ? " PKG PWR = package power (Intel RAPL & i915/xe telemetry planned in Phase B)"
-                         : (hw->cpu_pkg_mw >= 0
-                                ? " APU PPT = ryzen_smu SOCKET_POWER (CPU+iGPU+SoC) · SOC+IGPU = VDDCR_SOC rail"
-                                : " APU PPT = amdgpu power1_input (whole APU: CPU + iGPU; no iGPU-only watt rail)"),
-                     pal->muted, false);
+            const char *n0;
+            if (hw->cpu_vendor == HW_CPU_INTEL) {
+                if (hw->igpu_drv == HW_IGPU_XE)
+                    n0 = " Intel xe iGPU = DRM tile0/gt0/freq0/act_freq · PKG PWR = intel-rapl energy_uj";
+                else if (hw->igpu_drv == HW_IGPU_I915)
+                    n0 = " Intel i915 iGPU = DRM gt_act_freq_mhz · PKG PWR = intel-rapl energy_uj";
+                else
+                    n0 = " Intel iGPU absent (i915/xe DRM not found) · PKG PWR = intel-rapl energy_uj";
+            } else if (hw->cpu_pkg_mw >= 0) {
+                n0 = " APU PPT = ryzen_smu SOCKET_POWER (CPU+iGPU+SoC) · SOC+IGPU = VDDCR_SOC rail";
+            } else {
+                n0 = " APU PPT = amdgpu power1_input (whole APU: CPU + iGPU; no iGPU-only watt rail)";
+            }
+            ui_putln(n, x, y, w, n0, pal->muted, false);
             y++;
             rem--;
         }
         if (rem >= 1) {
             ui_putln(n, x, y, w,
-                     " VRAM = dedicated UMA carve-out · GTT = shared system RAM · VCN = video decode/encode",
+                     hw->cpu_vendor == HW_CPU_INTEL
+                         ? " i915/xe sysfs omits busy % and UMA VRAM without root PMU; unavailable fields stay --"
+                         : " VRAM = dedicated UMA carve-out · GTT = shared system RAM · VCN = video decode/encode",
                      pal->muted, false);
         }
     }
@@ -3435,14 +3497,15 @@ static void detail_power(struct ncplane *n, const rect_t *r)
             int dgpu = hw->gpu_mw;
             char sl[192];
             int len = snprintf(sl, sizeof sl, " silicon draw: ");
+            const char *ptag = hw->cpu_vendor == HW_CPU_INTEL ? "PKG" : "APU";
             if (apu >= 0 && dgpu >= 0)
                 len += snprintf(sl + len, sizeof sl - (size_t)len,
-                                "APU %.1f W + dGPU %.1f W = %.1f W",
-                                apu / 1000.0, dgpu / 1000.0,
+                                "%s %.1f W + dGPU %.1f W = %.1f W",
+                                ptag, apu / 1000.0, dgpu / 1000.0,
                                 (apu + dgpu) / 1000.0);
             else if (apu >= 0)
                 len += snprintf(sl + len, sizeof sl - (size_t)len,
-                                "APU %.1f W%s", apu / 1000.0,
+                                "%s %.1f W%s", ptag, apu / 1000.0,
                                 gpu_is_suspended(hw) ? " (dGPU sleeping)" : "");
             else if (dgpu >= 0)
                 len += snprintf(sl + len, sizeof sl - (size_t)len,

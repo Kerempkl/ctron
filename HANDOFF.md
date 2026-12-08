@@ -5,7 +5,29 @@
 
 ---
 
-## Latest session — 2026-12-08 (Second-Pass Phase A Audit Follow-up Fixes)
+## Latest session — 2026-12-08 (Intel CPU Support — Phase B Complete)
+
+**Antigravity / ASUS TUF A-series** — implemented **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) across all 5 packages (Intel RAPL PL1/PL2 + `thermald`, wrap-around-safe `energy_uj` watt telemetry, mainline `TCC Offset` `--cpu-temp`, PCI-verified `i915`/`xe` iGPU telemetry, `contrib/` least-privilege rules, docs, and full hermetic tests):
+
+- **Paket 1 — `HW_PL_INTEL_RAPL` (MSR + MMIO) & `thermald` (`src/util.c`, `src/hw.{h,c}`, `src/hw_parse.c`, `src/control.c`, `src/main.c`):**
+  - Added `/run/thermald/` to `ut_sys_path()`/`ut_sys_unroot()`, preserved `fopen`/`fgets` `errno` across `ut_read_file()`/`ut_read_u64()`, added pure `hw_rapl_uw_to_w()` and `hw_rapl_effective_w()`, and cached RAPL MSR/MMIO/core/uncore paths + constraint indices on `hw_state_t` (zero mutable static BSS).
+  - Implemented `rapl_probe()` (always runs on Intel so `energy_uj` coexists with `asus-armoury`), live `min(MSR, MMIO)` reads in `hw_read_sysfs_pl()`, `ctrl_pl_limits()` (`max_power_uw` in `15..250 W`), dual-domain MSR+MMIO writes in `pl_write()` (enabling `enabled=1`, continuing to MMIO when MSR is firmware-locked), Rule 4 `rapl_verify_pl()` in `ctrl_set_pl()` and `ctrl_pl_off()`, and zero-fork `hw_thermald_active()` surfaced in `--doctor [--json]`.
+- **Paket 2 — `intel-rapl` `energy_uj` watt telemetry (`src/hw.{h,c}`, `src/hw_internal.h`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/main.c`, `src/ui/panel_telem_full.c`):**
+  - Added pure wrap-around-safe `hw_rapl_delta_mw()` (`dt_ms <= 0 || >= 30000` & `> 500 W` guards), `hw_read_intel_rapl_energy()` with ≥20 ms cadence gate and one-shot `EACCES`/`EPERM` `rapl_energy_denied` latch (CVE-2020-8694, zero `sudo` from poll loops), `cpu_power.source = "intel_rapl"` in `--status --json`, `rapl energy` status in `--doctor`, and honest Intel `PKG PWR`/`CORE PWR`/`UNCORE` labels + `PKG` silicon draw in `5 Telemetry`.
+- **Paket 3 — Intel mainline `TCC Offset` `--cpu-temp` (`src/hw.{h,c}`, `src/hw_parse.c`, `src/control.{h,c}`, `src/cmds.c`, `src/profile.c`, `src/main.c`, `src/ui/{panel_workspace,panel_profiles}.c`):**
+  - Added `hw_tcc_iface_t`, pure `hw_tcc_target_to_offset()` / `hw_tcc_offset_to_target()`, `tcc_probe()` (`cooling_device*` `TCC Offset` then PCI `tcc_offset_degree_celsius`, disabled when `TjMax` unknown, zero `/dev/cpu/*/msr`), `hw_read_tcc_live()`, shared `ctrl_cpu_temp_range()` (`[max(50, TjMax - max_offset)..TjMax]`, `off` → `TjMax`), Rule 4 dual read-back (`cur_state` + `coretemp` `temp*_max`), `50..115 °C` `.ctr` parsing, and dynamic TUI/CLI/`--doctor` wiring (`cpu_temp_limit_iface = "tcc_offset"`).
+- **Paket 4 — Intel `i915` & `xe` iGPU telemetry (`src/hw.h`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/main.c`, `src/ui/panel_telem_full.c`):**
+  - Added `hw_igpu_drv_t` / `hw_igpu_drv_name()`, PCI `0x8086` + class `0x03*`-verified DRM probing (excluding NVIDIA `0x10de` and connector entries), live `xe` (`act_freq` + optional `xe` hwmon temp/power isolated from `hw_apu_ppt_mw()`) and `i915` (`gt_act_freq_mhz` / `rps_act_freq_mhz`) reads, and driver-aware `--status [--json]`, `--doctor [--json]`, and `5 Telemetry · iGPU` rendering.
+- **Paket 5 — `contrib/`, docs & full Phase B tests (`contrib/*`, `SECURITY.md`, `HARDWARE.md`, `README.md`, `man/ctron.1`, `NEXT.md`, `CHANGELOG.md`, `tests/test_{hw_parse,sysfs_mock}.c`, `scripts/tui_smoke.py`):**
+  - Updated `contrib/ctron.tmpfiles.conf` (RAPL limits without `energy_uj`), `contrib/99-ctron.rules` (`ATTR{type}=="TCC Offset"` + `SUBSYSTEM=="powercap"`), `contrib/sudoers.ctron.example`, `SECURITY.md`, `HARDWARE.md` (EN+TR), `README.md`, `man/ctron.1`, and `NEXT.md`.
+  - **Verification:** `make`, `HARDEN=1 LTO=1 make`, `CC=clang make` (0 warnings across all), UBSan+LSan `make test` (0 UB, 0 leaks, `core tests ok` + `test_daeboard ok`), `clang --analyze` (0 findings across all 11 modified `.c` files), `nm` zero mutable static BSS in `hw*.o` and zero `popen`/`pclose`/`system` in `build/ctron`, `udevadm verify contrib/99-ctron.rules` (Success: 1, Fail: 0), `groff -man -Tutf8 -z -ww man/ctron.1` (0 warnings), `make check-version`, `make check-help`, `make comptest` (bash/zsh/fish 64/64 each), `make tuitest-offline` (19/19 flows / 84 checks incl. `hybrid_intel_b`), live `make tuitest` (18/18 flows / 76 checks), and live `--doctor --json` / `--status --json` (valid JSON) all PASS.
+- **Next:** working tree ready for user review/commit; real Intel laptop §12 field verification remains open until hardware is available, or continue `v0.16.0` Phase 2C CI workflow.
+
+Signed: **Antigravity** — Intel CPU support Phase B complete.
+
+---
+
+## Previous session — 2026-12-08 (Second-Pass Phase A Audit Follow-up Fixes)
 
 **Antigravity / ASUS TUF A-series** — closed 3 remaining edge-case bugs uncovered by a second full pass over Phase A (`7851284`) and `8d54975`:
 

@@ -1615,6 +1615,340 @@ static void check_mock_hybrid_profiles(void)
     }
 }
 
+static void check_mock_intel_phase_b(void)
+{
+    char err[128];
+
+    /* Scenario A: Intel Raptor Lake with intel-rapl (MSR+MMIO, no armoury),
+     * energy_uj (normal + wrap + 0400 EACCES), thermald, i915 + NVIDIA 0x10de */
+    {
+        char tmpl[] = "/tmp/ctron-intb-rapl-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "phase_b_rapl: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming F15 FX507",
+                                    "GenuineIntel",
+                                    "13th Gen Intel(R) Core(TM) i7-13650HX", 4);
+            mock_write_str(root, "/sys/devices/system/cpu/intel_pstate/no_turbo", "0\n");
+            for (int id = 0; id < 4; id++) {
+                char rel[160], val[32];
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", id);
+                mock_write_str(root, rel, "400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", id);
+                mock_write_str(root, rel, "5000000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+                mock_write_str(root, rel, "5000000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", id);
+                mock_write_str(root, rel, "2600000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_driver", id);
+                mock_write_str(root, rel, "intel_pstate\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_governor", id);
+                mock_write_str(root, rel, "powersave\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/energy_performance_preference", id);
+                mock_write_str(root, rel, "balance_performance\n");
+                snprintf(val, sizeof val, "%d\n", id);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/core_id", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/level", id);
+                mock_write_str(root, rel, "3\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cache/index3/shared_cpu_list", id);
+                mock_write_str(root, rel, "0-3\n");
+            }
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "coretemp\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_label", "Package id 0\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_input", "62000\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_crit", "100000\n");
+
+            /* intel-rapl MSR (enabled=0, PL1=55W, PL2=80W) + subdomains */
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/name", "package-0\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/enabled", "0\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_name", "long_term\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", "55000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_max_power_uw", "95000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_1_name", "short_term\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw", "80000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_1_max_power_uw", "115000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/energy_uj", "100000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/max_energy_range_uj", "262143328850\n");
+
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:0/name", "core\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:0/energy_uj", "60000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:0/max_energy_range_uj", "262143328850\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:1/name", "uncore\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:1/energy_uj", "10000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:1/max_energy_range_uj", "262143328850\n");
+
+            /* intel-rapl MMIO (tighter: PL1=45W, PL2=75W) */
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/name", "package-0\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/enabled", "1\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_name", "long_term\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw", "45000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_0_max_power_uw", "95000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_name", "short_term\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw", "75000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl-mmio:0/constraint_1_max_power_uw", "115000000\n");
+
+            /* DRM: NVIDIA card0 decoy (0x10de) + connector card1-eDP-1 + Intel i915 card1 (0x8086) */
+            mock_write_str(root, "/sys/class/drm/card0/device/vendor", "0x10de\n");
+            mock_write_str(root, "/sys/class/drm/card0/device/class", "0x030000\n");
+            mock_write_str(root, "/sys/class/drm/card0/gt_act_freq_mhz", "9999\n");
+            mock_write_str(root, "/sys/class/drm/card1-eDP-1/status", "connected\n");
+            mock_write_str(root, "/sys/class/drm/card1/device/vendor", "0x8086\n");
+            mock_write_str(root, "/sys/class/drm/card1/device/class", "0x030000\n");
+            mock_write_str(root, "/sys/class/drm/card1/gt_act_freq_mhz", "450\n");
+            mock_write_str(root, "/sys/class/drm/card1/device/power_state", "D0\n");
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            hw_refresh_live(&hw);
+
+            CHECK(hw.pl_mode == HW_PL_INTEL_RAPL && hw.pl_n == 2 &&
+                  hw.pl_limits_live && hw.pl1 == 45 && hw.pl2 == 75 && hw.pl3 == -1,
+                  "phase_b_rapl: MSR+MMIO probe picks effective min(55,45)/min(80,75)");
+            CHECK(hw.igpu_drv == HW_IGPU_I915 && hw.igpu_mhz == 450 &&
+                  !strcmp(hw.igpu_pwr_state, "D0"),
+                  "phase_b_rapl: i915 PCI 0x8086 selected; NVIDIA 0x10de card0 skipped");
+
+            /* Write PL1/PL2: flips MSR enabled 0->1, writes both MSR and MMIO, verifies */
+            uint64_t u1 = 0, u2 = 0, mm1 = 0, mm2 = 0;
+            CHECK(cmd_run(&hw, "pl", "50,85", err, sizeof err) == 0 &&
+                  hw.pl1 == 50 && hw.pl2 == 85 && hw.pl_limits_live &&
+                  ut_read_int("/sys/class/powercap/intel-rapl:0/enabled") == 1 &&
+                  ut_read_u64("/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", &u1) == 0 &&
+                  ut_read_u64("/sys/class/powercap/intel-rapl:0/constraint_1_power_limit_uw", &u2) == 0 &&
+                  ut_read_u64("/sys/class/powercap/intel-rapl-mmio:0/constraint_0_power_limit_uw", &mm1) == 0 &&
+                  ut_read_u64("/sys/class/powercap/intel-rapl-mmio:0/constraint_1_power_limit_uw", &mm2) == 0 &&
+                  u1 == 50000000ULL && u2 == 85000000ULL &&
+                  mm1 == 50000000ULL && mm2 == 85000000ULL,
+                  "phase_b_rapl: pl 50,85 enables MSR & writes/verifies MSR+MMIO");
+
+            /* ctrl_pl_off reads max_power_uw (95/115) and verifies */
+            CHECK(ctrl_pl_off(&hw) == 0 && hw.pl_off && hw.pl_limits_live &&
+                  hw.pl1 == 95 && hw.pl2 == 115,
+                  "phase_b_rapl: ctrl_pl_off lifts to powercap max_power_uw 95/115 W");
+
+            /* MSR lock simulation: pin MSR PL1 at 45 W read-only while MMIO stays writable */
+            {
+                char msr_pl1[640];
+                mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", "45000000\n");
+                snprintf(msr_pl1, sizeof msr_pl1,
+                         "%s/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", root);
+                chmod(msr_pl1, 0444);
+                /* Lowering below MSR lock (35/60) still succeeds via MMIO */
+                CHECK(ctrl_set_pl(&hw, 35, 60, 0) == 0 && hw.pl1 == 35 && hw.pl2 == 60,
+                      "phase_b_rapl: MSR-locked lowering (35/60) succeeds via MMIO");
+                /* Raising above MSR lock (70/90) fails Rule 4 verify honestly with live 45 W */
+                CHECK(ctrl_set_pl(&hw, 70, 90, 0) != 0 && hw.pl1 == 45,
+                      "phase_b_rapl: MSR-locked raising (70/90) fails verify honestly (live 45 W)");
+                chmod(msr_pl1, 0644);
+            }
+
+            /* energy_uj live watt delta (normal + wrap-around) */
+            usleep(25000);
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/energy_uj", "101000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:0/energy_uj", "60600000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0:1/energy_uj", "10100000\n");
+            hw_refresh_fast(&hw);
+            CHECK(hw.cpu_pkg_mw > 0 && hw.cpu_pkg_mw < 200000 &&
+                  hw.cpu_cores_mw > 0 && hw.cpu_soc_mw > 0 &&
+                  hw_apu_ppt_mw(&hw) == hw.cpu_pkg_mw,
+                  "phase_b_rapl: energy_uj computes live pkg/core/uncore mW");
+
+            hw.cache.rapl_prev_uj[0] = 262143200000ULL;
+            usleep(25000);
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/energy_uj", "500000\n");
+            hw_refresh_fast(&hw);
+            CHECK(hw.cpu_pkg_mw > 0 && hw.cpu_pkg_mw < 200000,
+                  "phase_b_rapl: energy_uj wrap-around computes positive mW");
+
+            /* energy_uj 0000/0400 EACCES latch (only when non-root; root bypasses DAC) */
+            if (geteuid() != 0) {
+                char ep[640];
+                snprintf(ep, sizeof ep, "%s/sys/class/powercap/intel-rapl:0/energy_uj", root);
+                chmod(ep, 0000);
+                hw_state_t hw_ro;
+                hw_init(&hw_ro);
+                CHECK(hw_ro.cache.rapl_energy_denied && hw_ro.cpu_pkg_mw == -1,
+                      "phase_b_rapl: unreadable energy_uj latches rapl_energy_denied");
+                hw_refresh_fast(&hw_ro);
+                CHECK(hw_ro.cache.rapl_energy_denied && hw_ro.cpu_pkg_mw == -1,
+                      "phase_b_rapl: latched rapl_energy_denied stays honest -- on poll");
+                chmod(ep, 0644);
+            }
+
+            /* thermald zero-fork detection via /run/thermald/thermald.pid & /proc scan */
+            CHECK(!hw_thermald_active(), "phase_b_rapl: thermald absent -> false");
+            mock_write_str(root, "/proc/4242/comm", "thermald\n");
+            mock_write_str(root, "/run/thermald/thermald.pid", "4242\n");
+            CHECK(hw_thermald_active(), "phase_b_rapl: thermald pidfile + comm -> true");
+            {
+                char pf[640];
+                snprintf(pf, sizeof pf, "%s/run/thermald/thermald.pid", root);
+                unlink(pf);
+            }
+            CHECK(hw_thermald_active(), "phase_b_rapl: thermald /proc scan fallback -> true");
+            mock_write_str(root, "/proc/4242/comm", "systemd\n");
+            CHECK(!hw_thermald_active(), "phase_b_rapl: non-thermald comm -> false");
+
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+
+    /* Scenario B: Intel Core Ultra with armoury 2-limit + RAPL energy coexistence
+     * + TCC Offset (cooling_device dual-verify, locked reject, PCI fallback, no-TjMax)
+     * + xe iGPU */
+    {
+        char tmpl[] = "/tmp/ctron-intb-ultra-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "phase_b_ultra: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming F16 Ultra",
+                                    "GenuineIntel", "Intel(R) Core(TM) Ultra 7 155H", 2);
+            mock_write_str(root, "/sys/devices/system/cpu/intel_pstate/no_turbo", "0\n");
+            for (int id = 0; id < 2; id++) {
+                char rel[160], val[32];
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_min_freq", id);
+                mock_write_str(root, rel, "400000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", id);
+                mock_write_str(root, rel, "4800000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", id);
+                mock_write_str(root, rel, "4800000\n");
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", id);
+                mock_write_str(root, rel, "2200000\n");
+                snprintf(val, sizeof val, "%d\n", id);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/thread_siblings_list", id);
+                mock_write_str(root, rel, val);
+                snprintf(rel, sizeof rel, "/sys/devices/system/cpu/cpu%d/topology/core_id", id);
+                mock_write_str(root, rel, val);
+            }
+            /* coretemp TjMax=110 C, temp1_max=110 C */
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "coretemp\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_label", "Package id 0\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_input", "58000\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_crit", "110000\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon0/temp1_max", "110000\n");
+
+            /* 2-limit armoury + intel-rapl energy_uj coexistence */
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "45\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "65\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/name", "package-0\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_0_name", "long_term\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/constraint_1_name", "short_term\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/energy_uj", "50000000\n");
+            mock_write_str(root, "/sys/class/powercap/intel-rapl:0/max_energy_range_uj", "262143328850\n");
+
+            /* TCC Offset cooling_device */
+            mock_write_str(root, "/sys/class/thermal/cooling_device1/type", "Processor\n");
+            mock_write_str(root, "/sys/class/thermal/cooling_device1/max_state", "10\n");
+            mock_write_str(root, "/sys/class/thermal/cooling_device1/cur_state", "0\n");
+            mock_write_str(root, "/sys/class/thermal/cooling_device2/type", "TCC Offset\n");
+            mock_write_str(root, "/sys/class/thermal/cooling_device2/max_state", "15\n");
+            mock_write_str(root, "/sys/class/thermal/cooling_device2/cur_state", "0\n");
+
+            /* Intel xe DRM card + optional xe hwmon */
+            mock_write_str(root, "/sys/class/drm/card0/device/vendor", "0x8086\n");
+            mock_write_str(root, "/sys/class/drm/card0/device/class", "0x038000\n");
+            mock_write_str(root, "/sys/class/drm/card0/device/tile0/gt0/freq0/act_freq", "1200\n");
+            mock_write_str(root, "/sys/class/drm/card0/device/power_state", "D0\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon1/name", "xe\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon1/temp1_input", "52000\n");
+            mock_write_str(root, "/sys/class/hwmon/hwmon1/power1_input", "7500000\n");
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            hw_refresh_live(&hw);
+
+            int tlo = 0, thi = 0;
+            CHECK(hw.pl_mode == HW_PL_ARMOURY && hw.pl_n == 2 &&
+                  hw.paths.rapl_msr[0] != '\0' && hw.cache.rapl_primed[0],
+                  "phase_b_ultra: armoury 2-limit coexists with intel-rapl energy_uj probe");
+            CHECK(hw.tcc_iface == HW_TCC_COOLING && hw.tcc_max_offset == 15 &&
+                  hw.cpu_temp_lim == 110 &&
+                  ctrl_cpu_temp_range(&hw, &tlo, &thi) && tlo == 95 && thi == 110,
+                  "phase_b_ultra: TCC Offset cooling_device detected (95..110 C, live 110 C)");
+            CHECK(hw.igpu_drv == HW_IGPU_XE && hw.igpu_mhz == 1200 &&
+                  hw.igpu_temp == 52 && hw.igpu_mw == 7500 &&
+                  hw_apu_ppt_mw(&hw) == hw.cpu_pkg_mw &&
+                  hw_apu_ppt_mw(&hw) != hw.igpu_mw,
+                  "phase_b_ultra: xe iGPU GT=1200 MHz, hwmon temp/W read, PKG PWR stays isolated");
+
+            /* Range validation via cmds */
+            CHECK(cmd_validate(&hw, "cpu-temp", "94", err, sizeof err) != 0 &&
+                  cmd_validate(&hw, "cpu-temp", "111", err, sizeof err) != 0 &&
+                  cmd_validate(&hw, "cpu-temp", "95", err, sizeof err) == 0 &&
+                  cmd_validate(&hw, "cpu-temp", "100", err, sizeof err) == 0 &&
+                  cmd_validate(&hw, "cpu-temp", "off", err, sizeof err) == 0,
+                  "phase_b_ultra: cmd_validate enforces dynamic Intel TCC 95..110 C | off");
+
+            /* Rule 4 dual verify: temp1_max stays stuck at 110 C -> catches BIOS lock! */
+            CHECK(ctrl_set_cpu_temp(&hw, 100) != 0,
+                  "phase_b_ultra: dual read-back fails when coretemp temp1_max disagrees (BIOS lock)");
+
+            /* Remove temp1_max (simulating model exposing crit only) -> cur_state verify succeeds */
+            {
+                char tm[640];
+                snprintf(tm, sizeof tm, "%s/sys/class/hwmon/hwmon0/temp1_max", root);
+                unlink(tm);
+            }
+            CHECK(cmd_run(&hw, "cpu-temp", "100", err, sizeof err) == 0 &&
+                  hw.cpu_temp_lim == 100 &&
+                  ut_read_int("/sys/class/thermal/cooling_device2/cur_state") == 10,
+                  "phase_b_ultra: cpu-temp 100 writes TCC offset 10 & verifies");
+            CHECK(cmd_run(&hw, "cpu-temp", "off", err, sizeof err) == 0 &&
+                  hw.cpu_temp_lim == 110 &&
+                  ut_read_int("/sys/class/thermal/cooling_device2/cur_state") == 0,
+                  "phase_b_ultra: cpu-temp off restores TCC offset 0 (TjMax 110 C)");
+
+            /* Read-only locked cur_state fails cleanly */
+            if (geteuid() != 0) {
+                char cs[640];
+                snprintf(cs, sizeof cs, "%s/sys/class/thermal/cooling_device2/cur_state", root);
+                chmod(cs, 0444);
+                CHECK(ctrl_set_cpu_temp(&hw, 100) != 0,
+                      "phase_b_ultra: read-only TCC cur_state fails cleanly");
+                chmod(cs, 0644);
+            }
+
+            /* PCI tcc_offset_degree_celsius fallback when cooling_device absent */
+            {
+                char cd[640];
+                snprintf(cd, sizeof cd, "%s/sys/class/thermal/cooling_device2", root);
+                mock_rm_rf(cd);
+                mock_write_str(root, "/sys/bus/pci/devices/0000:00:04.0/tcc_offset_degree_celsius", "5\n");
+                hw_state_t hw_pci;
+                hw_init(&hw_pci);
+                CHECK(hw_pci.tcc_iface == HW_TCC_PCI && hw_pci.tcc_max_offset == 63 &&
+                      hw_pci.cpu_temp_lim == 105 &&
+                      ctrl_cpu_temp_range(&hw_pci, &tlo, &thi) && tlo == 50 && thi == 110,
+                      "phase_b_ultra: PCI tcc_offset_degree_celsius fallback (50..110 C, live 105 C)");
+                CHECK(ctrl_set_cpu_temp(&hw_pci, 85) == 0 && hw_pci.cpu_temp_lim == 85 &&
+                      ut_read_int("/sys/bus/pci/devices/0000:00:04.0/tcc_offset_degree_celsius") == 25,
+                      "phase_b_ultra: PCI TCC writes offset 25 & verifies 85 C");
+            }
+
+            /* Missing TjMax disables TCC honestly (never fabricates 100 C) */
+            {
+                char tc[640];
+                snprintf(tc, sizeof tc, "%s/sys/class/hwmon/hwmon0/temp1_crit", root);
+                unlink(tc);
+                hw_state_t hw_notj;
+                hw_init(&hw_notj);
+                CHECK(hw_notj.cpu_tjmax_c == -1 && hw_notj.tcc_iface == HW_TCC_NONE &&
+                      !ctrl_cpu_temp_range(&hw_notj, &tlo, &thi),
+                      "phase_b_ultra: missing TjMax disables TCC Offset honestly");
+            }
+
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+}
+
 void test_sysfs_mock_run(void)
 {
     check_pl_order();
@@ -1626,4 +1960,5 @@ void test_sysfs_mock_run(void)
     check_mock_sysfs_read_and_renumber();
     check_mock_sysfs_control_and_cmds();
     check_mock_hybrid_profiles();
+    check_mock_intel_phase_b();
 }

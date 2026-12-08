@@ -1221,6 +1221,78 @@ static int smu_verify_tctl(int celsius, int *lt_out)
     return -1;
 }
 
+static int rapl_write_domain(const char *base, int idx1, int idx2,
+                             int pl1, int pl2)
+{
+    if (!base || !base[0] || idx1 < 0 || idx2 < 0)
+        return -1;
+    char p[256], v[32];
+    snprintf(p, sizeof p, "%s/enabled", base);
+    if (ut_read_int(p) == 0 && ut_priv_write(p, "1") != 0)
+        return -1;
+    snprintf(p, sizeof p, "%s/constraint_%d_power_limit_uw", base, idx1);
+    snprintf(v, sizeof v, "%llu", (unsigned long long)pl1 * 1000000ULL);
+    int r1 = ut_priv_write(p, v);
+    snprintf(p, sizeof p, "%s/constraint_%d_power_limit_uw", base, idx2);
+    snprintf(v, sizeof v, "%llu", (unsigned long long)pl2 * 1000000ULL);
+    int r2 = ut_priv_write(p, v);
+    return (r1 == 0 && r2 == 0) ? 0 : -1;
+}
+
+static int rapl_read_w(const char *base, int idx)
+{
+    if (!base || !base[0] || idx < 0)
+        return -1;
+    char p[256];
+    uint64_t uw = 0;
+    snprintf(p, sizeof p, "%s/constraint_%d_power_limit_uw", base, idx);
+    if (ut_read_u64(p, &uw) != 0)
+        return -1;
+    return hw_rapl_uw_to_w(uw);
+}
+
+static int rapl_read_max_w(const char *base, int idx)
+{
+    if (!base || !base[0] || idx < 0)
+        return -1;
+    char p[256];
+    uint64_t uw = 0;
+    snprintf(p, sizeof p, "%s/constraint_%d_max_power_uw", base, idx);
+    if (ut_read_u64(p, &uw) != 0)
+        return -1;
+    uint64_t w = uw / 1000000ULL;
+    if (w < 15 || w > 250)
+        return -1;
+    return (int)w;
+}
+
+/* Read-back verification for intel-rapl MSR (+ optional MMIO) writes (Rule 4):
+ *  +1 = effective min(MSR, MMIO) matches within ±1 W
+ *   0 = unreadable/stale — unverifiable
+ *  -1 = effective limit disagrees; *msr_locked_out = true when MSR stayed
+ *       below target (BIOS MSR lock bit) */
+static int rapl_verify_pl(const hw_state_t *hw, int pl1, int pl2,
+                          int *l1_out, int *l2_out, bool *msr_locked_out)
+{
+    int m1 = rapl_read_w(hw->paths.rapl_msr, hw->cache.rapl_msr_pl1);
+    int m2 = rapl_read_w(hw->paths.rapl_msr, hw->cache.rapl_msr_pl2);
+    int mm1 = rapl_read_w(hw->paths.rapl_mmio, hw->cache.rapl_mmio_pl1);
+    int mm2 = rapl_read_w(hw->paths.rapl_mmio, hw->cache.rapl_mmio_pl2);
+    int e1 = hw_rapl_effective_w(m1, mm1);
+    int e2 = hw_rapl_effective_w(m2, mm2);
+    if (l1_out) *l1_out = e1;
+    if (l2_out) *l2_out = e2;
+    if (msr_locked_out) *msr_locked_out = false;
+    if (!hw_pl_vals_valid(2, e1, e2, -1))
+        return 0;
+    if (abs(e1 - pl1) <= 1 && abs(e2 - pl2) <= 1)
+        return 1;
+    if (msr_locked_out &&
+        ((m1 > 0 && m1 < pl1 - 1) || (m2 > 0 && m2 < pl2 - 1)))
+        *msr_locked_out = true;
+    return -1;
+}
+
 /* one PL write through the resolved interface (hw->pl_mode). Values
  * arrive already clamped and ordered. */
 static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
@@ -1294,9 +1366,23 @@ static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
         ut_priv_denied_mark();
         return -1;
     }
-    case HW_PL_INTEL_RAPL:
-        /* Phase B: MSR + MMIO powercap write path */
-        return -1;
+    case HW_PL_INTEL_RAPL: {
+        bool prev_denied = ut_priv_denied();
+        int rc_msr = rapl_write_domain(hw->paths.rapl_msr,
+                                       hw->cache.rapl_msr_pl1,
+                                       hw->cache.rapl_msr_pl2, pl1, pl2);
+        bool has_mmio = (hw->paths.rapl_mmio[0] != '\0' &&
+                         hw->cache.rapl_mmio_pl1 >= 0 &&
+                         hw->cache.rapl_mmio_pl2 >= 0);
+        if (!has_mmio)
+            return rc_msr;
+        int rc_mmio = rapl_write_domain(hw->paths.rapl_mmio,
+                                        hw->cache.rapl_mmio_pl1,
+                                        hw->cache.rapl_mmio_pl2, pl1, pl2);
+        if (rc_msr != 0 && rc_mmio == 0 && !prev_denied)
+            ut_priv_denied_clear();
+        return (rc_msr == 0 || rc_mmio == 0) ? 0 : -1;
+    }
     default: {
         int rc = 0;
         if (nbwmi_write("ppt_pl1_spl", pl1) != 0)  rc = -1;
@@ -1363,6 +1449,9 @@ static void pl_log_ok(const hw_state_t *hw, int pl1, int pl2, int pl3,
             ut_log("pl: %s via ryzenadj (no read-back on this platform "
                    "— re-apply after reboot/profile change)", wbuf);
         break;
+    case HW_PL_INTEL_RAPL:
+        ut_log("pl: %s via intel-rapl%s", wbuf, verified ? " (verified)" : "");
+        break;
     default:
         ut_log("pl: %s via legacy nb-wmi (unverifiable on this platform)", wbuf);
     }
@@ -1373,6 +1462,24 @@ bool ctrl_pl_limits(const hw_state_t *hw,
                     int *pl2_min, int *pl2_max,
                     int *pl3_min, int *pl3_max)
 {
+    if (hw && hw->pl_mode == HW_PL_INTEL_RAPL) {
+        int m1 = rapl_read_max_w(hw->paths.rapl_msr, hw->cache.rapl_msr_pl1);
+        int m2 = rapl_read_max_w(hw->paths.rapl_msr, hw->cache.rapl_msr_pl2);
+        int mm1 = rapl_read_max_w(hw->paths.rapl_mmio, hw->cache.rapl_mmio_pl1);
+        int mm2 = rapl_read_max_w(hw->paths.rapl_mmio, hw->cache.rapl_mmio_pl2);
+        int eff1 = hw_rapl_effective_w(m1, mm1);
+        int eff2 = hw_rapl_effective_w(m2, mm2);
+        bool both = (eff1 >= 15 && eff2 >= 15 && eff2 >= eff1);
+        int pmin = (both && eff2 < 25) ? 15 : 25;
+        if (pl1_min) *pl1_min = 15;
+        if (pl1_max) *pl1_max = both ? eff1 : 115;
+        if (pl2_min) *pl2_min = pmin;
+        if (pl2_max) *pl2_max = both ? eff2 : 150;
+        if (pl3_min) *pl3_min = pmin;
+        if (pl3_max) *pl3_max = both ? eff2 : 150;
+        return both;
+    }
+
     /* Try firmware-attributes limits first; generic fallback maxima cover
      * Dragon Range stock Performance limits (100/115/135 W on ASUS TUF A-series). */
     struct { const char *attr; int *min, *max; int dmin, dmax; } req[] = {
@@ -1424,12 +1531,16 @@ int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)
     ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax);
     ctrl_pl_order(n, &pl1, &pl2, &pl3, smin, smax, pmin, pmax, fmin, fmax);
 
+    bool prev_denied = ut_priv_denied();
     int rc = pl_write(hw, pl1, pl2, pl3);
     if (rc == 0) {
         int ls = -1, lp = -1, lf = -1;
         int vrc = 0;
+        bool msr_locked = false;
         if (hw->pl_mode == HW_PL_ARMOURY)
             vrc = armoury_verify_pl(n, pl1, pl2, pl3, &ls, &lp, &lf);
+        else if (hw->pl_mode == HW_PL_INTEL_RAPL)
+            vrc = rapl_verify_pl(hw, pl1, pl2, &ls, &lp, &msr_locked);
         else if (hw->cpu_vendor != HW_CPU_INTEL &&
                  (hw->pl_mode == HW_PL_RYZEN_SMU || hw->pl_mode == HW_PL_RYZENADJ))
             vrc = smu_verify_ppt(pl1, pl2, pl3, &ls, &lp, &lf);
@@ -1440,13 +1551,20 @@ int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)
                 hw->pl3 = (n == 2) ? -1 : lf;
                 hw->pl_limits_live = true;
             }
-            const char *src = (hw->pl_mode == HW_PL_ARMOURY) ? "armoury" : "SMU";
-            if (n == 2)
-                ut_log("pl: %d/%d W verify FAILED (%s live %d/%d W)",
-                       pl1, pl2, src, ls, lp);
-            else
-                ut_log("pl: %d/%d/%d W verify FAILED (%s live %d/%d/%d W)",
-                       pl1, pl2, pl3, src, ls, lp, lf);
+            if (hw->pl_mode == HW_PL_INTEL_RAPL && msr_locked) {
+                ut_log("pl: %d/%d W verify FAILED (MSR PL locked by firmware; live %d/%d W)",
+                       pl1, pl2, ls, lp);
+            } else {
+                const char *src = (hw->pl_mode == HW_PL_ARMOURY) ? "armoury"
+                                : (hw->pl_mode == HW_PL_INTEL_RAPL) ? "intel-rapl"
+                                : "SMU";
+                if (n == 2)
+                    ut_log("pl: %d/%d W verify FAILED (%s live %d/%d W)",
+                           pl1, pl2, src, ls, lp);
+                else
+                    ut_log("pl: %d/%d/%d W verify FAILED (%s live %d/%d/%d W)",
+                           pl1, pl2, pl3, src, ls, lp, lf);
+            }
             return -1;
         }
         hw->pl1 = (vrc > 0 && ls > 0) ? ls : pl1;
@@ -1461,14 +1579,34 @@ int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)
         hw->pl_set_3 = hw->pl3;
         hw->pl_set_off = false;
         pl_log_ok(hw, hw->pl1, hw->pl2, hw->pl3, vrc > 0);
-    } else if (hw->pl_mode == HW_PL_INTEL_RAPL) {
-        ut_log("pl: FAILED (Intel RAPL powercap write not yet available)");
+    } else if (hw->pl_mode == HW_PL_INTEL_RAPL && !prev_denied && !ut_priv_denied()) {
+        ut_log("pl: FAILED (intel-rapl rejected write — MSR locked by firmware?)");
     } else if (!ut_sudo_fallback_allowed()) {
         ut_log("pl: FAILED (disabled by write_pref=no sudo)");
     } else {
-        ut_log("pl: FAILED (needs the sudoers rule for the write path — see --doctor)");
+        ut_log("pl: FAILED (needs the tmpfiles/sudoers rule for the write path — see --doctor)");
     }
     return rc;
+}
+
+bool ctrl_cpu_temp_range(const hw_state_t *hw, int *min_c, int *max_c)
+{
+    if (!hw)
+        return false;
+    if (hw->cpu_vendor == HW_CPU_INTEL) {
+        if (hw->tcc_iface == HW_TCC_NONE || !hw->paths.tcc_cur[0] ||
+            hw->cpu_tjmax_c <= 50 || hw->tcc_max_offset <= 0)
+            return false;
+        int lo = hw->cpu_tjmax_c - hw->tcc_max_offset;
+        if (lo < 50)
+            lo = 50;
+        if (min_c) *min_c = lo;
+        if (max_c) *max_c = hw->cpu_tjmax_c;
+        return true;
+    }
+    if (min_c) *min_c = CTRL_CPU_TEMP_MIN;
+    if (max_c) *max_c = CTRL_CPU_TEMP_MAX;
+    return true;
 }
 
 bool ctrl_has_ryzen_smu_tctl(const hw_state_t *hw)
@@ -1518,6 +1656,61 @@ static int tctl_write(hw_state_t *hw, int celsius)
 
 int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
 {
+    if (!hw)
+        return -1;
+    if (hw->cpu_vendor == HW_CPU_INTEL) {
+        int lo = 0, hi = 0;
+        if (!ctrl_cpu_temp_range(hw, &lo, &hi)) {
+            ut_log("cpu temp limit: FAILED (Intel TCC Offset unavailable or firmware-locked)");
+            return -1;
+        }
+        celsius = ut_clamp_i(celsius, lo, hi);
+        int off = hw_tcc_target_to_offset(celsius, hw->cpu_tjmax_c, hw->tcc_max_offset);
+        if (off < 0) {
+            ut_log("cpu temp limit: FAILED (target %d °C outside TCC range %d–%d °C)",
+                   celsius, lo, hi);
+            return -1;
+        }
+        char val[16];
+        snprintf(val, sizeof val, "%d", off);
+        bool prev_denied = ut_priv_denied();
+        if (ut_priv_write(hw->paths.tcc_cur, val) != 0) {
+            if (!prev_denied && !ut_priv_denied())
+                ut_log("cpu temp limit: FAILED (BIOS locked TCC offset)");
+            else if (!ut_sudo_fallback_allowed())
+                ut_log("cpu temp limit: FAILED (disabled by write_pref=no sudo)");
+            else
+                ut_log("cpu temp limit: FAILED (needs 99-ctron.rules TCC Offset rule — see --doctor)");
+            return -1;
+        }
+        /* Rule 4 dual read-back: verify cur_state == offset AND coretemp
+         * temp<pkg>_max (when exposed) matches TjMax - offset (±1 °C). */
+        int got_off = ut_read_int(hw->paths.tcc_cur);
+        int got_lim = hw_tcc_offset_to_target(got_off, hw->cpu_tjmax_c);
+        hw_read_cpu_temp(hw);
+        bool cur_ok = (got_off == off);
+        bool max_ok = (hw->cpu_temp_max_c <= 0 ||
+                       abs(hw->cpu_temp_max_c - celsius) <= 1);
+        if (!cur_ok || !max_ok) {
+            if (got_lim > 0)
+                hw->cpu_temp_lim = got_lim;
+            if (!cur_ok)
+                ut_log("cpu temp limit: %d °C verify FAILED (BIOS locked TCC offset: live offset %d → %d °C)",
+                       celsius, got_off, got_lim);
+            else
+                ut_log("cpu temp limit: %d °C verify FAILED (coretemp temp_max live %d °C — BIOS locked TCC offset?)",
+                       celsius, hw->cpu_temp_max_c);
+            return -1;
+        }
+        hw->cpu_temp_lim = got_lim > 0 ? got_lim : celsius;
+        hw->cpu_temp_set_valid = true;
+        hw->cpu_temp_set_c = hw->cpu_temp_lim;
+        ut_log("cpu temp limit: %d °C (TCC offset %d via %s; verified)",
+               hw->cpu_temp_lim, off,
+               hw->tcc_iface == HW_TCC_COOLING ? "cooling_device" : "tcc_offset");
+        return 0;
+    }
+
     celsius = ut_clamp_i(celsius, CTRL_CPU_TEMP_MIN, CTRL_CPU_TEMP_MAX);
     int rc = tctl_write(hw, celsius);
     if (rc == 0) {
@@ -1543,8 +1736,6 @@ int ctrl_set_cpu_temp(hw_state_t *hw, int celsius)
         else
             ut_log("cpu temp limit: %d°C (re-apply after reboot/profile change)",
                    celsius);
-    } else if (hw->cpu_vendor == HW_CPU_INTEL) {
-        ut_log("cpu temp limit: FAILED (Intel TCC Offset not yet supported)");
     } else if (!ut_sudo_fallback_allowed()) {
         ut_log("cpu temp limit: FAILED (disabled by write_pref=no sudo)");
     } else if (!ctrl_has_ryzen_smu_tctl(hw) && !ut_have_cmd("ryzenadj")) {
@@ -1560,8 +1751,10 @@ int ctrl_pl_off(hw_state_t *hw)
     int n = (hw->pl_n == 2) ? 2 : 3;
     int smin, smax, pmin, pmax, fmin, fmax;
     if (!ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
-        ut_log("pl: cannot remove limits — BIOS exposes no safe maxima "
-               "(set %s manually)", n == 2 ? "PL1/PL2" : "PL1/PL2/PL3");
+        ut_log("pl: cannot remove limits — %s exposes no safe maxima "
+               "(set %s manually)",
+               hw->pl_mode == HW_PL_INTEL_RAPL ? "intel-rapl" : "BIOS",
+               n == 2 ? "PL1/PL2" : "PL1/PL2/PL3");
         return -1;
     }
 
@@ -1572,13 +1765,17 @@ int ctrl_pl_off(hw_state_t *hw)
     }
 
     int f = (n == 2) ? 0 : fmax;
+    bool prev_denied = ut_priv_denied();
     int rc = pl_write(hw, smax, pmax, f);
 
     if (rc == 0) {
         int ls = -1, lp = -1, lf = -1;
         int vrc = 0;
+        bool msr_locked = false;
         if (hw->pl_mode == HW_PL_ARMOURY)
             vrc = armoury_verify_pl(n, smax, pmax, f, &ls, &lp, &lf);
+        else if (hw->pl_mode == HW_PL_INTEL_RAPL)
+            vrc = rapl_verify_pl(hw, smax, pmax, &ls, &lp, &msr_locked);
         if (vrc < 0) {
             if (hw_pl_vals_valid(n, ls, lp, lf)) {
                 hw->pl1 = ls;
@@ -1586,12 +1783,18 @@ int ctrl_pl_off(hw_state_t *hw)
                 hw->pl3 = (n == 2) ? -1 : lf;
                 hw->pl_limits_live = true;
             }
-            if (n == 2)
-                ut_log("pl: removing limits %d/%d W verify FAILED (armoury live %d/%d W)",
+            if (hw->pl_mode == HW_PL_INTEL_RAPL && msr_locked) {
+                ut_log("pl: removing limits %d/%d W verify FAILED (MSR PL locked by firmware; live %d/%d W)",
                        smax, pmax, ls, lp);
-            else
-                ut_log("pl: removing limits %d/%d/%d W verify FAILED (armoury live %d/%d/%d W)",
-                       smax, pmax, fmax, ls, lp, lf);
+            } else {
+                const char *src = (hw->pl_mode == HW_PL_INTEL_RAPL) ? "intel-rapl" : "armoury";
+                if (n == 2)
+                    ut_log("pl: removing limits %d/%d W verify FAILED (%s live %d/%d W)",
+                           smax, pmax, src, ls, lp);
+                else
+                    ut_log("pl: removing limits %d/%d/%d W verify FAILED (%s live %d/%d/%d W)",
+                           smax, pmax, fmax, src, ls, lp, lf);
+            }
             return -1;
         }
         hw->pl1 = (vrc > 0 && ls > 0) ? ls : smax;
@@ -1611,10 +1814,12 @@ int ctrl_pl_off(hw_state_t *hw)
         else
             ut_log("pl: limits removed (%d/%d/%d W maxima%s)",
                    hw->pl1, hw->pl2, hw->pl3, vrc > 0 ? "; verified" : "");
+    } else if (hw->pl_mode == HW_PL_INTEL_RAPL && !prev_denied && !ut_priv_denied()) {
+        ut_log("pl: removing limits FAILED (intel-rapl rejected write — MSR locked by firmware?)");
     } else if (!ut_sudo_fallback_allowed()) {
         ut_log("pl: removing limits FAILED (disabled by write_pref=no sudo)");
     } else {
-        ut_log("pl: removing limits FAILED (needs the sudoers rule)");
+        ut_log("pl: removing limits FAILED (needs the tmpfiles/sudoers rule)");
     }
     return rc;
 }

@@ -58,4 +58,15 @@ ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", ATTR{charge_con
 SUBSYSTEM=="platform-profile", \
   RUN+="/usr/bin/systemd-tmpfiles --create --prefix=/sys/firmware"
 
+# Intel TCC Offset CPU thermal ceiling: grant only the "TCC Offset"
+# cooling device's cur_state (never other thermal cooling devices).
+SUBSYSTEM=="thermal", ATTR{type}=="TCC Offset", \
+  RUN+="/usr/bin/chgrp $env{CTRON_GROUP} /sys$devpath/cur_state", \
+  RUN+="/usr/bin/chmod 0660 /sys$devpath/cur_state"
+
+# Intel RAPL powercap (intel-rapl-mmio can appear late alongside
+# processor_thermal_device): re-run the powercap tmpfiles entries once.
+SUBSYSTEM=="powercap", \
+  RUN+="/usr/bin/systemd-run --quiet --collect --on-active=1s /usr/bin/systemd-tmpfiles --create --prefix=/sys/class/powercap"
+
 LABEL="ctron_end"

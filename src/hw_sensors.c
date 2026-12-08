@@ -347,6 +347,110 @@ static const char *amdgpu_dev_dir(hw_state_t *hw)
     return hw->paths.amdgpu_dev[0] ? hw->paths.amdgpu_dev : NULL;
 }
 
+/* Probe Intel DRM iGPU (/sys/class/drm/cardN) verified strictly by PCI
+ * vendor == 0x8086 and PCI class == 0x03* (display controller), so NVIDIA
+ * dGPUs (0x10de) or non-Intel cards are never touched. Prefers xe over i915. */
+static void probe_intel_igpu(hw_state_t *hw)
+{
+    if (hw->paths.igpu_looked)
+        return;
+    hw->paths.igpu_looked = true;
+    hw->paths.igpu_card[0] = '\0';
+    hw->paths.igpu_hwmon[0] = '\0';
+    hw->igpu_drv = HW_IGPU_NONE;
+    if (hw->cpu_vendor != HW_CPU_INTEL)
+        return;
+
+    char pat[640];
+    const char *gp = ut_sys_path("/sys/class/drm/card[0-9]*", pat, sizeof pat);
+    glob_t g;
+    if (!gp || glob(gp, 0, NULL, &g) != 0)
+        return;
+
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        const char *canon = ut_sys_unroot(g.gl_pathv[i]);
+        const char *bn = strrchr(canon, '/');
+        bn = bn ? bn + 1 : canon;
+        /* Skip connector entries like card0-eDP-1 */
+        if (strchr(bn, '-') != NULL)
+            continue;
+
+        char p[360], buf[32] = {0};
+        if (ut_path_join(p, sizeof p, canon, "device/vendor") != 0 ||
+            ut_read_file(p, buf, sizeof buf) != 0 ||
+            strcasecmp(buf, "0x8086") != 0)
+            continue;
+        buf[0] = '\0';
+        if (ut_path_join(p, sizeof p, canon, "device/class") != 0 ||
+            ut_read_file(p, buf, sizeof buf) != 0 ||
+            strncasecmp(buf, "0x03", 4) != 0)
+            continue;
+
+        /* xe driver (Meteor/Lunar/Arrow Lake & newer): device/tile0/gt0/freq0/act_freq */
+        if (ut_path_join(p, sizeof p, canon, "device/tile0/gt0/freq0/act_freq") == 0 &&
+            ut_path_exists(p)) {
+            int w = snprintf(hw->paths.igpu_card, sizeof hw->paths.igpu_card, "%s", canon);
+            if (w > 0 && (size_t)w < sizeof hw->paths.igpu_card) {
+                hw->igpu_drv = HW_IGPU_XE;
+                (void)hw_hwmon_path("xe", hw->paths.igpu_hwmon, sizeof hw->paths.igpu_hwmon);
+                break;
+            }
+        }
+        /* i915 driver: gt_act_freq_mhz or gt/gt0/rps_act_freq_mhz */
+        char p2[360];
+        bool is_i915 =
+            (ut_path_join(p, sizeof p, canon, "gt_act_freq_mhz") == 0 && ut_path_exists(p)) ||
+            (ut_path_join(p2, sizeof p2, canon, "gt/gt0/rps_act_freq_mhz") == 0 && ut_path_exists(p2));
+        if (is_i915) {
+            int w = snprintf(hw->paths.igpu_card, sizeof hw->paths.igpu_card, "%s", canon);
+            if (w > 0 && (size_t)w < sizeof hw->paths.igpu_card) {
+                hw->igpu_drv = HW_IGPU_I915;
+                break;
+            }
+        }
+    }
+    globfree(&g);
+}
+
+static void read_intel_igpu(hw_state_t *hw)
+{
+    probe_intel_igpu(hw);
+    if (!hw->paths.igpu_card[0] ||
+        (hw->igpu_drv != HW_IGPU_I915 && hw->igpu_drv != HW_IGPU_XE))
+        return;
+
+    char leaf[360];
+    if (hw->igpu_drv == HW_IGPU_XE) {
+        if (ut_path_join(leaf, sizeof leaf, hw->paths.igpu_card,
+                         "device/tile0/gt0/freq0/act_freq") == 0) {
+            int f = ut_read_int(leaf);
+            if (f >= 0 && f < 10000)
+                hw->igpu_mhz = f;
+        }
+        char hbase[256];
+        long v;
+        if (hw_cached_hwmon(hw->paths.igpu_hwmon, "xe", hbase, sizeof hbase) == 0) {
+            if (hwmon_read_int(hbase, "temp1_input", &v) == 0 && v > 0 && v < 150000)
+                hw->igpu_temp = (int)(v / 1000);
+            if (hwmon_read_int(hbase, "power1_input", &v) == 0 && v >= 0)
+                hw->igpu_mw = (int)(v / 1000);
+            if (hw->igpu_temp < 0 && hw->igpu_mw < 0)
+                hw->paths.igpu_hwmon[0] = '\0';
+        }
+    } else {
+        int f = -1;
+        if (ut_path_join(leaf, sizeof leaf, hw->paths.igpu_card, "gt_act_freq_mhz") == 0)
+            f = ut_read_int(leaf);
+        if (f < 0 && ut_path_join(leaf, sizeof leaf, hw->paths.igpu_card,
+                                  "gt/gt0/rps_act_freq_mhz") == 0)
+            f = ut_read_int(leaf);
+        if (f >= 0 && f < 10000)
+            hw->igpu_mhz = f;
+    }
+    if (ut_path_join(leaf, sizeof leaf, hw->paths.igpu_card, "device/power_state") == 0)
+        ut_read_file(leaf, hw->igpu_pwr_state, sizeof hw->igpu_pwr_state);
+}
+
 /* Counted network interfaces (hw_net_if_whole): cumulative byte
  * counters + operstate from sysfs. Rates are derived in the telemetry
  * sampler from the deltas — nothing is stored twice. */
@@ -622,6 +726,76 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
     hw->cpu_core_sum_mw = hw_core_pwr_sum_mw(hw->core_pwr_mw, hw->core_n);
 }
 
+void hw_read_intel_rapl_energy(hw_state_t *hw)
+{
+    if (!hw || hw->cpu_vendor != HW_CPU_INTEL || !hw->paths.rapl_msr[0])
+        return;
+    hw_cache_t *c = &hw->cache;
+    if (c->rapl_energy_denied) {
+        hw->cpu_pkg_mw = -1;
+        hw->cpu_cores_mw = -1;
+        hw->cpu_soc_mw = -1;
+        return;
+    }
+
+    const char *bases[3] = {
+        hw->paths.rapl_msr,
+        hw->paths.rapl_core,
+        hw->paths.rapl_uncore,
+    };
+    int *outs[3] = {
+        &hw->cpu_pkg_mw,
+        &hw->cpu_cores_mw,
+        &hw->cpu_soc_mw,
+    };
+
+    long now_ms = ut_mono_ms();
+    for (int d = 0; d < 3; d++) {
+        if (!bases[d][0]) {
+            *outs[d] = -1;
+            continue;
+        }
+        char ep[256];
+        uint64_t uj = 0;
+        snprintf(ep, sizeof ep, "%s/energy_uj", bases[d]);
+        errno = 0;
+        if (ut_read_u64(ep, &uj) != 0) {
+            int err = errno;
+            if (d == 0 && (err == EACCES || err == EPERM)) {
+                c->rapl_energy_denied = true;
+                hw->cpu_pkg_mw = -1;
+                hw->cpu_cores_mw = -1;
+                hw->cpu_soc_mw = -1;
+                return;
+            }
+            *outs[d] = -1;
+            c->rapl_primed[d] = false;
+            continue;
+        }
+        if (c->rapl_max_uj[d] == 0) {
+            char mp[256];
+            uint64_t mx = 0;
+            snprintf(mp, sizeof mp, "%s/max_energy_range_uj", bases[d]);
+            if (ut_read_u64(mp, &mx) == 0 && mx > 0)
+                c->rapl_max_uj[d] = mx;
+        }
+        if (!c->rapl_primed[d]) {
+            c->rapl_prev_uj[d] = uj;
+            c->rapl_prev_ms[d] = now_ms;
+            c->rapl_primed[d] = true;
+            *outs[d] = -1;
+            continue;
+        }
+        long dt_ms = now_ms - c->rapl_prev_ms[d];
+        if (dt_ms < 20)
+            continue; /* <20 ms window too short for RAPL ~1 ms counter cadence */
+        int mw = hw_rapl_delta_mw(c->rapl_prev_uj[d], uj, c->rapl_max_uj[d], dt_ms);
+        c->rapl_prev_uj[d] = uj;
+        c->rapl_prev_ms[d] = now_ms;
+        *outs[d] = mw;
+    }
+}
+
 /* Per-core NOW telemetry. Utilisation = /proc/stat jiffy deltas between
  * fast polls (the total delta is itself the elapsed time — no wall
  * clock), the SMT pair merged by max; the live clock is amd-pstate's
@@ -863,6 +1037,12 @@ static void read_telem_extras(hw_state_t *hw)
              * available and uses power1_input only as the stock fallback. */
         }
     }
+    if (hw->paths.amdgpu[0] || hw->paths.amdgpu_dev[0])
+        hw->igpu_drv = HW_IGPU_AMDGPU;
+    else if (hw->cpu_vendor == HW_CPU_INTEL)
+        read_intel_igpu(hw);
+    else
+        hw->igpu_drv = HW_IGPU_NONE;
 
     /* Tccd sensors: k10temp temp2..temp10 verified against their labels
      * ("Tccd1".."Tccd8") so a different chip layout never mislabels a sensor,
@@ -1056,6 +1236,7 @@ static void read_telem_extras(hw_state_t *hw)
     read_net_ifs(hw);
     read_core_now(hw, buf, sizeof buf);
     hw_read_ryzen_smu_core_temps(hw);
+    hw_read_intel_rapl_energy(hw);
 }
 
 /* ---- CPU temperature reader (k10temp or coretemp) --------------------- */

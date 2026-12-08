@@ -82,6 +82,81 @@ const char *hw_temp_src_name(hw_temp_src_t s)
     }
 }
 
+const char *hw_igpu_drv_name(hw_igpu_drv_t d)
+{
+    switch (d) {
+    case HW_IGPU_AMDGPU: return "amdgpu";
+    case HW_IGPU_I915:   return "i915";
+    case HW_IGPU_XE:     return "xe";
+    default:             return NULL;
+    }
+}
+
+int hw_rapl_uw_to_w(uint64_t uw)
+{
+    uint64_t w = uw / 1000000ULL;
+    if (w <= 5 || w > 500)
+        return -1;
+    return (int)w;
+}
+
+int hw_rapl_effective_w(int msr_w, int mmio_w)
+{
+    if (msr_w > 0 && mmio_w > 0)
+        return msr_w < mmio_w ? msr_w : mmio_w;
+    if (msr_w > 0)
+        return msr_w;
+    if (mmio_w > 0)
+        return mmio_w;
+    return -1;
+}
+
+int hw_rapl_delta_mw(uint64_t prev_uj, uint64_t now_uj,
+                     uint64_t max_range_uj, long dt_ms)
+{
+    if (dt_ms <= 0 || dt_ms >= 30000)
+        return -1;
+    uint64_t duj;
+    if (now_uj >= prev_uj) {
+        duj = now_uj - prev_uj;
+    } else {
+        if (max_range_uj <= prev_uj)
+            return -1;
+        duj = (max_range_uj - prev_uj) + now_uj;
+    }
+    /* 1 µJ / 1 ms == 1 mW; guard rounding add against uint64_t overflow. */
+    uint64_t dt = (uint64_t)dt_ms;
+    uint64_t mw = (duj > UINT64_MAX - dt / 2)
+                      ? (duj / dt)
+                      : ((duj + dt / 2) / dt);
+    if (mw > 500000ULL)
+        return -1;
+    return (int)mw;
+}
+
+int hw_tcc_target_to_offset(int target_c, int tjmax_c, int max_offset)
+{
+    if (tjmax_c <= 50 || tjmax_c > 125 || max_offset <= 0 || max_offset > 63)
+        return -1;
+    int lo = tjmax_c - max_offset;
+    if (lo < 50)
+        lo = 50;
+    if (target_c < lo || target_c > tjmax_c)
+        return -1;
+    int off = tjmax_c - target_c;
+    if (off < 0 || off > max_offset)
+        return -1;
+    return off;
+}
+
+int hw_tcc_offset_to_target(int offset_c, int tjmax_c)
+{
+    if (tjmax_c <= 50 || tjmax_c > 125 || offset_c < 0 || offset_c > 63)
+        return -1;
+    int tgt = tjmax_c - offset_c;
+    return (tgt >= 30 && tgt <= 125) ? tgt : -1;
+}
+
 const char *hw_epp_name(hw_epp_t e)
 {
     switch (e) {
@@ -1154,6 +1229,8 @@ int hw_apu_ppt_mw(const hw_state_t *hw)
         return -1;
     if (hw->cpu_pkg_mw >= 0)
         return hw->cpu_pkg_mw;
+    if (hw->cpu_vendor == HW_CPU_INTEL)
+        return -1;
     return hw->igpu_mw >= 0 ? hw->igpu_mw : -1;
 }
 

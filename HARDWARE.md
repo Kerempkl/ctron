@@ -10,8 +10,7 @@ ctron depends on four separate layers, so hardware support is
 1. **ASUS WMI stack** (`asus-nb-wmi` / `asus-armoury`) — fan curves,
    PPT, NV boost/temp, panel overdrive, keyboard: the heart of ctron,
    ASUS-only.
-2. **AMD CPU side** (`k10temp`, `amd-pstate` EPP, cpufreq) — changes
-   root-level on Intel.
+2. **CPU side** (`k10temp` + `amd-pstate` on AMD; `coretemp` + `intel_pstate` + `intel-rapl` + `TCC Offset` on Intel).
 3. **NVIDIA driver** (`nvidia-smi`) — dGPU telemetry and clock lock.
 4. **Desktop stack** — KDE Wayland / Hyprland for refresh rate,
    passwordless `sudo -n` for privileged writes.
@@ -23,7 +22,7 @@ ctron depends on four separate layers, so hardware support is
 | ASUS TUF A-series (dual-CCD Ryzen + NVIDIA, Arch-based) | ✅ Full — verified on kernels **7.2**, **7.3** and **6.18-lts** | Everything present: armoury limits, fan curves, EPP, k10temp, nvidia-smi, `sudo -n`. On 6.18.52-cachyos-lts (2026-09-28) re-verified end to end: build 0 warnings, `make test` + `make tuitest` green, live status full (amd-pstate ceiling 5353/5386 MHz, custom-curve hwmon, fan write verify, KDE Hz). On 7.3.1-cachyos (2026-11-19) re-verified: build 0 warnings, `make test` + `make tuitest` green, live status + doctor full. One quirk: the Quiet platform profile pins the cpuinfo ceiling to 2401 MHz (kernel behaviour, not a ctron bug). |
 | ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Full, two exceptions — verified | No `asus-armoury` → PPT limits fall back to the generic 90/120/120 W ceiling and PPT reads go stale (`--` often); the rest behaves identically. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, current kernel) | 🟡 Expected to work — untested | Same ASUS WMI stack; scope is TUF, but the software layer is identical. |
-| ASUS + Intel CPU (TUF F15, Dash F15…) | 🟡 Partial | Fan curves, platform profile, panel OD and keyboard come from ASUS WMI → work. But `k10temp` is absent (ctron does not read coretemp → CPU temp `--`), the PPT attributes are AMD-model-specific → PPT rows dead, and Intel pstate has no `cpufreq/boost` file → the CPU boost key does nothing. EPP and the frequency limit work. |
+| ASUS + Intel CPU (TUF F15, F16, Dash F15, Core & Core Ultra) | 🟡 Full feature set implemented — hermetic mock-verified; live Intel laptop field check pending | Fan curves, platform profile, panel OD, keyboard and 2-limit `asus-armoury` come from ASUS WMI. CPU side uses mainline `coretemp` (Package + per-core via `core_id` + `TjMax`), `intel_pstate/no_turbo` boost, EPP (`default` + governor unlock), unified hybrid `P`/`E`/`LP-E` ceilings, `intel-rapl` powercap PL1/PL2 (MSR + MMIO dual-domain read-back & `thermald` detection), opt-in `energy_uj` watts (`0400` CVE-2020-8694 compliant), mainline `TCC Offset` `--cpu-temp` (no raw `/dev/cpu/*/msr`), and `i915`/`xe` iGPU GT clock. Verified across Raptor Lake (`6P+8E`) and Core Ultra (`6P+8E+2L`) `CTRON_SYSFS_ROOT` mocks; awaiting §12 real-machine field confirmation. |
 | ASUS iGPU-only (Vivobook / Zenbook, no dGPU) | 🟡 Narrowed | NV boost/temp `--`, GPU temp `--`, panel OD missing on most models; custom fan-curve WMI absent on many Vivobooks. What remains: EPP, frequency limit, battery limit, platform profile (if present). |
 | ASUS on an older kernel (≲ 6.1) | 🟡 Feature loss | `fan_curve_cpu/gpu`, `nv_dynamic_boost`, `nv_temp_target` and EPP (`amd-pstate-epp`) attributes depend on kernel version; ctron reports them honestly as `--` / FAILED, never fakes them. |
 | Non-ASUS laptops (Lenovo / HP / Dell…) | 🔴 Out of scope, mostly dead | The ASUS WMI stack is entirely absent: no fan curves, PPT, aura, keyboard. What remains: EPP, cpufreq limit, k10temp (if AMD), battery limit (`charge_control_end_threshold` is generic). Platform-profile writes usually fail — `quiet` does not exist on most OEMs. |
@@ -150,11 +149,16 @@ Notes:
 - **Telemetry sensor map (the 't' screen)** — every source is
   read-only sysfs/procfs except nvidia-smi (one query, 2 s cache);
   absent sensors print `--`, never a guess:
-  - **CPU**: k10temp `temp1` (Tctl) + `Tccd` sensors (`temp2..temp10`,
+  - **CPU**: on AMD, k10temp `temp1` (Tctl) + `Tccd` sensors (`temp2..temp10`,
     accepted only when their label files match `Tccd1`–`Tccd8`, 0.1 °C
-    precision); optional rootless **per-core temperatures, per-core
-    power, and separated CPU/SoC rails** when the out-of-tree
-    `ryzen_smu` DKMS module is loaded
+    precision); on Intel, `coretemp` `Package id 0` + `temp*_crit` (`TjMax`)
+    + `temp*_max` and rootless per-core temps matched strictly against raw
+    `topology/core_id` (`core_sysfs_id[]`), plus optional opt-in `intel-rapl`
+    `energy_uj` package/core/uncore watts (`0400` root-only by default per
+    CVE-2020-8694 — latched honestly to `--` without ever calling `sudo`);
+    optional rootless **per-core temperatures, per-core power, and separated
+    CPU/SoC rails** on AMD when the out-of-tree `ryzen_smu` DKMS module is
+    loaded
     (`/sys/kernel/ryzen_smu_drv/pm_table`, mode 0444, strictly
     version-gated — `0x00540208`: `0x000`/`0x008`/`0x010` live `SPL`/`FPPT`/`SPPT`
     limits, `0x028` `THM_LIMIT_CORE` Tctl ceiling, `0x050` `VDDCR_VDD` direct
@@ -197,7 +201,11 @@ Notes:
     parsed instead; one unknown field rejects the WHOLE query — ctron
     latches down a 3-tier ladder (26-field full → 23-field compat without
     NVENC/NVDEC/tlimit → 6-field basic) so older drivers never go dark.
-  - **iGPU** (amdgpu hwmon): temperature, clock, `power1_input` =
+  - **iGPU**: on Intel, PCI-`0x8086`-verified DRM `i915` (`gt_act_freq_mhz`
+    / `gt/gt0/rps_act_freq_mhz`) and `xe` (`device/tile0/gt0/freq0/act_freq`
+    plus optional `xe` hwmon temp/power) read live GT clock without touching
+    NVIDIA `0x10de` cards (unavailable busy % / UMA VRAM stay `--`). On AMD
+    (`amdgpu` hwmon): temperature, clock, `power1_input` =
     **SoC PPT — the whole-APU package (CPU + iGPU)**, not an
     iGPU-only rail; vddgfx/vddnb millivolts. DRM device adds
     `gpu_busy_percent` (`GFX util`), `vcn_busy_percent` (`VCN util`,
@@ -274,8 +282,7 @@ değil, satır satır** belirlenir:
 1. **ASUS WMI yığını** (`asus-nb-wmi` / `asus-armoury`) — fan
    eğrileri, PPT, NV boost/sıcaklık, panel overdrive, klavye:
    ctron'un kalbi, yalnızca ASUS'ta var.
-2. **AMD CPU tarafı** (`k10temp`, `amd-pstate` EPP, cpufreq) —
-   Intel'de kökten değişir.
+2. **CPU tarafı** (AMD'de `k10temp` + `amd-pstate`; Intel'de `coretemp` + `intel_pstate` + `intel-rapl` + `TCC Offset`).
 3. **NVIDIA sürücüsü** (`nvidia-smi`) — dGPU telemetrisi ve saat kilidi.
 4. **Masaüstü yığını** — yenileme hızı için KDE Wayland / Hyprland,
    yetkili yazımlar için şifresiz `sudo -n`.
@@ -285,7 +292,7 @@ değil, satır satır** belirlenir:
 | ASUS TUF A-series (dual-CCD Ryzen + NVIDIA, Arch-based) | ✅ Tam — **7.2**, **7.3** ve **6.18-lts** kernel'lerde doğrulandı | Her şey var: armoury limitleri, fan eğrileri, EPP, k10temp, nvidia-smi, `sudo -n`. 6.18.52-cachyos-lts üzerinde (2026-09-28) uçtan uca yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum tam (amd-pstate tavanı 5353/5386 MHz, custom-curve hwmon, fan yazma doğrulaması, KDE Hz). 7.3.1-cachyos üzerinde (2026-11-19) yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum + doctor tam. Tek tuhaflık: Quiet platform profili cpuinfo tavanını 2401 MHz'e kilitliyor (kernel davranışı, ctron hatası değil). |
 | ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Tam, iki istisna — doğrulandı | `asus-armoury` yok → PPT limitleri jenerik 90/120/120 W tavana düşer, PPT okuması sık bayatlar (`--`); geri kalanı birebir aynı çalışır. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, güncel kernel) | 🟡 Çalışması beklenir — test edilmedi | Aynı ASUS WMI yığını; kapsam TUF ama yazılım katmanı birebir aynı. |
-| ASUS + Intel CPU (TUF F15, Dash F15…) | 🟡 Kısmi | Fan eğrileri, platform profili, panel OD ve klavye ASUS WMI'den gelir → çalışır. Ama `k10temp` yok (ctron coretemp okumuyor → CPU sıcaklığı `--`), PPT attr'ları AMD modeline özgü → PPT satırları ölü, Intel pstate'te `cpufreq/boost` dosyası yok → CPU boost anahtarı işlevsiz. EPP ve frekans limiti çalışır. |
+| ASUS + Intel CPU (TUF F15, F16, Dash F15, Core & Core Ultra) | 🟡 Tam özellik seti uygulandı — hermetik mock doğrulamalı; gerçek Intel laptop saha kontrolü bekliyor | Fan eğrileri, platform profili, panel OD, klavye ve 2-limit `asus-armoury` ASUS WMI'den gelir. CPU tarafında mainline `coretemp` (Paket + `core_id` per-core + `TjMax`), `intel_pstate/no_turbo` boost, EPP (`default` + governor kilidi açma), birleşik hibrit `P`/`E`/`LP-E` tavanları, `intel-rapl` powercap PL1/PL2 (MSR + MMIO ikili geri okuma & `thermald` uyarısı), opt-in `energy_uj` watt telemetrisi (`0400` CVE-2020-8694 uyumlu), mainline `TCC Offset` `--cpu-temp` (ham `/dev/cpu/*/msr` yok) ve `i915`/`xe` iGPU GT saati çalışır. Raptor Lake (`6P+8E`) ve Core Ultra (`6P+8E+2L`) `CTRON_SYSFS_ROOT` mock'larında doğrulandı; §12 gerçek makine saha doğrulaması bekleniyor. |
 | ASUS iGPU-only (Vivobook / Zenbook, dGPU'suz) | 🟡 Daraltılmış | NV boost/sıcaklık `--`, GPU sıcaklığı `--`, panel OD çoğu modelde yok; çok sayıda Vivobook'ta fan eğrisi WMI'sı hiç yok. Kalan: EPP, frekans limiti, batarya limiti, (varsa) platform profili. |
 | ASUS + eski kernel (≲ 6.1) | 🟡 Özellik kaybı | `fan_curve_cpu/gpu`, `nv_dynamic_boost`, `nv_temp_target` ve EPP (`amd-pstate-epp`) attr'ları kernel sürümüne bağlı; ctron bunları dürüstçe `--` / FAILED olarak raporlar, asla uydurmaz. |
 | ASUS olmayan laptop (Lenovo / HP / Dell…) | 🔴 Kapsam dışı, çoğu ölü | ASUS WMI yığını bütünüyle yok: fan eğrileri, PPT, aura, klavye yok. Kalan: EPP, cpufreq limiti, k10temp (AMD ise), batarya limiti (`charge_control_end_threshold` geneldir). Platform profili yazımları genelde başarısız — `quiet` çoğu OEM'de yok. |
@@ -409,9 +416,14 @@ Notlar:
 - **Telemetri sensör haritası ('t' ekranı)** — nvidia-smi
   dışında (tek sorgu, 2 sn önbellek) her kaynak salt-okunur
   sysfs/procfs; olmayan sensör `--` basar, asla tahmin etmez:
-  - **CPU**: k10temp `temp1` (Tctl) + `Tccd` sensörleri (`temp2..temp10`,
+  - **CPU**: AMD'de k10temp `temp1` (Tctl) + `Tccd` sensörleri (`temp2..temp10`,
     yalnızca etiket dosyaları `Tccd1`–`Tccd8` eşleşiyorsa kabul edilir,
-    0.1 °C hassasiyet); isteğe bağlı, sudo'suz **çekirdek başına
+    0.1 °C hassasiyet); Intel'de `coretemp` `Package id 0` + `temp*_crit`
+    (`TjMax`) + `temp*_max` ve ham `topology/core_id` (`core_sysfs_id[]`)
+    eşlemeli root'suz per-core sıcaklıklar + isteğe bağlı opt-in `intel-rapl`
+    `energy_uj` paket/çekirdek/uncore watt okumaları (CVE-2020-8694 gereği
+    varsayılan `0400` root-only — asla `sudo` çağırmadan dürüstçe `--`
+    mandallanır); AMD'de isteğe bağlı, sudo'suz **çekirdek başına
     sıcaklık/güç ve ayrıştırılmış CPU/SoC güç rayları** — çekirdek dışı
     `ryzen_smu` DKMS modülü yüklüyse
     (`/sys/kernel/ryzen_smu_drv/pm_table`, 0444 izniyle, kesin sürüm
@@ -459,7 +471,11 @@ Notlar:
     tek bilinmeyen alan TÜM sorguyu reddeder — ctron 3 kademeli kalıcı
     düşümle (26-alan tam → 23-alan uyumluluk → 6-alan temel) eski
     sürücülerde sıcaklığın kararmasını önler.
-  - **iGPU** (amdgpu hwmon): sıcaklık, saat, `power1_input` = **SoC
+  - **iGPU**: Intel'de PCI `0x8086` doğrulamalı DRM `i915` (`gt_act_freq_mhz`
+    / `gt/gt0/rps_act_freq_mhz`) ve `xe` (`device/tile0/gt0/freq0/act_freq`
+    + isteğe bağlı `xe` hwmon sıcaklık/güç) NVIDIA `0x10de` kartlarına
+    dokunmadan canlı GT saatini okur (sunulmayan busy % / UMA VRAM dürüstçe
+    `--` kalır). AMD'de (`amdgpu` hwmon): sıcaklık, saat, `power1_input` = **SoC
     PPT — APU'nun TAM paketi (CPU + iGPU)**, yalnız iGPU rayı değil;
     vddgfx/vddnb milivoltları. DRM cihazı `gpu_busy_percent` (`GFX
     util`), `vcn_busy_percent` (`VCN util`, donanım video decode/encode),

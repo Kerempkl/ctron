@@ -1203,20 +1203,45 @@ static void check_hw_cache_isolation(void)
     hw1.cache.stat_total[0] = 1000;
     hw1.cache.stat_primed = true;
     hw1.cache.sweep_last_full_ms = 8888;
+    snprintf(hw1.paths.rapl_msr, sizeof hw1.paths.rapl_msr, "/sys/class/powercap/intel-rapl:0");
+    snprintf(hw1.paths.rapl_mmio, sizeof hw1.paths.rapl_mmio, "/sys/class/powercap/intel-rapl-mmio:0");
+    snprintf(hw1.paths.rapl_core, sizeof hw1.paths.rapl_core, "/sys/class/powercap/intel-rapl:0:0");
+    snprintf(hw1.paths.rapl_uncore, sizeof hw1.paths.rapl_uncore, "/sys/class/powercap/intel-rapl:0:1");
+    snprintf(hw1.paths.tcc_cur, sizeof hw1.paths.tcc_cur, "/sys/class/thermal/cooling_device0/cur_state");
+    snprintf(hw1.paths.igpu_card, sizeof hw1.paths.igpu_card, "/sys/class/drm/card0");
+    snprintf(hw1.paths.igpu_hwmon, sizeof hw1.paths.igpu_hwmon, "/sys/class/hwmon/hwmon3");
+    hw1.paths.igpu_looked = true;
+    hw1.cache.rapl_msr_pl1 = 0;
+    hw1.cache.rapl_msr_pl2 = 1;
+    hw1.cache.rapl_mmio_pl1 = 0;
+    hw1.cache.rapl_mmio_pl2 = 1;
+    hw1.cache.rapl_prev_uj[0] = 123456ULL;
+    hw1.cache.rapl_max_uj[0] = 999999ULL;
+    hw1.cache.rapl_prev_ms[0] = 7777;
+    hw1.cache.rapl_primed[0] = true;
+    hw1.cache.rapl_energy_denied = true;
 
     /* Mutating hw1 leaves hw2 untouched */
     CHECK(hw2.paths.cpu_temp[0] == '\0' && hw2.paths.amdgpu_dev[0] == '\0' &&
-          !hw2.paths.gpu_rt_looked,
+          !hw2.paths.gpu_rt_looked && hw2.paths.rapl_msr[0] == '\0' &&
+          hw2.paths.tcc_cur[0] == '\0' && hw2.paths.igpu_card[0] == '\0' &&
+          !hw2.paths.igpu_looked,
           "hw_cache_reset: second instance paths stay clean");
     CHECK(hw2.cache.gpu_temp == -1 && hw2.cache.k10_ccd_ch[0] == -1 &&
           hw2.cache.coretemp_pkg_ch == -1 && hw2.cache.coretemp_core_n == 0 &&
           hw2.cache.stat_busy[0] == -1 && !hw2.cache.stat_primed &&
-          hw2.cache.smu_ver == 0 && hw2.cache.sweep_last_full_ms == 0,
+          hw2.cache.smu_ver == 0 && hw2.cache.sweep_last_full_ms == 0 &&
+          hw2.cache.rapl_msr_pl1 == -1 && hw2.cache.rapl_mmio_pl2 == -1 &&
+          !hw2.cache.rapl_primed[0] && !hw2.cache.rapl_energy_denied,
           "hw_cache_reset: second instance cache stays isolated");
 
     hw_cache_reset(&hw1);
     CHECK(hw1.paths.cpu_temp[0] == '\0' && hw1.paths.amdgpu_dev[0] == '\0' &&
-          hw1.paths.gpu_rt[0] == '\0' && !hw1.paths.gpu_rt_looked,
+          hw1.paths.gpu_rt[0] == '\0' && !hw1.paths.gpu_rt_looked &&
+          hw1.paths.rapl_msr[0] == '\0' && hw1.paths.rapl_mmio[0] == '\0' &&
+          hw1.paths.rapl_core[0] == '\0' && hw1.paths.rapl_uncore[0] == '\0' &&
+          hw1.paths.tcc_cur[0] == '\0' && hw1.paths.igpu_card[0] == '\0' &&
+          hw1.paths.igpu_hwmon[0] == '\0' && !hw1.paths.igpu_looked,
           "hw_cache_reset: clears all cached device paths");
     CHECK(hw1.cache.gpu_temp == -1 && hw1.cache.gpu_temp_mc == -1 &&
           hw1.cache.gpu_mw == -1 &&
@@ -1237,8 +1262,13 @@ static void check_hw_cache_isolation(void)
           hw1.cache.smu_ver == 0 && hw1.cache.smu_retry_ms == 0 &&
           hw1.cache.stat_busy[0] == -1 && hw1.cache.stat_total[0] == -1 &&
           hw1.cache.stat_busy[HW_CPU_MAX - 1] == -1 &&
-          !hw1.cache.stat_primed && hw1.cache.sweep_last_full_ms == 0,
-          "hw_cache_reset: resets k10temp/coretemp/SMU/stat/sweep caches");
+          !hw1.cache.stat_primed && hw1.cache.sweep_last_full_ms == 0 &&
+          hw1.cache.rapl_msr_pl1 == -1 && hw1.cache.rapl_msr_pl2 == -1 &&
+          hw1.cache.rapl_mmio_pl1 == -1 && hw1.cache.rapl_mmio_pl2 == -1 &&
+          hw1.cache.rapl_prev_uj[0] == 0 && hw1.cache.rapl_max_uj[0] == 0 &&
+          hw1.cache.rapl_prev_ms[0] == 0 && !hw1.cache.rapl_primed[0] &&
+          !hw1.cache.rapl_energy_denied,
+          "hw_cache_reset: resets k10temp/coretemp/SMU/RAPL/stat/sweep caches");
 }
 
 static void check_intel_and_hybrid_parse(void)
@@ -1528,6 +1558,86 @@ static void check_intel_and_hybrid_parse(void)
     }
 }
 
+static void check_intel_phase_b_parse(void)
+{
+    /* 1. RAPL µW -> W and dual-domain effective min */
+    CHECK(hw_rapl_uw_to_w(0ULL) == -1 &&
+          hw_rapl_uw_to_w(5000000ULL) == -1 &&
+          hw_rapl_uw_to_w(5999999ULL) == -1 &&
+          hw_rapl_uw_to_w(6000000ULL) == 6 &&
+          hw_rapl_uw_to_w(45000000ULL) == 45 &&
+          hw_rapl_uw_to_w(500000000ULL) == 500 &&
+          hw_rapl_uw_to_w(501000000ULL) == -1 &&
+          hw_rapl_uw_to_w(UINT64_MAX) == -1,
+          "hw_rapl_uw_to_w bounds and overflow safety");
+    CHECK(hw_rapl_effective_w(45, 65) == 45 &&
+          hw_rapl_effective_w(65, 45) == 45 &&
+          hw_rapl_effective_w(45, -1) == 45 &&
+          hw_rapl_effective_w(-1, 65) == 65 &&
+          hw_rapl_effective_w(-1, -1) == -1 &&
+          hw_rapl_effective_w(0, 0) == -1,
+          "hw_rapl_effective_w picks tighter valid domain");
+
+    /* 2. RAPL energy_uj wrap-around & spike rejection */
+    CHECK(hw_rapl_delta_mw(100000000ULL, 145000000ULL, 262143328850ULL, 1000) == 45000 &&
+          hw_rapl_delta_mw(0ULL, 11250000ULL, 262143328850ULL, 250) == 45000 &&
+          hw_rapl_delta_mw(5000ULL, 5000ULL, 262143328850ULL, 500) == 0,
+          "hw_rapl_delta_mw normal and idle deltas");
+    CHECK(hw_rapl_delta_mw(262140000000ULL, 10000000ULL, 262143328850ULL, 1000) == 13329,
+          "hw_rapl_delta_mw counter wrap-around");
+    CHECK(hw_rapl_delta_mw(262140000000ULL, 10000000ULL, 0ULL, 1000) == -1 &&
+          hw_rapl_delta_mw(262140000000ULL, 10000000ULL, 262140000000ULL, 1000) == -1,
+          "hw_rapl_delta_mw rejects wrap without valid max_range_uj");
+    CHECK(hw_rapl_delta_mw(0ULL, 10000000ULL, 262143328850ULL, 0) == -1 &&
+          hw_rapl_delta_mw(0ULL, 10000000ULL, 262143328850ULL, -10) == -1 &&
+          hw_rapl_delta_mw(0ULL, 10000000ULL, 262143328850ULL, 30000) == -1 &&
+          hw_rapl_delta_mw(0ULL, 600000000ULL, 262143328850ULL, 1000) == -1,
+          "hw_rapl_delta_mw rejects bad dt_ms and >500 W spikes");
+
+    /* 3. Intel TCC Offset pure conversions */
+    CHECK(hw_tcc_target_to_offset(85, 100, 63) == 15 &&
+          hw_tcc_target_to_offset(100, 100, 63) == 0 &&
+          hw_tcc_target_to_offset(50, 100, 63) == 50 &&
+          hw_tcc_target_to_offset(49, 100, 63) == -1 &&
+          hw_tcc_target_to_offset(101, 100, 63) == -1,
+          "hw_tcc_target_to_offset TjMax=100 max_offset=63");
+    CHECK(hw_tcc_target_to_offset(110, 110, 15) == 0 &&
+          hw_tcc_target_to_offset(100, 110, 15) == 10 &&
+          hw_tcc_target_to_offset(95, 110, 15) == 15 &&
+          hw_tcc_target_to_offset(94, 110, 15) == -1 &&
+          hw_tcc_target_to_offset(111, 110, 15) == -1,
+          "hw_tcc_target_to_offset TjMax=110 max_offset=15");
+    CHECK(hw_tcc_target_to_offset(85, -1, 15) == -1 &&
+          hw_tcc_target_to_offset(85, 100, 0) == -1 &&
+          hw_tcc_target_to_offset(85, 100, 64) == -1,
+          "hw_tcc_target_to_offset rejects invalid TjMax or max_offset");
+    CHECK(hw_tcc_offset_to_target(10, 100) == 90 &&
+          hw_tcc_offset_to_target(0, 110) == 110 &&
+          hw_tcc_offset_to_target(-1, 100) == -1 &&
+          hw_tcc_offset_to_target(64, 100) == -1 &&
+          hw_tcc_offset_to_target(10, -1) == -1,
+          "hw_tcc_offset_to_target roundtrip and guards");
+
+    /* 4. iGPU driver names & Intel hw_apu_ppt_mw isolation */
+    CHECK(!strcmp(hw_igpu_drv_name(HW_IGPU_AMDGPU), "amdgpu") &&
+          !strcmp(hw_igpu_drv_name(HW_IGPU_I915), "i915") &&
+          !strcmp(hw_igpu_drv_name(HW_IGPU_XE), "xe") &&
+          hw_igpu_drv_name(HW_IGPU_NONE) == NULL,
+          "hw_igpu_drv_name mapping");
+    {
+        hw_state_t hw;
+        memset(&hw, 0, sizeof hw);
+        hw.cpu_vendor = HW_CPU_INTEL;
+        hw.cpu_pkg_mw = -1;
+        hw.igpu_mw = 8000; /* Intel xe iGPU-only power must NOT become PKG PWR */
+        CHECK(hw_apu_ppt_mw(&hw) == -1,
+              "hw_apu_ppt_mw on Intel ignores xe igpu_mw when cpu_pkg_mw absent");
+        hw.cpu_pkg_mw = 42000;
+        CHECK(hw_apu_ppt_mw(&hw) == 42000,
+              "hw_apu_ppt_mw on Intel returns intel-rapl cpu_pkg_mw");
+    }
+}
+
 void test_hw_parse_run(void)
 {
     check_power_fmt();
@@ -1543,4 +1653,5 @@ void test_hw_parse_run(void)
     check_smu_native_cputemp_and_volt();
     check_hw_cache_isolation();
     check_intel_and_hybrid_parse();
+    check_intel_phase_b_parse();
 }
