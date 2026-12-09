@@ -47,8 +47,21 @@ kimliği v2 tamamlandı):
   - **Telemetri yenilemesi:** `5 Telemetry` CPU/GPU/iGPU/RAM/STORAGE/NET/THERMAL 7/POWER 8 tam yenilemesi, `CPU POWER` + `IOD / SOC` ayrımı, 3-kademeli `nvidia-smi` merdiveni, Raphael/Dragon Range `65.5 W` wraparound koruması (`hw_apu_ppt_mw()`) ve çevrimdışı USB-C PD düzeltmesi.
   - **Intel CPU & Birleşik Hibrit Topoloji — Faz A + Faz B** ([docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md)): `coretemp` (`Package id 0` + `core_sysfs_id[]` root'suz per-core + `TjMax`), `intel_pstate/no_turbo`, dürüst `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN`, birleşik hibrit topoloji (`P`/`E`/`LP-E`, `Zen`/`Zen-c`, `# topo:` v3), 2-limit `asus-armoury`, `HW_PL_INTEL_RAPL` (MSR+MMIO çift doğrulama, nominal TDP koruması, sıfır-fork `thermald`), CVE-2020-8694 uyumlu `energy_uj` watt telemetrisi (`rapl_energy_denied[3]`), mainline `TCC Offset` `--cpu-temp` (dinamik aralık, çift geri okuma, taşınabilir `.ctr` `cpu-temp = off`), PCI `0x8086` `i915`/`xe` iGPU GT saati, en az yetkili `contrib/` kuralları ve kırıcı temiz yeniden adlandırmalar (`--pl`, `--freq group`, vendor-bağımsız JSON/CSV).
   - *(Fiziksel Intel ASUS laptop §12 saha doğrulaması aşağıda açık.)*
-- **`v0.17.0` (CI/CD & Modüler Temizlik — Faz 2C + 2D) — SIRADA:**
-  - `.github/workflows/ci.yml` (`gcc`+`clang`, `HARDEN=1 LTO=1`, UBSan/LSan, `clang --analyze`, `shellcheck`, `make check-version`, `make check-help`, `make comptest`, `make tuitest-offline`), ardından büyük UI/control/profile modül bölünmeleri + küçük hijyen & `.clang-format`/`.editorconfig`.
+- **`v0.16.1` (Hata & Güvenlik Kapanışı + CI/CD — SIRADA):**
+  - 2026-12-10 kod incelemesinde yakalanan 7 açık bulgunun kapanışı ([REVIEW.md](REVIEW.md) §1.1–§1.7): `tr_TR.UTF-8` yerelde kırılan `124` `strcasecmp`/`strncasecmp` çağrısının `ut_ascii_ieq`/`ut_ascii_ineq`'e geçirilmesi, `ut_atomic_commit()` kısa-devre `fclose(f)` sızıntısı (`src/util.c:181`), root `contrib/ctron-ppt` sekizlik (`080`/`070`) + Watt alt/üst sınırı sertleştirmesi, `src/ui/ui.c:1701` `[`/`]` yutma düzeltmesi (`tinput_t`), `src/cmds.c` sıkı sayı doğrulaması (`atoi` temizliği) + `ut_read_int()` sayı-olmayan çöp koruması, `scripts/ctron-toggle.sh` (pidfile tabanlı TUI hedefleme, `$RANDOM` bashism + `/tmp` UID + log sınırı), `profile_gen_name()` `srand` ve `contrib/ctron.desktop` hijyeni.
+  - `.github/workflows/ci.yml` (`gcc`+`clang`, `HARDEN=1 LTO=1`, UBSan/LSan, `clang --analyze`, `shellcheck`, `make check-version`, `make check-help`, `make comptest`, `make tuitest-offline`).
+- **`v0.17.0` (Modüler Temizlik & Hijyen — Faz 2D):**
+  - Büyük dosyaların bölünmesi (`panel_telem_full.c`, `panel_profiles.c`, `control.c`, `profile.c`), ağır stack frame'lerin küçültülmesi, kalan `static`/ölü kod temizliği (`ut_log_get` re-entrant imza, `utf_cells`, `telem_spark`), salt-config CLI komutlarında erken `hw_init()` kaldırma, `Makefile` `-MMD -MP` otomatik bağımlılıkları, `flake.nix` `make install` uyumu ve `.clang-format`/`.editorconfig` ([REVIEW.md](REVIEW.md) §2).
+
+## Planlanan çekirdek dal (branch): AMD-only & telemetrisiz temel `ctron`
+
+> **Kullanıcı notu (2026-12-10):** `main` dalındaki geniş özellik yığınına (Intel Faz A+B + 8 bölümlü `5 Telemetry`) ek olarak, **telemetri ekranı (`5 Telemetry`) olmayan ve yalnızca AMD CPU'lu ASUS donanımına odaklanan sade bir temel `ctron` dalı (branch)** oluşturulacak.
+
+- **Neden:** Geliştiricinin canlı doğrulayabildiği fiziksel makineler AMD Ryzen + NVIDIA (ASUS TUF A-series, Arch/KDE Wayland ve NixOS/Hyprland). Telemetri panosu ve gerçek donanımda henüz denenmemiş Intel katmanı olmadan, en sağlam donanım doğrulamalarının ve en temiz çekirdek ilerlemenin bu yalın dalda kat edilmesi hedefleniyor (ayrıntılar: [REVIEW.md](REVIEW.md) §4).
+- **Kapsam özeti:**
+  - 4 kontrol görünümü (`1 Power`, `2 Fans`, `3 Display & Light`, `4 Snapshots`) + üst şeritteki anlık canlı özet (`CPU/GPU °C · RPM · W · Hz · Bat`) korunur; ayrı `5 Telemetry` görünümü (`panel_telem_full.c`, `telem.c` halkaları, genel `RAM`/`STORAGE`/`NET`/`PSI` ekstraları) çıkarılır.
+  - CPU tarafı yalnızca AMD (`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `asus-armoury` / `ryzenadj`, CCD & Zen/Zen-c topolojisi) olarak tutulur.
+  - `v0.16.1` hata/güvenlik yamaları ([REVIEW.md](REVIEW.md) §1) ve CI/CD iki dalın da ortak temelidir.
 
 ## Açık saha ve aday maddeler
 
@@ -76,11 +89,8 @@ kimliği v2 tamamlandı):
    için 5 efekt listeliyor: `ctron --doctor` → `aura effects`, çok-efektli
    klavyede `--aura breathe red` geri okuması ve daeboard açıkken aura'nın
    `--` kalması canlı görülmedi.
-6. **Aday mikro sensör ekleri (karar kullanıcıda, kod değişikliği yok):**
-   - PD port-başına sözleşme detayı (V/A + `USB_TYPES` + online; şimdi yalnız
-     toplam mW var).
-   - `TIME_TO_EMPTY_NOW` / `TIME_TO_FULL_NOW` — pil bölümüne kalan süre satırı.
-   - NVIDIA `power.max_limit` / `min_limit` — POWER GPU satırına tavan bağlamı.
+6. **Tamamlanan mikro sensör ekleri (`v0.16.0`'da kapandı):**
+   - PD port-başına sözleşme detayı (`pd_online[]`, `pd_mv[]`, `pd_ma[]`, `pd_mw[]`), pil tahmini kalan süre (`hw_bat_eta_min()`) ve NVIDIA `power.max_limit` / `default_limit` `v0.16.0`'da eklendi (`5 Telemetry · GPU / POWER` + `--status [--json]`).
 7. **Aday snapshot alanları (karar kullanıcıda, kod değişikliği yok):**
    - `nv-boost` / `nv-temp` komut tablosunda var, POWER'dan bilinçli
      çıkarıldılar (tek "GPU clock limit" satırı) — snapshot'a girsin mi?
@@ -137,7 +147,10 @@ kimliği v2 tamamlandı):
 ## Teknik dersler (tekrar etme)
 
 - TUI'de `setlocale(LC_ALL, "")` sonrası **`setlocale(LC_NUMERIC, "C")`**
-  (tr_TR'de `strtod("59.87")` → `59`). `toupper()` yerine ASCII dönüşümü.
+  (tr_TR'de `strtod("59.87")` → `59`). `LC_CTYPE` hâlâ `tr_TR.UTF-8` kaldığı
+  için ASCII anahtar/değer karşılaştırmalarında `toupper()` yanında
+  `strcasecmp()`/`strncasecmp()` de kullanma (`"Ice"` vs `"ice"` kırılır) —
+  ASCII-özel `ut_ascii_ieq()`/`ut_ascii_ineq()` kullan.
 - `kscreen-doctor`: refresh **tam sayı** (`@60`), exit 0'a güvenme — geri-oku.
   Hyprland 0.55+: `keyword monitor` no-op, `hl.monitor` eval kullan.
 - `amd-pstate`'te her CPU'nun politikası ayrı → cpufreq yazımı `cpu0..cpuN`.
@@ -224,8 +237,8 @@ kimliği v2 tamamlandı):
 
 ```bash
 make && make test && ./build/ctron --doctor && ./build/ctron --status
-make tuitest                     # scripts/tui_smoke.py (canlı makine); 18 akış
-make tuitest-offline             # hermetik sahte sysfs ile 18 akış (donanımsız)
+make tuitest                     # scripts/tui_smoke.py (canlı makine); 18 akış / 81 kontrol
+make tuitest-offline             # hermetik sahte sysfs ile 19 akış / 91 kontrol (donanımsız)
 python3 scripts/tui_smoke.py build/ctron resize hangup   # yalnız adı eşen akışlar
 make comptest                    # bash/zsh/fish tamamlamaları
 make check-version               # sürüm kopyaları eşleşiyor mu

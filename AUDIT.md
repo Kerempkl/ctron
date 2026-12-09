@@ -22,7 +22,7 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
 
 ## A — Bellek güvenliği (buffer/taşma/tanımsız)
 
-- [x] **A1. Heap sızıntısı** — tüm malloc/fopen/popen noktalarında her yolda
+- [~] **A1. Heap sızıntısı** — tüm malloc/fopen/popen noktalarında her yolda
   free/fclose/pclose; realloc yok; poll döngüsünde heap tahsisi yok.
   *Kanıt 11-05: statik 24/24 nokta + yalnız-LSan derlemesi altında
   unit/--doctor/--status/tam TUI smoke sıfır rapor (ASan glibc-2.41
@@ -32,6 +32,10 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   kare-başı disk/RON `malloc`); `panel_profiles.c` önbellekli
   `profile_meta_summary()` kullanıyor; `db_up_cached()` + `is_nixos()`
   önbelleklendi.*
+  *Açık bulgu (2026-12-10, `REVIEW.md §1.2`): `ut_atomic_commit()`
+  (`src/util.c:181`) `(fflush(f)==0) && (fsync(fileno(f))==0) && (fclose(f)==0)`
+  kısa devresi nedeniyle `fflush`/`fsync` hatasında `fclose(f)`'yi atlar
+  (`FILE *`/fd sızıntısı).*
 - [x] **A2. Stack overflow, `off += snprintf` kalıbı** — dönüş değeri
   out[] ötesine taşır, size_t sarar. `profile_set_note`'ta kanıtlanmıştı;
   `note_append` clamp + test ile kapandı (v0.8.1). *Ağaç-geneli yoklama
@@ -82,7 +86,7 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   11-17 FIX LAND: err girişte temizleniyor (cmd_run konvansiyonu) +
   test_daeboard'a guard'lı sözleşme testi. Diğer err sözleşmeleri
   (cmd_run, profile_import, mode_apply) tüm -1 yollarında yazıyor.*
-- [x] **A7. Tamsayı taşması/sarma** — size_t çıkmaları (`len - off`),
+- [~] **A7. Tamsayı taşması/sarma** — size_t çıkmaları (`len - off`),
   mW↔W dönüşümleri, pwm/Hz matematiği, doğrudan `atoi`.
   *Denetim 11-17: 41 atoi noktası sınıflandı — settings.c hepsi
   ut_clamp_i/boolean bağlam; cmds.c hepsi atoi-SONRASI aralık guardı
@@ -101,6 +105,12 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   alanı dürüstçe -1 kalıyor (test: "absurd values stay -1").*
   *- Mini-sertleştirme: settings cpu_mhz_limit'e üst guard (≤10000,
   freq guard ile aynı tavan) — alt guard vardı, üst yoktu.*
+  *- **Açık bulgu (2026-12-10, `REVIEW.md §1.3 & §1.5`):** (1) Root `NOPASSWD`
+  sarmalayıcısı `contrib/ctron-ppt:31-82` baştaki sıfırları temizlemediği
+  için POSIX `$(( v & 255 ))` sekizlik taban hatası verir (`080` canlı
+  kanıtlı çökme; `070` sessizce `56 °C` yazar) ve mW için alt/üst Watt
+  sınırı yoktur (`1..999999 mW`); (2) `ut_read_int()` (`src/util.c:199`)
+  sayı içermeyen sysfs çöpünde `-1` yerine `0` döner (`no_turbo` vb.).*
 - [x] **A8. Format-string zehirlenmesi** — log/printf ilk argümanı daima
   literal olmalı; config/profile/mode isimleri `%s` olarak geçmeli.
   *Denetim 11-17 bulgusuz: ut_log çağrıları tamamen literal (yalnız
@@ -215,11 +225,16 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   `ut_exec_raw` kaldırıldı, `ut_have_cmd`/`nvidia_smi_bin` saf C
   `ut_find_in_path()` kullanıyor, kalan 17 `asusctl`/`busctl` çağrısı
   `ut_exec_argv*`'ye taşındı. `nm`/`strings` ile kanıtlı.*
-- [x] **C7. /tmp ve öngörülebilir yol** — *Denetim 11-17: ctron runtime
+- [~] **C7. /tmp ve öngörülebilir yol** — *Denetim 11-17: ctron runtime
   HİÇ geçici dosya yazmıyor — ut_log ring-only (dosya yok), tüm
   kalıcılık config dizininde (~/.config/ctron, mkdir_p 0755), testler
   mkdtemp kullanıyor. Tek /tmp teması toggle pidfile: O_EXCL+NOFOLLOW
   0600 + lstat sahiplik kapısı (10-26'da kapandı, C3 kapsamı).*
+  *Açık bulgu (2026-12-10, `REVIEW.md §1.6`): `scripts/ctron-toggle.sh`
+  `/tmp` fallback dosyalarında (`STAMP`, `LOG`) UID ayrımı yok, `ctron-toggle.log`
+  sınırsız büyüyor, `#!/bin/sh` içinde `$RANDOM` bashism'i var ve
+  `pgrep -x ctron` başsız `--csv`/`--watch`/`--follow` süreçlerini TUI ile
+  karıştırabiliyor.*
 - [x] **C8. Ortam değişkeni enjeksiyonu** — *Denetim 11-17:
   CTRON_CONFIG bilinçli kullanıcı özelliği; config kökenli komut
   çalıştırma zinciri = modes.ini/.ctr anahtarları → cmd_run (kendi
@@ -349,7 +364,7 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   `ncpile_render(stdn)` + render-sonrası geometri kontrolüyle `poll_ms=2000`
   altında 50–100 ms ve sıfır bayat kare ile kapatıldı) ve
   `flow_terminal_hangup`.*
-- [x] **F4. UTF-8 genişlik/yerel metin** — toupper tr_TR 'i'→'WRiTE' dersi;
+- [~] **F4. UTF-8 genişlik/yerel metin** — toupper tr_TR 'i'→'WRiTE' dersi;
   çok baytlı karakter hücre sınırlarını bölüyor mu; tablo hizası.
   *Denetim 11-17: ağaçta toupper çağrısı YOK — tek eşleşme
   panel_telem_full.c:325'teki NEDEN-kullanılmıyor yorumu (tr_TR
@@ -357,7 +372,12 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   yalnız değer/değişken tarafında; çok bayt genişlik utf_cells-
   farkındalıklı (dt_sep doldurması utf_cells < w-1 koşuluyla); dar
   terminal packed fallback (11. tur). Türkçe oturumda tam smoke geçiyor.*
-- [x] **F5. Girdi uçları** — *Denetim 11-17: tuş tekrarı →
+  *Açık bulgu (2026-12-10, `REVIEW.md §1.1`): `ui_run()` `LC_CTYPE`'ı
+  `tr_TR.UTF-8` bıraktığından glibc `strcasecmp`/`strncasecmp` (`src/`
+  genelinde 124 çağrı) `i`/`I` içeren ASCII anahtarlarda kırılır (canlı
+  kanıt: `strcasecmp("Ice","ice") == -32`, `strcasecmp("QUIET","quiet") == -32`);
+  tümü `ut_ascii_ieq`/`ut_ascii_ineq`'e geçirilmeli.*
+- [~] **F5. Girdi uçları** — *Denetim 11-17: tuş tekrarı →
   KEY_REFRESH_MIN_MS 120 ms hız-limiti (601-623, perf-audit ölçümlü:
   tuş-başına tam refresh yalnız limit dışında; apply/resize/timeout
   her zaman force); girdi batch'lendi (kuyruktaki tuşlar tek
@@ -368,6 +388,9 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   farklı bağlam = tasarım, HELP satırları bağlam başına; smoke
   görünümler/odak/overlay akışlarını kapsıyor. Yeni panel kuralı
   (kısayol tablosu + HELP aynı commit) listede kalır.*
+  *Açık bulgu (2026-12-10, `REVIEW.md §1.4`): `src/ui/ui.c:1701`
+  (`key != '[' && key != ']'`) tüm aktif `tinput_t` metin giriş kutuları
+  dahil `[` ve `]` karakterlerini sessizce yutar.*
 - [x] **F6. Terminal yetenek varsayımları** — *Denetim 11-17:
   notcurses_init NULL → "ctron: failed to initialize notcurses" +
   rc -1 (ui.c:1047-1051, asılma değil temiz çıkış); renk düşüşünü
@@ -403,7 +426,7 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
 
 ## H — CLI/argüman/çoklu-örnek
 
-- [x] **H1. Argüman ayrıştırma uçları** — *Canlı batarya 11-17 (gerçek
+- [~] **H1. Argüman ayrıştırma uçları** — *Canlı batarya 11-17 (gerçek
   ikili, mesaj + rc tablosu): --hz 0/abc → "hz: bad value" rc1; değer
   eksik her bayrak → "needs a value" rc2 (--hz, --config-dir dahil);
   --battery 5 → aralık hatası rc1; --mode nosuch → "no such mode +
@@ -414,6 +437,11 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   wording, ikisi de nonzero); --hz 60 sessiz başarı rc0 (geri okuma
   doğrulaması + test sonrası 165'e geri). Sessiz headless'e düşen
   yok.*
+  *Açık bulgu (2026-12-10, `REVIEW.md §1.5`): `src/cmds.c` içindeki
+  `hz`, `battery`, `nv-boost`, `nv-temp`, `gpu-clock` dalları ham `atoi()`
+  kullandığından `--battery 80abc`, `--hz 60xyz`, `--gpu-clock 1400foo`
+  gibi sondaki çöp karakterler sessizce kabul edilir; `cmd_aura` 3. fazla
+  token'ı yok sayar.*
 - [x] **H2. rc sözleşmesi** — FAILED CLI'da nonzero (fan 7011b56).
   *Yeni komut eklenince kural.*
 - [x] **H3. Borulanmış çıktıda TUI açılmama** — (no-args=kural) piped

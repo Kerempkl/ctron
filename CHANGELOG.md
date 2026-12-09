@@ -18,6 +18,12 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
   - Expanded `scripts/completion_test.py` from 64 to **75 checks** per shell (bash, zsh, fish) covering `--pl`, `--cpu-temp`, `--freq=`, `--battery`, `--nv-boost`, `--nv-temp`, and `--apply-startup --dry-run`.
   - Updated `scripts/tui_smoke.py` to `v0.16.0` (`/run/thermald/` in `sys_path()`, check-count summary, `PPT` → `PL` test labels) and expanded offline Intel Phase B coverage (`hybrid_intel_b` text `--doctor`/`--status`, portable `cpu-temp = off` snapshot preservation, `CVE-2020-8694` note; new `hybrid_intel_i915` sub-flow covering Intel `i915` iGPU detail and `powercap max unavailable` handling) — **19/19 offline (91 checks)** and **18/18 live (81 checks)**.
 
+### Documentation
+- **Full `v0.16.0` critique, doc reorganization & AMD-only core branch note (`REVIEW.md`, `AUDIT.md`, `NEXT.md`, `README.md`, `AGENTS.md`, `HARDWARE.md`, `SECURITY.md`, `HANDOFF.md`, `docs/history/`):**
+  - Archived the completed `v0.9.0` `REVIEW.md` (`docs/history/review-v0.9.0.md`), closed Phase A `docs/intel-problems.md` (`docs/history/intel-problems-2026-12.md`), and `2026-11-17`–`2026-12-07` `HANDOFF.md` sessions (`docs/history/handoff-2026-11-12-07.md`) verbatim with zero data loss.
+  - Replaced root `REVIEW.md` with the `v0.16.0` code-verified critique logging 7 newly discovered P0 bugs/hardening items (`tr_TR.UTF-8` `strcasecmp` ×124, `ut_atomic_commit()` short-circuit `fclose` leak, `contrib/ctron-ppt` octal/watt-bound hardening, `[`/`]` dropped in `tinput_t`, `cmds.c` `atoi` / `ut_read_int` garbage handling, `scripts/ctron-toggle.sh` headless collision + bashism, `srand`/`ctron.desktop` hygiene), updated corresponding `AUDIT.md` entries (`A1`, `A7`, `C7`, `F4`, `F5`, `H1`) to `[~]`, and synced `README.md`, `AGENTS.md`, `HARDWARE.md`, `SECURITY.md`, and `NEXT.md`.
+  - Recorded the user's strategic plan in `REVIEW.md §4` and `NEXT.md` to create a lean **AMD-only, non-telemetry base `ctron` branch** focused on real-hardware verification and core control-center iteration.
+
 ## [0.16.0] — 2026-12-08
 
 ### Added

@@ -1,9 +1,11 @@
 # ctron — Agent Guidelines
 
 Lightweight ASUS laptop control center for Linux. One C binary, one
-dependency (notcurses). Verified on **ASUS TUF A-series** laptops
+dependency (notcurses). Verified live on **ASUS TUF A-series** laptops
 (dual-CCD Ryzen + NVIDIA on Arch-based KDE Wayland, kernels 7.2–7.3
-& 6.18-lts; and single-CCD Ryzen + NVIDIA on NixOS, Hyprland 0.55).
+& 6.18-lts; and single-CCD Ryzen + NVIDIA on NixOS, Hyprland 0.55);
+Intel Core / Core Ultra Phases A+B are implemented and hermetic
+mock-verified (pending real Intel laptop §12 field check).
 
 **Before doing anything, read `HANDOFF.md`** (latest session state) and
 `CHANGELOG.md` (release-level changes; full engineering archive lives in
@@ -68,7 +70,9 @@ contrib/       PKGBUILD, launcher entry, privilege helpers (SECURITY.md 4.6)
 
 1. **LC_NUMERIC stays "C"** after `setlocale(LC_ALL, "")` in the TUI.
    On tr_TR, `strtod("59.87")` returns 59 and refresh lists corrupt
-   (ghost 59/164 Hz, FAILED writes). Symptom seen 2026-09-21.
+   (ghost 59/164 Hz, FAILED writes). Symptom seen 2026-09-21. Also keep
+   ASCII key/value folding locale-independent (`ut_ascii_ieq` / ASCII
+   helpers, never `toupper()` or `strcasecmp()` under `tr_TR` `LC_CTYPE`).
 2. **No writes from poll loops.** Every write is a user action through
    `control.c`'s chain: asusctl → direct sysfs → `sudo -n` (clean error,
    never a prompt/hang).
@@ -126,7 +130,10 @@ inside `notcurses_init` — that is the test harness's fault, not ctron's.
 
 ## Scope decisions
 
-- TUF + Ryzen + NVIDIA only; no device-plugin framework.
+- ASUS TUF + AMD Ryzen (live-verified) / Intel Core & Core Ultra (mock-verified)
+  + NVIDIA; no device-plugin framework.
+- Planned lean base branch: AMD-only without `5 Telemetry` for focused
+  live-hardware verification & core iteration (see `REVIEW.md §4` and `NEXT.md`).
 - Out of scope (parked): Waybar sync, MUX/dGPU switch,
   `throttle_thermal_policy` (overlaps platform profiles).
 - Hyprland backend open items live in `README.md` ("Display backends" →

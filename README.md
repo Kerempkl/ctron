@@ -12,6 +12,7 @@
   <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
   <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20ASUS%20TUF-555?style=flat-square">
+  <img alt="cpu" src="https://img.shields.io/badge/cpu-AMD%20Ryzen%20%C2%B7%20Intel%20Core-1f6feb?style=flat-square">
 </p>
 
 <p>
@@ -58,7 +59,7 @@ Most laptop control centers run a persistent GUI/daemon stack or wrap shell pipe
 | **Display & Battery** | Compositor refresh-rate switching (`KDE Plasma Wayland` & `Hyprland`, read-back verified), panel overdrive (`panel_od`), battery charge limit (`20–100%`), one-shot charge-to-100% (`--battery-oneshot`). |
 | **Lighting** | Keyboard backlight (`off` / `low` / `med` / `high`), single-zone AURA effects, preset colors and custom 6-digit hex codes (strictly filtered to effects the keyboard actually advertises via `asusd`), optional `daeboard` LED daemon start/stop/reload and interactive key-binds editor (`b`). |
 | **Snapshots & Modes** | Hardware snapshots (`profiles/*.ctr`), saved fan curves (`fan_curves/*.fc`), and shortcut bundles (`modes.ini`). Supports `group/name` folders, `# note:` annotations, `# topo:` CPU topology fingerprints, partial/selective fields (`— (skip)`), live diff badges (`≡ live` / `Δ N`), strict pre-apply validation before touching hardware, `--dry-run` preview, and an optional **Boot snapshot** (`--apply-startup`). |
-| **Telemetry** | Read-only 8-section live dashboard (CPU, GPU, iGPU, RAM, Storage, Network, Fans, Power) with zone coloring, per-section detail pages (`now / min / avg / max` over rolling 60 s or since-reset, per-physical-core live util% & clock grid, PSI stalls, VRAM/pstate/throttle info, NVMe & RAM module temps, Wi-Fi signal, USB-C PD draw), plus headless `--status [--json]`, `--watch`, `--csv`, and `--doctor [--json]`. |
+| **Telemetry** | Read-only 8-section live dashboard (CPU, GPU, iGPU, RAM, Storage, Network, Thermal, Power) with zone coloring, per-section detail pages (`now / min / avg / max` over rolling 60 s or since-reset, per-physical-core live util% & clock grid, PSI stalls, VRAM/pstate/throttle info, NVMe & RAM module temps, Wi-Fi signal, USB-C PD draw), plus headless `--status [--json]`, `--watch`, `--csv`, and `--doctor [--json]`. |
 | **Terminal UX** | Responsive layout with a slim 22-col left navigation + live summary rail (auto-collapsing to inline top tabs below 96 columns), 5 themes (`Native` preserving terminal transparency, `Slate`, `Gruvbox`, `Mono`, `Light`), configurable startup view, mouse click support, instant flicker-free live resize, single-instance lock, and a 24-entry in-TUI Event Log (`L`). |
 
 ---
@@ -113,7 +114,7 @@ Splits the left pane into **Snapshots** (`profiles/*.ctr`) on top and **Saved Fa
 
 ### 5 · Telemetry (`t`)
 
-Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-section read-only telemetry dashboard**: `CPU`, `GPU`, `iGPU`, `RAM`, `STORAGE`, `NET`, `FAN`, and `POWER`, all zone-colored in real time.
+Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-section read-only telemetry dashboard**: `CPU`, `GPU`, `iGPU`, `RAM`, `STORAGE`, `NET`, `THERMAL`, and `POWER`, all zone-colored in real time.
 
 - Walk the grid with `h`/`j`/`k`/`l` and press `Enter` to open a section's **detail page** (`1`–`8` jump directly between sections, `h`/`l` step prev/next, `Esc` returns to the grid).
 - Detail pages show `now / min / avg / max` tables alongside fresh hardware context (PL/EPP, per-core ceilings, GPU pstate/VRAM/throttle reasons, battery health, load 1/5/15 min, mount usage, Wi-Fi signal). The CPU detail page includes a live per-physical-core utilization & clock grid (SMT merged) plus `busiest` and `avg` series.
@@ -259,7 +260,7 @@ ctron --csv session.csv            # append telemetry rows to CSV (Ctrl-C stops)
 ctron --profile balanced --epp balance_performance
 ctron --pl Q45                     # quick presets: Q45 (45/55[/55]), B60 (60/75[/75]), P80 (80/80[/80])
 ctron --pl 45,55,65 --dry-run      # validate custom PL1,PL2[,PL3] (W) without writing
-ctron --cpu-temp 85                # CPU thermal ceiling (60..95 °C, or off = 95 °C)
+ctron --cpu-temp 85                # CPU thermal ceiling (AMD 60..95 °C, Intel TCC; off = max)
 ctron --freq group ccd1 3500       # cap a core group (ccd0/ccd1, zen/zenc, p/e/lpe, or 0..N; or: --freq core 4 5386)
 ctron --gpu-clock 1400             # lock NVIDIA core clock (or: reset)
 
@@ -564,7 +565,7 @@ scripts/        live & offline PTY TUI smoke harness, completion tests, consiste
 ```bash
 make                  # zero-warning build (-Wall -Wextra)
 make test             # 6 unit & end-to-end mock-sysfs test suites (no hardware needed)
-make tuitest-offline  # hermetic offline TUI PTY smoke test (18 flows / 76 checks, mock sysfs)
+make tuitest-offline  # hermetic offline TUI PTY smoke test (19 flows / 91 checks, mock sysfs)
 make tuitest          # live-machine TUI PTY smoke test
 make comptest         # bash, zsh & fish completion regression suite
 make check-version    # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG

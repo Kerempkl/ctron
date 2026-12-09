@@ -20,7 +20,7 @@ ctron depends on four separate layers, so hardware support is
 | Device class | Expected | Why |
 |---|---|---|
 | ASUS TUF A-series (dual-CCD Ryzen + NVIDIA, Arch-based) | ✅ Full — verified on kernels **7.2**, **7.3** and **6.18-lts** | Everything present: armoury limits, fan curves, EPP, k10temp, nvidia-smi, `sudo -n`. On 6.18.52-cachyos-lts (2026-09-28) re-verified end to end: build 0 warnings, `make test` + `make tuitest` green, live status full (amd-pstate ceiling 5353/5386 MHz, custom-curve hwmon, fan write verify, KDE Hz). On 7.3.1-cachyos (2026-11-19) re-verified: build 0 warnings, `make test` + `make tuitest` green, live status + doctor full. One quirk: the Quiet platform profile pins the cpuinfo ceiling to 2401 MHz (kernel behaviour, not a ctron bug). |
-| ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Full, two exceptions — verified | No `asus-armoury` → PPT limits fall back to the generic 90/120/120 W ceiling and PPT reads go stale (`--` often); the rest behaves identically. |
+| ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Full, two exceptions — verified | No `asus-armoury` → PPT limits fall back to the generic 120/135/150 W ceiling and PPT reads go stale (`--` often); the rest behaves identically. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, current kernel) | 🟡 Expected to work — untested | Same ASUS WMI stack; scope is TUF, but the software layer is identical. |
 | ASUS + Intel CPU (TUF F15, F16, Dash F15, Core & Core Ultra) | 🟡 Full feature set implemented — hermetic mock-verified; live Intel laptop field check pending | Fan curves, platform profile, panel OD, keyboard and 2-limit `asus-armoury` come from ASUS WMI. CPU side uses mainline `coretemp` (Package + per-core via `core_id` + `TjMax`), `intel_pstate/no_turbo` boost, EPP (`default` + governor unlock), unified hybrid `P`/`E`/`LP-E` ceilings, `intel-rapl` powercap PL1/PL2 (MSR + MMIO dual-domain read-back & `thermald` detection), opt-in `energy_uj` watts (`0400` CVE-2020-8694 compliant), mainline `TCC Offset` `--cpu-temp` (no raw `/dev/cpu/*/msr`), and `i915`/`xe` iGPU GT clock. Verified across Raptor Lake (`6P+8E`) and Core Ultra (`6P+8E+2L`) `CTRON_SYSFS_ROOT` mocks; awaiting §12 real-machine field confirmation. |
 | ASUS iGPU-only (Vivobook / Zenbook, no dGPU) | 🟡 Narrowed | NV boost/temp `--`, GPU temp `--`, panel OD missing on most models; custom fan-curve WMI absent on many Vivobooks. What remains: EPP, frequency limit, battery limit, platform profile (if present). |
@@ -140,10 +140,10 @@ Notes:
   cross-CCD latency) is a sensible gaming configuration, but
   scripting runtime offlining is NOT a substitute — a BIOS change +
   reboot is required. Snapshots (`.ctr`) store CPU ceilings in three
-  tiers (`freq`, `freq = ccd <n>`, physical-core `freq = core <cpu-id>`)
-  with a `# topo: <t>/<c>/<ccd0+ccd1>` header: aggregate and `ccd` rules
+  tiers (`freq`, `freq = group <tok>`, physical-core `freq = core <cpu-id>`)
+  with a `# topo: <t>/<c>/<groups>` header: aggregate and `group` rules
   carry across symmetric/asymmetric BIOS core trims (`8+8` → `6+6`,
-  `6+4`, `5+5`), while `8+0` rejects an absent `ccd 1` and `# topo:`
+  `6+4`, `5+5`), while `8+0` rejects an absent `ccd1` and `# topo:`
   rejects shifted per-core IDs before any write begins.
 
 - **Telemetry sensor map (the 't' screen)** — every source is
@@ -290,7 +290,7 @@ değil, satır satır** belirlenir:
 | Cihaz sınıfı | Beklenen durum | Neden |
 |---|---|---|
 | ASUS TUF A-series (dual-CCD Ryzen + NVIDIA, Arch-based) | ✅ Tam — **7.2**, **7.3** ve **6.18-lts** kernel'lerde doğrulandı | Her şey var: armoury limitleri, fan eğrileri, EPP, k10temp, nvidia-smi, `sudo -n`. 6.18.52-cachyos-lts üzerinde (2026-09-28) uçtan uca yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum tam (amd-pstate tavanı 5353/5386 MHz, custom-curve hwmon, fan yazma doğrulaması, KDE Hz). 7.3.1-cachyos üzerinde (2026-11-19) yeniden doğrulandı: derleme 0 uyarı, `make test` + `make tuitest` yeşil, canlı durum + doctor tam. Tek tuhaflık: Quiet platform profili cpuinfo tavanını 2401 MHz'e kilitliyor (kernel davranışı, ctron hatası değil). |
-| ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Tam, iki istisna — doğrulandı | `asus-armoury` yok → PPT limitleri jenerik 90/120/120 W tavana düşer, PPT okuması sık bayatlar (`--`); geri kalanı birebir aynı çalışır. |
+| ASUS TUF A-series (single-CCD Ryzen + NVIDIA, NixOS, Hyprland 0.55) | ✅ Tam, iki istisna — doğrulandı | `asus-armoury` yok → PPT limitleri jenerik 120/135/150 W tavana düşer, PPT okuması sık bayatlar (`--`); geri kalanı birebir aynı çalışır. |
 | ASUS ROG / Zephyrus (AMD + NVIDIA, güncel kernel) | 🟡 Çalışması beklenir — test edilmedi | Aynı ASUS WMI yığını; kapsam TUF ama yazılım katmanı birebir aynı. |
 | ASUS + Intel CPU (TUF F15, F16, Dash F15, Core & Core Ultra) | 🟡 Tam özellik seti uygulandı — hermetik mock doğrulamalı; gerçek Intel laptop saha kontrolü bekliyor | Fan eğrileri, platform profili, panel OD, klavye ve 2-limit `asus-armoury` ASUS WMI'den gelir. CPU tarafında mainline `coretemp` (Paket + `core_id` per-core + `TjMax`), `intel_pstate/no_turbo` boost, EPP (`default` + governor kilidi açma), birleşik hibrit `P`/`E`/`LP-E` tavanları, `intel-rapl` powercap PL1/PL2 (MSR + MMIO ikili geri okuma & `thermald` uyarısı), opt-in `energy_uj` watt telemetrisi (`0400` CVE-2020-8694 uyumlu), mainline `TCC Offset` `--cpu-temp` (ham `/dev/cpu/*/msr` yok) ve `i915`/`xe` iGPU GT saati çalışır. Raptor Lake (`6P+8E`) ve Core Ultra (`6P+8E+2L`) `CTRON_SYSFS_ROOT` mock'larında doğrulandı; §12 gerçek makine saha doğrulaması bekleniyor. |
 | ASUS iGPU-only (Vivobook / Zenbook, dGPU'suz) | 🟡 Daraltılmış | NV boost/sıcaklık `--`, GPU sıcaklığı `--`, panel OD çoğu modelde yok; çok sayıda Vivobook'ta fan eğrisi WMI'sı hiç yok. Kalan: EPP, frekans limiti, batarya limiti, (varsa) platform profili. |
@@ -408,10 +408,10 @@ Notlar:
   (CCD'ler arası gecikme yok) oyun için makul bir yapı; runtime
   offline betiklemek yerine geçmez — BIOS değişikliği + reboot
   gerekir. Snapshot'lar (`.ctr`) CPU tavanlarını üç katmanda saklar
-  (`freq`, `freq = ccd <n>`, fiziksel çekirdek `freq = core <cpu-id>`)
-  ve `# topo: <t>/<c>/<ccd0+ccd1>` başlığı yazar: toplu ve `ccd`
+  (`freq`, `freq = group <tok>`, fiziksel çekirdek `freq = core <cpu-id>`)
+  ve `# topo: <t>/<c>/<groups>` başlığı yazar: toplu ve `group`
   kuralları simetrik/asimetrik BIOS çekirdek kırpmalarında (`8+8` →
-  `6+6`, `6+4`, `5+5`) doğrudan çalışırken, `8+0` olmayan `ccd 1`'i ve
+  `6+6`, `6+4`, `5+5`) doğrudan çalışırken, `8+0` olmayan `ccd1`'i ve
   `# topo:` kaymış per-core ID'leri yazım başlamadan reddeder.
 - **Telemetri sensör haritası ('t' ekranı)** — nvidia-smi
   dışında (tek sorgu, 2 sn önbellek) her kaynak salt-okunur

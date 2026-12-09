@@ -88,7 +88,8 @@ Other privileged operations:
   that would not round-trip (file >4 KB, line >511 B) is now REFUSED with the
   file left byte-identical instead of silently shortened.
 - **Offline mock root (`CTRON_SYSFS_ROOT`):** Setting `CTRON_SYSFS_ROOT` to an
-  absolute path redirects `/sys/`, `/proc/` and `/etc/asusd/` accesses under
+  absolute path redirects `/sys/`, `/proc/`, `/etc/asusd/` and `/run/thermald/`
+  accesses under
   that directory (`ut_sys_path()`, with `ut_sys_unroot()` keeping cached
   device paths canonical `"/sys/..."`) for hermetic unit and offline TUI smoke
   tests. Whenever `CTRON_SYSFS_ROOT` is set, `ut_sudo_fallback_allowed()` is
@@ -288,11 +289,14 @@ installed + allowed wrapper means ryzenadj is never invoked directly
 by ctron. A missing wrapper or a denied sudo rule falls through to
 the direct candidates (§4.1) — no configuration needed.
 
-`contrib/ctron-ppt` is this wrapper as a file. It is stricter than the
-snippet: exactly three positive decimal integers of at most six digits,
-nothing else, and it names ryzenadj by absolute path in one `RYZENADJ=`
-line at the top (Arch and CachyOS: `/usr/bin/ryzenadj`; elsewhere put
-the literal path there — it does not search `PATH`). Install it with
+`contrib/ctron-ppt` is this wrapper as a file. It accepts either three
+positive decimal integers (`<SPL mW> <SPPT mW> <FPPT mW>`, at most six
+digits) or `tctl <60..95>`, writes natively through `/sys/kernel/ryzen_smu_drv`
+on supported silicon, and falls back to `ryzenadj` named by absolute path
+in one `RYZENADJ=` line at the top (Arch and CachyOS: `/usr/bin/ryzenadj`;
+elsewhere put the literal path there — it does not search `PATH`). *(Open
+hardening tracked in `REVIEW.md §1.3`: reject leading-zero octal inputs
+and enforce realistic min/max watt bounds on mW arguments.)* Install it with
 
 ```sh
 sudo install -o root -g root -m 0755 contrib/ctron-ppt /usr/local/bin/ctron-ppt
