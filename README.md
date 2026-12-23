@@ -12,7 +12,7 @@
   <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
   <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">
   <img alt="platform" src="https://img.shields.io/badge/platform-Linux%20%C2%B7%20ASUS%20TUF-555?style=flat-square">
-  <img alt="cpu" src="https://img.shields.io/badge/cpu-AMD%20Ryzen%20%C2%B7%20Intel%20Core-1f6feb?style=flat-square">
+  <img alt="cpu" src="https://img.shields.io/badge/cpu-AMD%20Ryzen%20%C2%B7%20Intel%20Core%20(unverified)-1f6feb?style=flat-square">
 </p>
 
 <p>
@@ -30,6 +30,9 @@
 ---
 
 **No arguments** opens the fullscreen terminal interface in your current terminal. **Any argument** runs headless: applies the command, verifies the result, prints output, and exits. Script- and SSH-friendly — piped output never opens the TUI.
+
+> [!NOTE]
+> **Intel CPU support is not yet verified on real hardware.** `ctron` is live-verified on **AMD Ryzen + NVIDIA** ASUS TUF laptops. Intel Core / Core Ultra support (`coretemp`, `intel_pstate`, hybrid `P`/`E`/`LP-E`, `intel-rapl`, `TCC Offset`, `i915`/`xe`) is implemented and tested only against hermetic sysfs mocks (`CTRON_SYSFS_ROOT`) — if you test on a physical Intel ASUS laptop, opening a *Hardware report* issue with `ctron --doctor` output is very welcome.
 
 <p align="center">
   <img src="docs/tui-fan.png" alt="ctron TUI — interactive 8-point fan curve editor and live summary rail">
@@ -453,7 +456,7 @@ Support is **row-by-row, not all-or-nothing** — missing interfaces disable cle
 | --- | --- | --- | --- |
 | **Laptop** | ASUS TUF A-series *(AMD + NVIDIA)* | ASUS ROG / Zephyrus *(untested)* · Vivobook / Zenbook *(subset)* | Non-ASUS laptops *(no ASUS WMI stack)* |
 | **OS / Kernel** | Linux — Arch / CachyOS, NixOS *(kernels `6.18-lts`, `7.2–7.3`)* | Fedora, Debian / Ubuntu, other Linux *(kernel ≥ 6.2)* | Windows · macOS · Linux ≲ 6.1 *(missing WMI/EPP nodes)* |
-| **CPU** | AMD Ryzen *(`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `ryzenadj`, dual-CCD & hybrid Zen/Zen-c)* | Intel Core & Core Ultra *(Phase A+B complete, mock-verified; live laptop field check pending: `coretemp` pkg+per-core+`TjMax`, `intel_pstate/no_turbo`, EPP, hybrid `P`/`E`/`LP-E`, 2-limit `asus-armoury` & `intel-rapl` MSR+MMIO + `thermald` check, opt-in `energy_uj`, mainline `TCC Offset`)* | Non-x86 / ARM *(no ASUS WMI or SMU)* |
+| **CPU** | AMD Ryzen *(`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `ryzenadj`, dual-CCD & hybrid Zen/Zen-c)* | Intel Core & Core Ultra *(**unverified on real hardware** — Phase A+B implemented and mock-verified only: `coretemp` pkg+per-core+`TjMax`, `intel_pstate/no_turbo`, EPP, hybrid `P`/`E`/`LP-E`, 2-limit `asus-armoury` & `intel-rapl` MSR+MMIO + `thermald` check, opt-in `energy_uj`, mainline `TCC Offset`)* | Non-x86 / ARM *(no ASUS WMI or SMU)* |
 | **GPU** | NVIDIA dGPU *(`nvidia-smi` + clock lock)* · AMD iGPU *(`amdgpu`)* | Intel iGPU *(`i915` / `xe` GT clock, mock-verified)* · iGPU-only *(NVIDIA rows greyed out cleanly)* | AMD / Intel dGPU clock & boost control |
 | **Desktop / Hz** | KDE Plasma Wayland · Hyprland `0.55+` | GNOME · Sway / wlroots · X11 *(everything except Hz)* | GNOME / X11 / `wlr-randr` Hz switching |
 
