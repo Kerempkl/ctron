@@ -31,32 +31,41 @@ audit state lives in `AUDIT.md`. Append to `HANDOFF.md` (signed) and
 ## Architecture map
 
 ```
-src/main.c     CLI parsing; any arg = headless, none = TUI (the version
-               itself lives in VERSION and arrives via the Makefile)
+src/main.c     CLI parsing & subcommands; any arg = headless, none = TUI
+               (version lives in VERSION and arrives via the Makefile);
+               cli_status.c = --status/--doctor/--watch/--csv + JSON helpers
 src/util.c     sysfs/exec/log/atomic-write helpers; ut_sys_path /
                ut_sys_unroot (CTRON_SYSFS_ROOT mock-root shield);
                ut_priv_write / ut_write_via_argv = the write doors (argv)
-src/hw*.c      read layer split across four units (zero mutable statics):
+src/hw*.c      read layer split across five units (zero mutable statics):
                hw.c (init/live/paths/topology/cpufreq/fan), hw_parse.c
-               (pure unit-tested parsers & topology math), hw_sensors.c
-               (hw_refresh_fast, GPU/SMU/telemetry extras; gpu_metrics
-               retired), hw_asusd.c (asusd D-Bus/RON: TUF aura & auto-profile)
-src/control.c  write layer (asusctl -> direct sysfs -> sudo -n)
+               (pure unit-tested sensor/telemetry parsers), hw_topo.c
+               (CPU list, boost, hybrid core classification & v3 topology),
+               hw_sensors.c (hw_refresh_fast, GPU/SMU/telemetry extras),
+               hw_asusd.c (asusd D-Bus/RON: TUF aura & auto-profile)
+src/control*.c write layer split across three units (asusctl -> direct sysfs
+               -> sudo -n): control.c (platform/cpufreq/EPP/boost),
+               control_power.c (PL1-3/SMU/RAPL/TCC/Tctl/nv/battery/panel-OD),
+               control_periph.c (GPU clock lock, display Hz, kbd/aura, fans)
 src/cmds.c     key/value command table shared by CLI, modes and .ctr profiles
 src/fan.c      8-point fan curve model + asusd RON preset parser (unit-tested)
 src/modes.c    user shortcut bundles (~/.config/ctron/modes.ini)
-src/profile.c  .ctr snapshots (free-form names, metadata, live diff,
-               CPU-ceiling rules)
+src/profile*.c .ctr snapshots & .fc saved fan curves split across three units:
+               profile.c (export/validation/import), profile_meta.c
+               (delete/rename/note/meta parse/live diff), profile_fcurve.c (.fc)
 src/settings.c prefs + hardware persistence (~/.config/ctron/settings.ini)
 src/telem.c    pure sample rings + window/since-reset stats (unit-tested)
 src/daeboard.c optional LED daemon client (AF_UNIX seqpacket socket)
 src/display/   compositor backends behind display_ops_t (kde done,
                hyprland handoff); add one = one file + registry line
-src/ui/        Konsept C layout + views; panel_telem_full.c = 5 Telemetry view
-               (SECTIONS[] registry: section add/move = one line there);
-               editor_corefreq.c = the CORE LIMITS grid, shared by 1 Power
-               (stages writes) and the 4 Snapshots editor (edits the .ctr
-               only, through its own prof_cf_staged[] pool)
+src/ui/        Konsept C layout + modular views: ui.c (layout/chrome/loop),
+               panel_workspace.c (router) + panel_power.c (1 Power) +
+               panel_system.c (3 Display & Light); panel_profiles.c +
+               panel_profiles_{edit,fcurve,draw}.c (4 Snapshots & .fc);
+               panel_telem_full.c (SECTIONS[] registry/overview/poll) +
+               panel_telem_{cpu,gpu,sys}.c (5 Telemetry detail pages);
+               editor_corefreq.c = CORE LIMITS grid shared by 1 Power and
+               4 Snapshots (through prof_cf_staged[])
 tests/         make test (6 suites: test_core runner + fan, util_config,
                hw_parse, snapshots, sysfs_mock); scripts/tui_smoke.py =
                make tuitest (live) / make tuitest-offline (mock sysfs)

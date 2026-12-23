@@ -32,6 +32,7 @@ make tuitest-offline # hermetic offline TUI smoke test (mock sysfs, CI-ready)
 make comptest        # shell completion regression test (bash, zsh, fish)
 make check-help      # the README flag block is the real `ctron --help`
 make check-version   # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
+HARDEN=1 make check-security # zero shell/static, ELF mitigations, ctron-ppt & symlink guards
 ```
 
 More thorough, before a release or after a risky change:
@@ -41,9 +42,10 @@ make HARDEN=1 LTO=1          # exploit mitigations and link-time optimisation
 make CC=clang                # a second compiler
 CFLAGS="-O1 -g -fsanitize=undefined,leak -fno-sanitize-recover=all" \
 LDFLAGS="-fsanitize=undefined,leak" make test
-for f in src/*.c src/ui/*.c src/display/*.c; do
-  clang --analyze -std=c11 -Isrc -D_GNU_SOURCE -o /dev/null "$f"
-done                         # static analysis
+NC_CFLAGS=$(pkg-config --cflags notcurses)
+clang --analyze -Xanalyzer -analyzer-output=text -Xanalyzer -analyzer-werror \
+      -Werror -Wall -Wextra -std=c11 -Isrc -D_GNU_SOURCE $NC_CFLAGS \
+      src/*.c src/ui/*.c src/display/*.c && rm -f *.plist  # static analysis
 ```
 
 Pass build flags through the environment, as above. `make CFLAGS=...`
@@ -68,7 +70,7 @@ CTRON_CONFIG=$(mktemp -d) ctron --status   # a throwaway config directory
 ## Working on the code
 
 - **No writes from the poll loop.** Every write is a user action and
-  goes through `control.c`: asusctl, direct sysfs, `sudo -n`.
+  goes through `src/control*.c`: asusctl, direct sysfs, `sudo -n`.
 - **Honest reads.** Unknown is `--`. Never a plausible fallback.
 - **Verify writes by reading back.** `kscreen-doctor`, Hyprland's
   `keyword monitor`, `asusctl aura effect` and `asusctl fan-curve` all
@@ -130,7 +132,8 @@ part does not.
 
 One file plus one registry line: `src/display/` holds the compositor
 backends behind `display_ops_t`. Sensors are read in `src/hw.c` and
-`src/hw_sensors.c` (with pure unit-tested parsers in `src/hw_parse.c`); a new
+`src/hw_sensors.c` (with pure unit-tested parsers in `src/hw_parse.c` and
+`src/hw_topo.c`); a new
 telemetry series is an entry in the `TELEM_SERIES` table and one in the
 `SECTIONS[]` registry of `src/ui/panel_telem_full.c`. In both cases the
 rule from above applies: read what the hardware really reports, and

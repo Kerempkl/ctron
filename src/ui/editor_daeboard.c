@@ -777,6 +777,11 @@ void editor_daeboard_close(void)
 	g_ui.db_overlay = false;
 }
 
+bool editor_daeboard_typing(void)
+{
+	return focus == 3;
+}
+
 static void step_label(const char *slot, char *label, int ln, char *value, int vn, char *hex)
 {
 	int op = op_index(slot);

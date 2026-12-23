@@ -7,7 +7,7 @@
 *One C11 binary · One dependency ([notcurses](https://github.com/dankamongmen/notcurses)) · No background daemon · Fullscreen TUI & headless CLI*
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-v0.16.0-0072c6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.16.1-0072c6?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-0072c6?style=flat-square">
   <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
   <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">
@@ -280,21 +280,6 @@ ctron snapshot apply gaming --dry-run
 ctron fancurve list                # list reusable saved curves (fan_curves/*.fc)
 ```
 
-### Quick start (Türkçe)
-
-```bash
-ctron                    # tam ekran arayüz (TUI)
-ctron --status           # tüm donanım durumunu yaz, çık (--json destekli)
-ctron --watch            # canlı tek satır telemetri (Ctrl-C durdurur)
-ctron --csv log.csv      # telemetriyi CSV'ye kaydet (dışarıda grafikle)
-ctron --doctor           # bu makinede neler destekleniyor raporu
-ctron --mode turbo       # hazır ayar paketi uygula (modes.ini)
-ctron mode list          # paketleri listele
-ctron snapshot list      # kayıtlı donanım anlık görüntülerini (.ctr) listele
-ctron --profile quiet    # tekil komutlar da doğrudan çalışır
-ctron --battery 80       # pil şarj sınırını %80 yap
-```
-
 ### Config files & formats (`~/.config/ctron/`)
 
 | Path | Purpose |
@@ -425,7 +410,7 @@ Exit codes: 0 ok · 1 runtime/verify error · 2 usage error · 3 permission/sudo
 | Variable | Effect |
 | --- | --- |
 | `CTRON_CONFIG` | Override config directory (also lifts the TUI single-instance lock for side-by-side testing) |
-| `CTRON_SYSFS_ROOT` | Absolute path to a mock `/sys`+`/proc`+`/etc/asusd` tree for hermetic offline testing (hard-disables `sudo -n`, evdev capture, and host daemons) |
+| `CTRON_SYSFS_ROOT` | Absolute path to a mock `/sys`+`/proc`+`/etc/asusd`+`/run/thermald` tree for hermetic offline testing (hard-disables `sudo -n`, evdev capture, and host daemons) |
 | `DISPLAY_BACKEND` | Force a display backend (`kde` or `hyprland`) |
 | `TERMINAL` | Terminal emulator used by `ctron-toggle` (default: `konsole`) |
 | `DAEBOARD_BIN` / `DAEBOARD_SRC` | Override `daeboard` binary or installer source path |
@@ -532,29 +517,31 @@ If the capture dialog ignores the key, inspect its raw code with `sudo evtest /d
 
 ```text
 src/
-  main.c        CLI parser & dispatch; no args = TUI, any arg = headless
-  util.c        sysfs/exec/log/atomic-write helpers, CTRON_SYSFS_ROOT mock shield, argv write doors
-  hw.c          read layer: init, live refresh, device path cache, topology, cpufreq, fans
-  hw_parse.c    pure parsers, classifiers & topology math (zero I/O, unit-tested)
-  hw_sensors.c  fast poll, GPU runtime PM / nvidia-smi cache, SMU & procfs telemetry
-  hw_asusd.c    asusd D-Bus & RON readers (TUF AURA & AC/battery auto-profiles)
-  control.c     write layer (asusctl -> direct sysfs -> sudo -n) with read-back verification
-  cmds.c        shared key/value command table powering CLI flags, modes.ini & .ctr snapshots
-  fan.c         8-point fan curve model & asusd RON preset parser (pure, unit-tested)
-  modes.c       shortcut bundles (~/.config/ctron/modes.ini)
-  profile.c     snapshots (.ctr) & saved fan curves (.fc) with # topo: validation & live diff
-  settings.c    preferences & boot_id-scoped hardware state persistence
-  telem.c       sample rings & rolling/since-reset statistics (pure, unit-tested)
-  tinput.c      cursor-aware single-line text input (pure, unit-tested)
-  daeboard.c    optional LED daemon client (AF_UNIX seqpacket socket)
-  ui/           Konsept C layout engine, 5 workspace views, core-limits/fan/daeboard editors
-  display/      compositor backends (display_kde.c, display_hypr.c)
-VERSION         single source of truth for version (make check-version)
-tests/          6 topic-based unit & mock-sysfs suites (make test)
-man/            ctron(1) manual page
-completions/    bash, zsh & fish completions (never invoke ctron on Tab)
-contrib/        PKGBUILD, desktop entry, systemd oneshot units, tmpfiles/udev/ctron-ppt/sudoers
-scripts/        live & offline PTY TUI smoke harness, completion tests, consistency checks
+  main.c            CLI parser & subcommands; no args = TUI, any arg = headless
+  cli_status.c      --status/--doctor/--watch/--csv & zero-dependency JSON output
+  util.c            sysfs/exec/log/atomic-write helpers, CTRON_SYSFS_ROOT shield, argv write doors
+  hw.c              read layer: init, live refresh, device path cache, topology, cpufreq, fans
+  hw_parse.c        pure sensor & telemetry parsers (zero I/O, unit-tested)
+  hw_topo.c         CPU list, boost, hybrid core classification & v3 topology fingerprints
+  hw_sensors.c      fast poll, GPU runtime PM / nvidia-smi cache, SMU & procfs telemetry
+  hw_asusd.c        asusd D-Bus & RON readers (TUF AURA & AC/battery auto-profiles)
+  control*.c        write layer: control.c (platform/cpufreq), control_power.c (PL/Tctl/TCC/bat), control_periph.c (GPU/Hz/kbd/fan)
+  cmds.c            shared key/value command table powering CLI flags, modes.ini & .ctr snapshots
+  fan.c             8-point fan curve model & asusd RON preset parser (pure, unit-tested)
+  modes.c           shortcut bundles (~/.config/ctron/modes.ini)
+  profile*.c        snapshots (.ctr) & saved fan curves (.fc): profile.c (export/import), profile_meta.c (meta/diff), profile_fcurve.c (.fc)
+  settings.c        preferences & boot_id-scoped hardware state persistence
+  telem.c           sample rings & rolling/since-reset statistics (pure, unit-tested)
+  tinput.c          cursor-aware single-line text input (pure, unit-tested)
+  daeboard.c        optional LED daemon client (AF_UNIX seqpacket socket)
+  ui/               Konsept C layout (ui.c), workspace views (panel_power, panel_system, panel_profiles*, panel_telem_*), editors
+  display/          compositor backends (display_kde.c, display_hypr.c)
+VERSION             single source of truth for version (make check-version)
+tests/              6 topic-based unit & mock-sysfs suites (make test)
+man/                ctron(1) manual page
+completions/        bash, zsh & fish completions (never invoke ctron on Tab)
+contrib/            PKGBUILD, desktop entry, systemd oneshot units, tmpfiles/udev/ctron-ppt/sudoers
+scripts/            live & offline PTY TUI smoke harness, completion/security/consistency checks
 ```
 
 </details>
@@ -568,8 +555,9 @@ make test             # 6 unit & end-to-end mock-sysfs test suites (no hardware 
 make tuitest-offline  # hermetic offline TUI PTY smoke test (19 flows / 91 checks, mock sysfs)
 make tuitest          # live-machine TUI PTY smoke test
 make comptest         # bash, zsh & fish completion regression suite
-make check-version    # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
-make check-help       # README flag block == ctron --help (byte-for-byte)
+make check-version            # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
+make check-help               # README flag block == ctron --help (byte-for-byte)
+HARDEN=1 make check-security  # zero shell/static/strcasecmp symbols, ELF mitigations, wrapper & symlink guards
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for `HARDEN=1 LTO=1`, `CC=clang`, UBSan/LSan, and `clang --analyze` checks.

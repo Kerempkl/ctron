@@ -16,42 +16,14 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.16.0`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.16.1`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
-Ayrıntılı teknik gerekçeler ve kod referansları için bkz. [REVIEW.md](REVIEW.md)
-(`v0.10.0` P0 doğruluk/hata kapanışı, `v0.11.0` CLI/JSON/sıfır-shell,
-`v0.12.0` Konsept C TUI + birleşik kısayol yenilemesi, `v0.13.0` iki panelli
-Snapshot Editor, AURA okuma/doğrulama, Fan Eğrisi altyapısı + Kayıtlı Fan
-Eğrileri, dürüst PPT/revert + `Boot snapshot`, `v0.14.0` paketleme ve
-`v0.15.0` SMU yazma arka ucu + telemetri genişlemesi + Snapshot çekirdek-
-kimliği v2 tamamlandı):
+Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.16.1`, Intel Faz A+B, güvenlik sertleştirmesi, CI ve modüler bölünme) [CHANGELOG.md](CHANGELOG.md) içindedir; teknik ayrıntılar ve gerekçeler için bkz. [REVIEW.md](REVIEW.md):
 
-- **`v0.14.0` (Paketleme, `udev` Ayrıcalık Azaltma & CLI/Masaüstü Artefaktları) — KESİLDİ:**
-  `Makefile` (`PREFIX`/`DESTDIR`, `LDFLAGS`, `STRIP=0`, `uninstall`, kök
-  `VERSION`, `make check-version`), `man/ctron.1`, bash/zsh/fish tamamlamaları
-  (`make comptest`), `contrib/` (`99-ctron.rules` + `ctron.tmpfiles.conf`,
-  `ctron-ppt`, `sudoers.ctron.example`, `ctron.desktop`, `PKGBUILD`),
-  `CONTRIBUTING.md` + donanım raporu şablonu. Kalan saha kalemleri aşağıda
-  ("Açık saha" 8–10).
-- **`v0.15.0` (SMU Yazma Arka Ucu, Telemetri Genişlemesi & Snapshot Çekirdek-Kimliği v2) — KESİLDİ:**
-  Native `ryzen_smu` MP1 PPT/`Tctl` yazmaları + canlı `pm_table` geri okuma +
-  `--cpu-temp` (`60..95`), `Tccd1`/`Tccd2` serileri + per-core T°/W/V telemetri
-  + CCD tablolu `5 Telemetry` CPU detayı; snapshot tarafında 3 katmanlı
-  `.ctr` `freq` modeli (aggregate → `ccd` → `core`) + `# topo:` parmak izi +
-  strict apply-öncesi doğrulama (`docs/design-snapshot-topology-v2.md`;
-  ayrıntılar `CHANGELOG.md` `[0.15.0]`).
-- **`v0.16.0` (Intel CPU Faz A+B, Birleşik Hibrit Topoloji, Telemetri Yenilemesi & Offline Test Kalkanı) — KESİLDİ:**
-  - **Offline test kalkanı & modüler okuma katmanı (Faz 2A + 2B):** `src/hw.c` 4-birimli bölünme (`hw.c`, `hw_parse.c`, `hw_sensors.c`, `hw_asusd.c`) + sıfır gizli `static` önbellek (`hw_state_t`, `ac21c81`); `CTRON_SYSFS_ROOT` hermetik sahte `/sys`+`/proc`+`/etc/asusd`+`/run/thermald` kalkanı + `scripts/tui_smoke.py --offline` (`make tuitest-offline`, 19 akış / 84 kontrol) + 6 suite'e bölünmüş `tests/`.
-  - **Telemetri yenilemesi:** `5 Telemetry` CPU/GPU/iGPU/RAM/STORAGE/NET/THERMAL 7/POWER 8 tam yenilemesi, `CPU POWER` + `IOD / SOC` ayrımı, 3-kademeli `nvidia-smi` merdiveni, Raphael/Dragon Range `65.5 W` wraparound koruması (`hw_apu_ppt_mw()`) ve çevrimdışı USB-C PD düzeltmesi.
-  - **Intel CPU & Birleşik Hibrit Topoloji — Faz A + Faz B** ([docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md)): `coretemp` (`Package id 0` + `core_sysfs_id[]` root'suz per-core + `TjMax`), `intel_pstate/no_turbo`, dürüst `HW_EPP_DEFAULT`/`HW_EPP_UNKNOWN`, birleşik hibrit topoloji (`P`/`E`/`LP-E`, `Zen`/`Zen-c`, `# topo:` v3), 2-limit `asus-armoury`, `HW_PL_INTEL_RAPL` (MSR+MMIO çift doğrulama, nominal TDP koruması, sıfır-fork `thermald`), CVE-2020-8694 uyumlu `energy_uj` watt telemetrisi (`rapl_energy_denied[3]`), mainline `TCC Offset` `--cpu-temp` (dinamik aralık, çift geri okuma, taşınabilir `.ctr` `cpu-temp = off`), PCI `0x8086` `i915`/`xe` iGPU GT saati, en az yetkili `contrib/` kuralları ve kırıcı temiz yeniden adlandırmalar (`--pl`, `--freq group`, vendor-bağımsız JSON/CSV).
-  - *(Fiziksel Intel ASUS laptop §12 saha doğrulaması aşağıda açık.)*
-- **`v0.16.1` (Hata & Güvenlik Kapanışı + CI/CD — SIRADA):**
-  - 2026-12-10 kod incelemesinde yakalanan 7 açık bulgunun kapanışı ([REVIEW.md](REVIEW.md) §1.1–§1.7): `tr_TR.UTF-8` yerelde kırılan `124` `strcasecmp`/`strncasecmp` çağrısının `ut_ascii_ieq`/`ut_ascii_ineq`'e geçirilmesi, `ut_atomic_commit()` kısa-devre `fclose(f)` sızıntısı (`src/util.c:181`), root `contrib/ctron-ppt` sekizlik (`080`/`070`) + Watt alt/üst sınırı sertleştirmesi, `src/ui/ui.c:1701` `[`/`]` yutma düzeltmesi (`tinput_t`), `src/cmds.c` sıkı sayı doğrulaması (`atoi` temizliği) + `ut_read_int()` sayı-olmayan çöp koruması, `scripts/ctron-toggle.sh` (pidfile tabanlı TUI hedefleme, `$RANDOM` bashism + `/tmp` UID + log sınırı), `profile_gen_name()` `srand` ve `contrib/ctron.desktop` hijyeni.
-  - `.github/workflows/ci.yml` (`gcc`+`clang`, `HARDEN=1 LTO=1`, UBSan/LSan, `clang --analyze`, `shellcheck`, `make check-version`, `make check-help`, `make comptest`, `make tuitest-offline`).
-- **`v0.17.0` (Modüler Temizlik & Hijyen — Faz 2D):**
-  - Büyük dosyaların bölünmesi (`panel_telem_full.c`, `panel_profiles.c`, `control.c`, `profile.c`), ağır stack frame'lerin küçültülmesi, kalan `static`/ölü kod temizliği (`ut_log_get` re-entrant imza, `utf_cells`, `telem_spark`), salt-config CLI komutlarında erken `hw_init()` kaldırma, `Makefile` `-MMD -MP` otomatik bağımlılıkları, `flake.nix` `make install` uyumu ve `.clang-format`/`.editorconfig` ([REVIEW.md](REVIEW.md) §2).
+- **`v0.17.0` (Kalan Mimari Hijyen — [REVIEW.md](REVIEW.md) §2.2–§2.5):**
+  Ağır stack frame'lerin küçültülmesi, kalan `static`/ölü kod temizliği (`s_smu_tee_dead`, `sysfs_dead_logged`, `ut_log_get` re-entrant imza, `telem_spark`), salt-config CLI komutlarında erken `hw_init()` kaldırma, `Makefile` `-MMD -MP` otomatik bağımlılıkları, `flake.nix` `make install` uyumu ve `.clang-format`/`.editorconfig`.
 
 ## Planlanan çekirdek dal (branch): AMD-only & telemetrisiz temel `ctron`
 
@@ -89,15 +61,13 @@ kimliği v2 tamamlandı):
    için 5 efekt listeliyor: `ctron --doctor` → `aura effects`, çok-efektli
    klavyede `--aura breathe red` geri okuması ve daeboard açıkken aura'nın
    `--` kalması canlı görülmedi.
-6. **Tamamlanan mikro sensör ekleri (`v0.16.0`'da kapandı):**
-   - PD port-başına sözleşme detayı (`pd_online[]`, `pd_mv[]`, `pd_ma[]`, `pd_mw[]`), pil tahmini kalan süre (`hw_bat_eta_min()`) ve NVIDIA `power.max_limit` / `default_limit` `v0.16.0`'da eklendi (`5 Telemetry · GPU / POWER` + `--status [--json]`).
-7. **Aday snapshot alanları (karar kullanıcıda, kod değişikliği yok):**
+6. **Aday snapshot alanları (karar kullanıcıda, kod değişikliği yok):**
    - `nv-boost` / `nv-temp` komut tablosunda var, POWER'dan bilinçli
      çıkarıldılar (tek "GPU clock limit" satırı) — snapshot'a girsin mi?
    - `fan = stock|silent|cool|full` hazır ayarları (eğri satırları zaten
      aynı bilgiyi taşıyor).
    - `battery-oneshot` bir eylem, durum değil — snapshot'a girmez.
-8. **Ayrıcalık azaltma dosyalarının gerçek açılış doğrulaması (root gerekir):**
+7. **Ayrıcalık azaltma dosyalarının gerçek açılış doğrulaması (root gerekir):**
    `contrib/99-ctron.rules` + `ctron.tmpfiles.conf` köksüz doğrulandı
    (`udevadm verify`, canlı ağaca karşı `--dry-run`, sahte kökte gerçek
    `systemd-tmpfiles` ve kuralın yaptığı `--prefix=` çağrıları, `find`
@@ -105,23 +75,17 @@ kimliği v2 tamamlandı):
    çalıştırması ile bir saniyelik zamanlayıcının tetiklenmesi gerçek bir
    açılışta görülmedi. Kurulumdan sonra reboot ve `SECURITY.md` 4.6'daki
    `ls -l` satırları.
-9. **`contrib/PKGBUILD` tag kaynağı — DOĞRULANDI 2026-12-04 (`v0.15.1`):**
-   `git+https://…#tag=v0.15.1` kaynağıyla `makepkg -f` (yalnız derleme,
-   kurulum yok; `build/pkg-tagtest/`) uçtan uca geçti: klon `b202410`
-   (`git describe` = `v0.15.1`), 0 uyarı, `check()` birim testleri paket
-   içinde yeşil, paketlenmiş ikili `0.15.1`, 11 düz metin dosyası + açılmış
-   man sayfası tag'li ağaçla bayt bayt aynı, birimler `/usr/bin/ctron`.
-   Kalan: `namcap` kurulu değil — paket lint edilmedi.
-10. **Nix tarafı (NixOS/Hyprland):** `flake.nix` bu turda yalnız yorumla değişti;
-     `version` satırı artık `make check-version`'da doğrulanıyor (VERSION
-     dosyasını doğrudan okuyan biçim, `nix build` doğrulanmadan denenmedi).
-     Aday: tamamlamaların flake'e bağlanması (`installShellFiles`) ve 4.6'nın
-     Nix karşılığı (`systemd.tmpfiles.rules` + `services.udev.extraRules`).
-11. **GitHub:** `hardware` etiketi (donanım raporu şablonu onu uyguluyor)
-    oluşturulmalı; Release sayfaları açılmadı (tag'ler origin'de, `gh` kurulu
-    değil).
-12. **Intel laptop salt-okunur sysfs yakalama (fırsat çıktıkça):**
-    [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) §10.2'deki
+8. **Paketleme & Nix tarafı:**
+   - Arch `contrib/PKGBUILD`: `makepkg -f` tag doğrulaması geçti, kalan yalnız
+     `namcap` linti (kurulu değil).
+   - NixOS `flake.nix`: `make install` uyumu (man, tamamlamalar via
+     `installShellFiles`, `ctron-toggle`) ve `SECURITY.md` §4.6'nın Nix
+     karşılığı (`systemd.tmpfiles.rules` + `services.udev.extraRules`).
+9. **GitHub:** `hardware` etiketi (donanım raporu şablonu onu uyguluyor)
+   oluşturulmalı; Release sayfaları açılmadı (tag'ler origin'de, `gh` kurulu
+   değil).
+10. **Intel laptop salt-okunur sysfs yakalama (fırsat çıktıkça):**
+    [docs/history/design-intel-hybrid-cpu.md](docs/history/design-intel-hybrid-cpu.md) §10.2'deki
     salt-okunur yakalama komutuyla gerçek bir Intel (mümkünse ASUS TUF F / ROG)
     laptoptan `coretemp`, `intel_pstate`, `cpu_core`/`cpu_atom`, `powercap`,
     `asus-armoury`, `TCC Offset` ve `drm/card*` çıktıları alınıp
@@ -243,6 +207,7 @@ python3 scripts/tui_smoke.py build/ctron resize hangup   # yalnız adı eşen ak
 make comptest                    # bash/zsh/fish tamamlamaları
 make check-version               # sürüm kopyaları eşleşiyor mu
 make check-help                  # README bayrak bloğu == ctron --help
+HARDEN=1 make check-security     # sıfır shell/static, ELF PIE/RELRO/NX/Canary, ctron-ppt/toggle/csv güvenlik kontrolleri
 make install                     # ~/.local/bin/ctron (+ctron-toggle), man, tamamlamalar
 ./build/ctron                    # TUI (argsız); `,` = tercihler, Esc = geri/iptal
 sudo ~/.local/bin/ctron --freq 5386   # frekans tavanını geri aç (gerekirse)

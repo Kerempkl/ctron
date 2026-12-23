@@ -55,9 +55,9 @@ static void read_bat_power(hw_state_t *hw, const char *bat)
     int mag = (int)(uw / 1000LL); /* mW */
     if (mag < 0)
         mag = 0;
-    if (!strcasecmp(hw->bat_status, "Charging"))
+    if (ut_ascii_ieq(hw->bat_status, "Charging"))
         hw->bat_mw = -mag;
-    else if (!strcasecmp(hw->bat_status, "Discharging"))
+    else if (ut_ascii_ieq(hw->bat_status, "Discharging"))
         hw->bat_mw = mag;
     else
         hw->bat_mw = 0;
@@ -379,12 +379,12 @@ static void probe_intel_igpu(hw_state_t *hw)
         char p[360], buf[32] = {0};
         if (ut_path_join(p, sizeof p, canon, "device/vendor") != 0 ||
             ut_read_file(p, buf, sizeof buf) != 0 ||
-            strcasecmp(buf, "0x8086") != 0)
+            !ut_ascii_ieq(buf, "0x8086"))
             continue;
         buf[0] = '\0';
         if (ut_path_join(p, sizeof p, canon, "device/class") != 0 ||
             ut_read_file(p, buf, sizeof buf) != 0 ||
-            strncasecmp(buf, "0x03", 4) != 0)
+            !ut_ascii_ineq(buf, "0x03", 4))
             continue;
 
         /* xe driver (Meteor/Lunar/Arrow Lake & newer): device/tile0/gt0/freq0/act_freq */
@@ -1143,7 +1143,8 @@ static void read_telem_extras(hw_state_t *hw)
                     size_t ml = strlen(mb);
                     while (ml > 0 && (mb[ml - 1] == ' ' || mb[ml - 1] == '\t'))
                         mb[--ml] = '\0';
-                    snprintf(hw->nvme_model[di], sizeof hw->nvme_model[di], "%s", mb);
+                    snprintf(hw->nvme_model[di], sizeof hw->nvme_model[di],
+                             "%.*s", (int)(sizeof hw->nvme_model[di] - 1), mb);
                 }
                 char npat[360], gpat[640];
                 if (ut_path_join(npat, sizeof npat, base, "device/nvme*n*") == 0) {

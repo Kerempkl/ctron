@@ -1080,7 +1080,7 @@ static void check_smu_native_cputemp_and_volt(void)
               hw2.cpu_temp_set_c == 82 && hw2.cpu_temp_lim == -1,
           "settings_load restores same-boot cpu_temp_set_c without faking live");
 
-    /* 5. contrib/ctron-ppt POSIX syntax + input rejection */
+    /* 5. contrib/ctron-ppt POSIX syntax + input rejection (incl. octal & bounds) */
     char out[64];
     CHECK(ut_exec_argv((const char *[]){ "sh", "-n", "contrib/ctron-ppt", NULL },
                        out, sizeof out) == 0,
@@ -1091,9 +1091,21 @@ static void check_smu_native_cputemp_and_volt(void)
                            out, sizeof out) == 2 &&
               ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "tctl", "96", NULL },
                            out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "tctl", "070", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "tctl", "080", NULL },
+                           out, sizeof out) == 2 &&
               ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "0", "50000", "50000", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "1", "50000", "50000", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "045000", "55000", "55000", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "45000", "55000", "999999", NULL },
+                           out, sizeof out) == 2 &&
+              ut_exec_argv((const char *[]){ "sh", "contrib/ctron-ppt", "60000", "50000", "55000", NULL },
                            out, sizeof out) == 2,
-          "contrib/ctron-ppt rejects invalid arguments with exit 2");
+          "contrib/ctron-ppt rejects invalid, octal, out-of-range & non-monotonic args with exit 2");
 
     /* 6. hw_apu_ppt_mw: prefer ryzen_smu SOCKET_POWER over 16-bit-wrapping
      * amdgpu power1_input, falling back honestly when SMU is absent. */
@@ -1339,7 +1351,7 @@ static void check_intel_and_hybrid_parse(void)
     {
         int ids[20], cpu_max[HW_CPU_MAX] = {0};
         const char *sib[20], *l3[20];
-        char sbuf[20][16];
+        char sbuf[20][32];
         for (int i = 0; i < 20; i++) {
             ids[i] = i;
             l3[i] = "0-19";
@@ -1383,7 +1395,7 @@ static void check_intel_and_hybrid_parse(void)
     {
         int ids[22], cpu_max[HW_CPU_MAX] = {0};
         const char *sib[22], *l3[22];
-        char sbuf[22][16];
+        char sbuf[22][32];
         for (int i = 0; i < 22; i++) {
             ids[i] = i;
             if (i < 12) {

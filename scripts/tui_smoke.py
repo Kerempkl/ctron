@@ -1025,13 +1025,13 @@ def flow_snapshots():
             ok("snapshots", "mid-string cursor rename produced tsx2")
             s.key(b"c")
             time.sleep(0.2)
-            s.key(b"n"); s.key(b"1")
+            s.key(b"["); s.key(b"n"); s.key(b"1"); s.key(b"]")
             m = s.mark()
             s.key(b"\r")
-            if not s.wait_for(b"n1", since=m, timeout=6.0):
-                fail("snapshots", "note not shown in footer")
+            if not s.wait_for(b"[n1]", since=m, timeout=6.0):
+                fail("snapshots", "bracketed note [n1] not shown in footer")
                 return
-            ok("snapshots", "note shown in inspector footer")
+            ok("snapshots", "bracketed note [n1] shown in inspector footer")
             # interactive field editor ('e'): step, toggle skip ('x'), save ('w'), Esc back
             m_ed = s.mark()
             s.key(b"e")
@@ -1060,7 +1060,7 @@ def flow_snapshots():
             with open(ctr_path, "r") as cf:
                 cbody = cf.read()
             # line-based: "ac-profile =" must not be mistaken for the skipped row
-            if "\nprofile = " in cbody or "# note: n1" not in cbody:
+            if "\nprofile = " in cbody or "# note: [n1]" not in cbody:
                 fail("snapshots", f"selective save content mismatch: {cbody!r}")
                 return
             ok("snapshots", "'w' saves selective snapshot (skipped field omitted on disk)")
@@ -1149,7 +1149,7 @@ def flow_snapshots():
             ok("snapshots", "v3 group rule + # topo: + watts + cpu-temp + colour saved to .ctr")
             s.key(b"\x1b")         # Esc returns focus to Snapshot list
             time.sleep(0.2)
-            # double-u overwrite from live hardware (preserves note 'n1')
+            # double-u overwrite from live hardware (preserves note '[n1]')
             m_u1 = s.mark()
             s.key(b"u")
             if not s.wait_for(b"overwrite", since=m_u1, timeout=6.0):
@@ -1162,7 +1162,7 @@ def flow_snapshots():
                 return
             with open(ctr_path, "r") as cf:
                 cbody2 = cf.read()
-            if "profile =" not in cbody2 or "# note: n1" not in cbody2:
+            if "profile =" not in cbody2 or "# note: [n1]" not in cbody2:
                 fail("snapshots", "double-u live overwrite did not restore profile or keep note")
                 return
             ok("snapshots", "double-u overwrites from live while preserving note")

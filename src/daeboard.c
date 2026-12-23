@@ -361,7 +361,7 @@ int db_action_in(const char *text, const char *key,
 					kn = (int)sizeof name - 1;
 				memcpy(name, s + 1, (size_t)kn);
 				name[kn] = 0;
-				if (strcasecmp(name, key) == 0)
+				if (ut_ascii_ieq(name, key))
 					in = 1;
 			}
 		} else if (in && strncmp(s, "ctron", 5) == 0 &&

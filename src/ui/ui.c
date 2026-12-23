@@ -721,7 +721,7 @@ static void draw_rail(struct ncplane *n, const rect_t *r)
             ncplane_set_channels(n, ui_ch(pal->warn, act));
             ncplane_putstr_yx(n, y, x + w - 3, "●");
         }
-        char num[4];
+        char num[16];
         snprintf(num, sizeof(num), "%d", i + 1);
         ncplane_set_channels(n, ui_ch(pal->muted, act));
         ncplane_putstr_yx(n, y, x + w - 1, num);
@@ -1520,6 +1520,28 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
     }
 }
 
+static bool ui_text_input_active(void)
+{
+    if (g_ui.db_overlay)
+        return editor_daeboard_typing();
+    if (g_ui.settings_overlay)
+        return g_ui.md_field >= 0;
+    if (g_ui.view == VIEW_SNAPSHOTS &&
+        (g_ui.prof_input != 0 || g_ui.prof_val_typing))
+        return true;
+    if (g_ui.view == VIEW_FANS && g_ui.fe_input != 0)
+        return true;
+    if ((g_ui.view == VIEW_POWER ||
+         (g_ui.view == VIEW_SNAPSHOTS && g_ui.prof_in_cores)) &&
+        g_ui.cf_input_active)
+        return true;
+    if (g_ui.view == VIEW_POWER && g_ui.pw_typing)
+        return true;
+    if (g_ui.view == VIEW_SYSTEM && (g_ui.lt_hex_active || g_ui.sys_bat_typing))
+        return true;
+    return false;
+}
+
 /* ---- main loop ------------------------------------------------------------ */
 
 static volatile sig_atomic_t s_term_flag;
@@ -1698,7 +1720,7 @@ int ui_run(hw_state_t *hw)
             if (key == NCKEY_RESIZE) {
                 resized = true;
                 force = true;
-            } else if (key != '[' && key != ']') {
+            } else if ((key != '[' && key != ']') || ui_text_input_active()) {
                 any = true;
                 if (nckey_mouse_p(key)) {
                     if (ni.evtype != NCTYPE_RELEASE)

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/types.h>
 #include <time.h>
 
 /* ---- file / sysfs access -------------------------------------------- */
@@ -42,8 +43,25 @@ int ut_fgets_full(char *out, size_t n, FILE *f);
 FILE *ut_atomic_begin(const char *path, char *tmp, size_t n);
 int ut_atomic_commit(FILE *f, const char *tmp, const char *path);
 
-/* Read an integer from a file (sysfs semantics). Returns -1 on failure. */
+/* Read an integer from a file (sysfs semantics).
+ * Returns -1 on read failure or non-numeric / trailing-garbage content. */
 int ut_read_int(const char *path);
+
+/* Parse a strict base-10 signed integer (optional surrounding spaces/tabs,
+ * no trailing garbage, no int overflow). Returns 0 on success, -1 on error. */
+int ut_parse_int_exact(const char *s, int *out);
+
+/* True only for canonical /sys/... paths with no ".."/".", empty segments,
+ * trailing slash, or control bytes — defense-in-depth gate for sudo -n tee. */
+bool ut_sysfs_path_safe(const char *path);
+
+/* True when uid/mode describe a root-owned, regular, non-group/world-writable
+ * executable (0755/0700/0555/0500). Pure predicate, unit-tested. */
+bool ut_mode_root_exec_safe(uid_t uid, mode_t mode);
+
+/* True when `path` is an absolute path to a root-owned, non-group/world-
+ * writable executable (if symlink, both link and target must be root-owned). */
+bool ut_trusted_root_exec(const char *path);
 
 /* Read an unsigned 64-bit integer from a file (e.g. byte counters > 4 GiB,
  * RAPL energy_uj). Rejects negative/non-numeric/overflow values. 0 on ok. */
@@ -139,10 +157,12 @@ int ut_parse_ints(const char *s, int *out, int max);
 /* Clamp helpers. */
 int ut_clamp_i(int v, int lo, int hi);
 
-/* Case-insensitive equality for ASCII identifiers, independent of the
- * locale: strcasecmp folds I/i differently under tr_TR, where the TUI
- * runs ("Ice" is a ctron colour name). */
+/* Case-insensitive ASCII matching, independent of LC_CTYPE: strcasecmp /
+ * strncasecmp / strcasestr fold I/i differently under tr_TR.UTF-8, where
+ * the TUI runs ("Ice", "Quiet", "static"). */
 bool ut_ascii_ieq(const char *a, const char *b);
+bool ut_ascii_ineq(const char *a, const char *b, size_t n);
+bool ut_ascii_icontains(const char *hay, const char *needle);
 
 /* Display cells in a UTF-8 string (lead bytes, not continuation). */
 int ut_cells(const char *s);
@@ -162,7 +182,7 @@ void ut_ts_add_ms(struct timespec *ts, long ms);
 #define UT_LOG_ENTRIES 24
 #define UT_LOG_LEN     128
 
-void ut_log(const char *fmt, ...);
+void ut_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 const char *ut_log_get(int idx); /* 0 = most recent */
 int ut_log_count(void);
 
@@ -170,7 +190,7 @@ int ut_log_count(void);
 
 /* Publish what a long write sequence is doing right now; pct -1 =
  * indeterminate. Thread-safe. */
-void ut_progress(const char *fmt, ...);
+void ut_progress(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void ut_progress_pct(int pct);
 /* Copy the latest progress out (pct via *pct, may be NULL). Returns
  * an empty string after ut_progress_clear(). */

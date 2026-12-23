@@ -178,13 +178,102 @@ int ut_atomic_commit(FILE *f, const char *tmp, const char *path)
 {
     if (!f)
         return -1;
-    bool ok = (fflush(f) == 0) && (fsync(fileno(f)) == 0) &&
-              (fclose(f) == 0);
+    /* fclose must always run even if fflush/fsync fails, or the fd leaks */
+    bool ok = (fflush(f) == 0) && (fsync(fileno(f)) == 0);
+    if (fclose(f) != 0)
+        ok = false;
     if (!ok || rename(tmp, path) != 0) {
         unlink(tmp); /* target untouched either way */
         return -1;
     }
     return 0;
+}
+
+int ut_parse_int_exact(const char *s, int *out)
+{
+    if (!s || !out) {
+        errno = EINVAL;
+        return -1;
+    }
+    const char *p = s;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    if (end == p) {
+        errno = EINVAL;
+        return -1;
+    }
+    while (*end == ' ' || *end == '\t')
+        end++;
+    if (*end != '\0') {
+        errno = EINVAL;
+        return -1;
+    }
+    if (errno == ERANGE || v > INT_MAX || v < INT_MIN) {
+        errno = ERANGE;
+        return -1;
+    }
+    *out = (int)v;
+    return 0;
+}
+
+bool ut_sysfs_path_safe(const char *path)
+{
+    if (!path || strncmp(path, "/sys/", 5) != 0 || path[5] == '\0')
+        return false;
+    const char *p = path + 5;
+    while (*p) {
+        const char *seg = p;
+        while (*p && *p != '/') {
+            unsigned char ch = (unsigned char)*p;
+            if (ch < 0x20 || ch == 0x7f)
+                return false;
+            p++;
+        }
+        size_t slen = (size_t)(p - seg);
+        if (slen == 0)
+            return false; /* "//" */
+        if ((slen == 1 && seg[0] == '.') ||
+            (slen == 2 && seg[0] == '.' && seg[1] == '.'))
+            return false;
+        if ((size_t)(p - path) >= 512)
+            return false;
+        if (*p == '/') {
+            p++;
+            if (*p == '\0')
+                return false; /* trailing "/" */
+        }
+    }
+    return true;
+}
+
+bool ut_mode_root_exec_safe(uid_t uid, mode_t mode)
+{
+    return uid == 0 && S_ISREG(mode) &&
+           (mode & (S_IWGRP | S_IWOTH)) == 0 &&
+           (mode & S_IXUSR) != 0;
+}
+
+bool ut_trusted_root_exec(const char *path)
+{
+    if (!path || path[0] != '/')
+        return false;
+    struct stat lst, st;
+    if (lstat(path, &lst) != 0)
+        return false;
+    if (lst.st_uid != 0 || (!S_ISREG(lst.st_mode) && !S_ISLNK(lst.st_mode)))
+        return false;
+    if (stat(path, &st) != 0)
+        return false;
+    if (!ut_mode_root_exec_safe(st.st_uid, st.st_mode))
+        return false;
+    return access(path, X_OK) == 0;
 }
 
 int ut_read_int(const char *path)
@@ -193,11 +282,27 @@ int ut_read_int(const char *path)
     if (ut_read_file(path, buf, sizeof(buf)) != 0)
         return -1;
     /* strtol + clamp instead of atoi: whatever a corrupt/sysadmin-typo'd
-     * file holds must not be signed-overflow UB on the cast */
+     * file holds must not be signed-overflow UB on the cast, and garbage
+     * must return -1 rather than 0 (critical for 0=ON nodes like no_turbo). */
+    const char *p = buf;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '\0') {
+        errno = EINVAL;
+        return -1;
+    }
     char *end = NULL;
-    long v = strtol(buf, &end, 10);
-    if (end == buf)
-        return 0; /* atoi parity: no digits -> 0 */
+    long v = strtol(p, &end, 10);
+    if (end == p) {
+        errno = EINVAL;
+        return -1;
+    }
+    while (*end == ' ' || *end == '\t')
+        end++;
+    if (*end != '\0') {
+        errno = EINVAL;
+        return -1;
+    }
     if (v > INT_MAX)
         v = INT_MAX;
     if (v < INT_MIN)
@@ -348,7 +453,7 @@ static int write_bytes_via_argv_impl(const char *const argv[], const void *data,
         /* child: stdin = pipe read end, stdout dropped, stderr optional */
         if (dup2(fds[0], STDIN_FILENO) < 0)
             _exit(127);
-        int devnull = open("/dev/null", O_WRONLY);
+        int devnull = open("/dev/null", O_WRONLY | O_CLOEXEC);
         if (devnull >= 0) {
             dup2(devnull, STDOUT_FILENO);
             if (!cap_err)
@@ -459,6 +564,10 @@ int ut_priv_write(const char *path, const char *val)
         ut_priv_denied_mark();
         return -1;
     }
+    if (!ut_sysfs_path_safe(path)) {
+        errno = EINVAL;
+        return -1;
+    }
 
     /* No shell anywhere in the chain: the value rides a pipe into
      * `timeout 3 sudo -n tee <path>` exec'd as a pure argv vector, so
@@ -485,6 +594,10 @@ int ut_priv_write_bin(const char *path, const void *data, size_t len)
 
     if (!ut_sudo_fallback_allowed()) {
         ut_priv_denied_mark();
+        return -1;
+    }
+    if (!ut_sysfs_path_safe(path)) {
+        errno = EINVAL;
         return -1;
     }
 
@@ -523,15 +636,15 @@ int ut_find_in_path(const char *name, char *out, size_t n)
     while (p) {
         const char *colon = strchr(p, ':');
         size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
-        char cand[512];
-        int w;
-        if (dlen == 0) {
-            w = snprintf(cand, sizeof cand, "./%s", name);
-        } else {
-            while (dlen > 1 && p[dlen - 1] == '/')
-                dlen--;
-            w = snprintf(cand, sizeof cand, "%.*s/%s", (int)dlen, p, name);
+        /* Never resolve empty or relative PATH segments (./binary hijack). */
+        if (dlen == 0 || p[0] != '/') {
+            p = colon ? colon + 1 : NULL;
+            continue;
         }
+        char cand[512];
+        while (dlen > 1 && p[dlen - 1] == '/')
+            dlen--;
+        int w = snprintf(cand, sizeof cand, "%.*s/%s", (int)dlen, p, name);
         if (w > 0 && (size_t)w < sizeof cand) {
             struct stat st;
             if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) &&
@@ -606,15 +719,21 @@ static int argv_run(const char *const argv[], char *out, size_t n,
     if (pid == 0) {
         if (dup2(fds[1], STDOUT_FILENO) < 0)
             _exit(127);
-        int devnull = open("/dev/null", O_RDONLY);
-        if (devnull >= 0)
+        int devnull = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (devnull >= 0) {
             dup2(devnull, STDIN_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
         if (both) {
             dup2(STDOUT_FILENO, STDERR_FILENO);
         } else {
-            int dn = open("/dev/null", O_WRONLY);
-            if (dn >= 0)
+            int dn = open("/dev/null", O_WRONLY | O_CLOEXEC);
+            if (dn >= 0) {
                 dup2(dn, STDERR_FILENO);
+                if (dn > STDERR_FILENO)
+                    close(dn);
+            }
         }
         execvp(full[0], full);
         _exit(127);
@@ -770,8 +889,11 @@ void ut_singleton_leave(void)
 {
     if (!s_pidfile[0])
         return;
+    struct stat st;
     char buf[32];
-    if (ut_read_file(s_pidfile, buf, sizeof buf) == 0 &&
+    if (lstat(s_pidfile, &st) == 0 && S_ISREG(st.st_mode) &&
+        st.st_uid == geteuid() &&
+        ut_read_file(s_pidfile, buf, sizeof buf) == 0 &&
         atol(buf) == s_pidfile_pid)
         unlink(s_pidfile);
     s_pidfile[0] = '\0';
@@ -864,20 +986,52 @@ int ut_clamp_i(int v, int lo, int hi)
     return v;
 }
 
+static inline char ascii_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
 bool ut_ascii_ieq(const char *a, const char *b)
 {
     if (!a || !b)
         return a == b;
     while (*a && *b) {
-        char ca = *a, cb = *b;
-        if (ca >= 'A' && ca <= 'Z') ca += 'a' - 'A';
-        if (cb >= 'A' && cb <= 'Z') cb += 'a' - 'A';
-        if (ca != cb)
+        if (ascii_lower(*a) != ascii_lower(*b))
             return false;
         a++;
         b++;
     }
     return *a == *b;
+}
+
+bool ut_ascii_ineq(const char *a, const char *b, size_t n)
+{
+    if (n == 0)
+        return true;
+    if (!a || !b)
+        return a == b;
+    for (size_t i = 0; i < n; i++) {
+        if (ascii_lower(a[i]) != ascii_lower(b[i]))
+            return false;
+        if (a[i] == '\0')
+            return true;
+    }
+    return true;
+}
+
+bool ut_ascii_icontains(const char *hay, const char *needle)
+{
+    if (!hay || !needle)
+        return false;
+    size_t nlen = strlen(needle);
+    if (nlen == 0)
+        return true;
+    for (const char *p = hay; *p; p++) {
+        if (ascii_lower(*p) == ascii_lower(needle[0]) &&
+            ut_ascii_ineq(p, needle, nlen))
+            return true;
+    }
+    return false;
 }
 
 int ut_cells(const char *s)

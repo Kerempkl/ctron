@@ -85,7 +85,7 @@ int modes_load(mode_def_t *arr, int max)
         *eq = '\0';
         char *key = ut_trim(s);
         char *val = ut_trim(eq + 1);
-        if (strcasecmp(key, "steps") != 0)
+        if (!ut_ascii_ieq(key, "steps"))
             continue;
 
         /* new entry (or fill the section found earlier) */
@@ -131,7 +131,7 @@ int modes_save(const mode_def_t *arr, int n)
 int mode_find(const mode_def_t *arr, int n, const char *name)
 {
     for (int i = 0; i < n; i++)
-        if (!strcasecmp(arr[i].name, name))
+        if (ut_ascii_ieq(arr[i].name, name))
             return i;
     return -1;
 }
@@ -162,25 +162,25 @@ bool mode_steps_ok(const char *steps)
  * rows, flush-style commands) */
 static unsigned key_to_mask(const char *key, const char *val)
 {
-    if (!strcasecmp(key, "profile"))       return MS_PROFILE;
-    if (!strcasecmp(key, "epp"))           return MS_EPP;
-    if (!strcasecmp(key, "pl"))            return MS_PL;
-    if (!strcasecmp(key, "hz"))            return MS_HZ;
-    if (!strcasecmp(key, "battery"))       return MS_BAT;
-    if (!strcasecmp(key, "kbd"))           return MS_KBD;
-    if (!strcasecmp(key, "cpu-boost"))     return MS_BOOST;
-    if (!strcasecmp(key, "panel-od"))      return MS_OD;
-    if (!strcasecmp(key, "nv-boost"))      return MS_NVB;
-    if (!strcasecmp(key, "nv-temp"))       return MS_NVT;
-    if (!strcasecmp(key, "freq"))          return MS_FREQ;
-    if (!strcasecmp(key, "gpu-clock"))     return MS_GPUCLOCK;
+    if (ut_ascii_ieq(key, "profile"))       return MS_PROFILE;
+    if (ut_ascii_ieq(key, "epp"))           return MS_EPP;
+    if (ut_ascii_ieq(key, "pl"))            return MS_PL;
+    if (ut_ascii_ieq(key, "hz"))            return MS_HZ;
+    if (ut_ascii_ieq(key, "battery"))       return MS_BAT;
+    if (ut_ascii_ieq(key, "kbd"))           return MS_KBD;
+    if (ut_ascii_ieq(key, "cpu-boost"))     return MS_BOOST;
+    if (ut_ascii_ieq(key, "panel-od"))      return MS_OD;
+    if (ut_ascii_ieq(key, "nv-boost"))      return MS_NVB;
+    if (ut_ascii_ieq(key, "nv-temp"))       return MS_NVT;
+    if (ut_ascii_ieq(key, "freq"))          return MS_FREQ;
+    if (ut_ascii_ieq(key, "gpu-clock"))     return MS_GPUCLOCK;
     if (ut_ascii_ieq(key, "cpu-temp"))     return MS_CPUTEMP;
-    if (!strcasecmp(key, "fan"))           return MS_FAN_CPU | MS_FAN_GPU;
-    if (!strcasecmp(key, "fan-curve")) {
+    if (ut_ascii_ieq(key, "fan"))           return MS_FAN_CPU | MS_FAN_GPU;
+    if (ut_ascii_ieq(key, "fan-curve")) {
         char side[8] = {0};
         sscanf(val, "%7s", side);
-        if (!strcasecmp(side, "cpu"))      return MS_FAN_CPU;
-        if (!strcasecmp(side, "gpu"))      return MS_FAN_GPU;
+        if (ut_ascii_ieq(side, "cpu"))      return MS_FAN_CPU;
+        if (ut_ascii_ieq(side, "gpu"))      return MS_FAN_GPU;
         return 0;
     }
     return 0;

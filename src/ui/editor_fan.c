@@ -266,7 +266,7 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
     };
     int next_x = ui_btn_row(n, cy, x, w, ctl, 8);
     {
-        char live[88];
+        char live[128];
         int ltemp = g_ui.fe_gpu ? hw->gpu_temp : hw->cpu_temp;
         int lrpm  = g_ui.fe_gpu ? hw->rpm_gpu : hw->rpm_cpu;
         char ts[16], rs[16], tgt[20] = "", tag[36] = "";
@@ -339,7 +339,7 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
                 ncplane_putstr_yx(n, gy, s_graph.x + xx, "·");
         }
         ncplane_set_channels(n, ch_lb);
-        char lb[8];
+        char lb[16];
         for (int t = 40; t <= 100; t += 20) {
             int gx = s_graph.x + (t - FAN_TMIN) * (s_graph.w - 1) /
                      (FAN_TMAX - FAN_TMIN);

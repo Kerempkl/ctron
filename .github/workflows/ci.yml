@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-test-security:
+    name: Build, Sanitize, Security & Offline Suites
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build and verification dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            clang \
+            pkg-config \
+            libnotcurses-dev \
+            binutils \
+            shellcheck \
+            bash \
+            zsh \
+            fish \
+            python3 \
+            groff \
+            systemd \
+            udev
+
+      - name: GCC strict build (-Werror) + HARDEN=1 LTO=1 + security gate
+        run: |
+          make clean
+          CFLAGS="-O2 -Wall -Wextra -Werror" HARDEN=1 LTO=1 make
+          HARDEN=1 make check-security
+          make check-version
+          make check-help
+
+      - name: Clang strict build (-Werror) + HARDEN=1
+        run: |
+          make clean
+          CC=clang CFLAGS="-O2 -Wall -Wextra -Werror" HARDEN=1 make
+          HARDEN=1 make check-security
+
+      - name: Clang static analyzer (all C translation units)
+        run: |
+          NC_CFLAGS="$(pkg-config --cflags notcurses 2>/dev/null || true)"
+          VER="$(cat VERSION)"
+          for f in src/*.c src/ui/*.c src/display/*.c; do
+            echo "Analyzing $f"
+            clang --analyze -Xanalyzer -analyzer-output=text \
+              -Xanalyzer -analyzer-werror \
+              -Werror -Wall -Wextra -std=c11 -Isrc -D_GNU_SOURCE \
+              -DCTRON_VERSION="\"$VER\"" $NC_CFLAGS "$f" -o /dev/null
+          done
+
+      - name: UBSan + LSan unit & mock-sysfs test suites
+        run: |
+          make clean
+          CFLAGS="-O1 -g -Wall -Wextra -Werror -fsanitize=undefined,leak -fno-sanitize-recover=all -fno-omit-frame-pointer" \
+          LDFLAGS="-fsanitize=undefined,leak" \
+          make test
+
+      - name: Shellcheck, udev rules & man page lint
+        run: |
+          shellcheck scripts/ctron-toggle.sh contrib/ctron-ppt \
+            scripts/check-version.sh scripts/check-help.sh scripts/check-security.sh
+          udevadm verify contrib/99-ctron.rules
+          groff -man -Tutf8 -z -ww man/ctron.1
+
+      - name: Shell completions & hermetic offline TUI smoke suite
+        run: |
+          make clean
+          HARDEN=1 make
+          LANG=C.UTF-8 make comptest
+          LANG=C.UTF-8 make tuitest-offline
+
+      - name: Staged install & uninstall check
+        run: |
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          make install PREFIX=/usr DESTDIR="$STAGE" STRIP=0
+          test -x "$STAGE/usr/bin/ctron"
+          test -x "$STAGE/usr/bin/ctron-toggle"
+          test -f "$STAGE/usr/share/man/man1/ctron.1"
+          test -f "$STAGE/usr/share/bash-completion/completions/ctron"
+          test -f "$STAGE/usr/share/zsh/site-functions/_ctron"
+          test -f "$STAGE/usr/share/fish/vendor_completions.d/ctron.fish"
+          make uninstall PREFIX=/usr DESTDIR="$STAGE"
+          test ! -e "$STAGE/usr/bin/ctron"

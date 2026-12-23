@@ -3,7 +3,7 @@
 # Intel & Hibrit CPU — Faz A Kod Denetimi Bulguları
 
 - **Denetlenen commit:** `7851284` (`feat(cpu)!: add Intel CPU, unified hybrid topology & PL/group rename (Phase A)`)
-- **Referans tasarım:** [`docs/design-intel-hybrid-cpu.md`](../design-intel-hybrid-cpu.md)
+- **Referans tasarım:** [`docs/history/design-intel-hybrid-cpu.md`](design-intel-hybrid-cpu.md)
 - **Tarih:** 2026-12-08
 - **Durum:** Çözüldü (tüm 12 madde regresyon testleriyle kapatıldı; Faz B'ye hazır)
 

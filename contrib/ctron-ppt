@@ -9,21 +9,43 @@
 #
 # Accepted invocations (validated strictly here; anything else exits 2):
 #
-#     ctron-ppt <SPL mW> <SPPT mW> <FPPT mW>
+#     ctron-ppt <SPL mW> <SPPT mW> <FPPT mW>   (15000..150000, SPL<=SPPT<=FPPT)
 #     ctron-ppt tctl <60..95>
 #
-# Writes natively through /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}
-# when ryzen_smu is loaded on supported silicon (no ryzenadj needed), and
-# falls back to /usr/bin/ryzenadj only when ryzen_smu is absent.
+# Leading zeros are rejected so POSIX arithmetic can never misread decimal
+# inputs as octal (e.g. 070 -> 56). Writes natively through
+# /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd} when ryzen_smu is loaded
+# on supported silicon (no ryzenadj needed), and falls back to
+# /usr/bin/ryzenadj only when ryzen_smu is absent.
 #
 # SECURITY.md section 4.3; contrib/sudoers.ctron.example has the rule.
+
+set -eu
+umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
 
 SMU_DIR=/sys/kernel/ryzen_smu_drv
 RYZENADJ=/usr/bin/ryzenadj
 
+MW_MIN=15000
+MW_MAX=150000
+TCTL_MIN=60
+TCTL_MAX=95
+
+# Kernel sysfs integers (may be 0 or zero-padded).
 is_uint() {
     case "$1" in
         ''|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+# Untrusted user arguments: strictly positive base-10 decimal, no leading
+# zeros (prevents POSIX $(( )) octal interpretation such as 070 -> 56).
+is_pos_dec() {
+    case "$1" in
+        ''|0*|*[!0-9]*) return 1 ;;
     esac
     return 0
 }
@@ -38,16 +60,20 @@ le32_oct() {
 smu_mp1_send() {
     op=$1
     arg0=$2
+    [ ! -L "$SMU_DIR/smu_args" ] && [ ! -L "$SMU_DIR/mp1_smu_cmd" ] || return 1
     a_oct=$(le32_oct "$arg0")
     c_oct=$(le32_oct "$op")
     # smu_args expects 6 * u32 = 24 bytes in one write; mp1_smu_cmd expects 4 bytes
+    # shellcheck disable=SC2059
     printf "${a_oct}\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000" \
         > "$SMU_DIR/smu_args" || return 1
+    # shellcheck disable=SC2059
     printf "${c_oct}" > "$SMU_DIR/mp1_smu_cmd" || return 1
     return 0
 }
 
 resolve_smu_ops() {
+    [ -d "$SMU_DIR" ] && [ ! -L "$SMU_DIR" ] || return 1
     [ -w "$SMU_DIR/smu_args" ] && [ -w "$SMU_DIR/mp1_smu_cmd" ] || return 1
     [ -r "$SMU_DIR/codename" ] && [ -r "$SMU_DIR/mp1_if_version" ] || return 1
     read -r cn < "$SMU_DIR/codename" || return 1
@@ -68,23 +94,27 @@ resolve_smu_ops() {
 }
 
 if [ "$#" -eq 2 ] && [ "$1" = "tctl" ]; then
-    is_uint "$2" && [ "${#2}" -le 3 ] && [ "$2" -ge 60 ] && [ "$2" -le 95 ] || exit 2
+    is_pos_dec "$2" && [ "${#2}" -le 2 ] && \
+        [ "$2" -ge "$TCTL_MIN" ] && [ "$2" -le "$TCTL_MAX" ] || exit 2
     if resolve_smu_ops && smu_mp1_send "$OP_TCTL" "$2"; then
         exit 0
     fi
-    [ -x "$RYZENADJ" ] || exit 3
+    [ -f "$RYZENADJ" ] && [ -x "$RYZENADJ" ] || exit 3
     exec "$RYZENADJ" -f "$2"
 fi
 
 [ "$#" -eq 3 ] || exit 2
 for mw in "$1" "$2" "$3"; do
-    is_uint "$mw" && [ "${#mw}" -le 6 ] && [ "$mw" -gt 0 ] || exit 2
+    is_pos_dec "$mw" && [ "${#mw}" -le 6 ] && \
+        [ "$mw" -ge "$MW_MIN" ] && [ "$mw" -le "$MW_MAX" ] || exit 2
 done
+[ "$1" -le "$2" ] && [ "$2" -le "$3" ] || exit 2
+
 if resolve_smu_ops && \
    smu_mp1_send "$OP_SPL" "$1" && \
    smu_mp1_send "$OP_SPPT" "$2" && \
    smu_mp1_send "$OP_FPPT" "$3"; then
     exit 0
 fi
-[ -x "$RYZENADJ" ] || exit 3
+[ -f "$RYZENADJ" ] && [ -x "$RYZENADJ" ] || exit 3
 exec "$RYZENADJ" -a "$1" -c "$2" -b "$3"

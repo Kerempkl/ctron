@@ -18,12 +18,17 @@ CFLAGS += -flto=auto
 LDLTO = -flto=auto
 endif
 
-# HARDEN=1 opts into explicit exploit mitigations (strong stack canary +
-# fortified libc calls). Distro CFLAGS usually add these already; Nix
-# stdenv and a plain `make` do not — the flag makes them deterministic
+# HARDEN=1 opts into explicit exploit mitigations (PIE, Full RELRO, NX
+# stack, strong stack canary, stack-clash protection, fortified libc calls
+# and format-security checks). Distro CFLAGS usually add some of these;
+# Nix stdenv and a plain `make` do not — the flag makes them deterministic
 # for release/packaging builds without touching the default path.
+LDHARDEN =
 ifeq ($(HARDEN),1)
-CFLAGS += -fstack-protector-strong -D_FORTIFY_SOURCE=2
+CFLAGS += -fPIE -fstack-protector-strong -fstack-clash-protection \
+          -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2 \
+          -Wformat -Wformat-security
+LDHARDEN = -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack
 endif
 
 # The version is written once, in the root VERSION file, and handed to
@@ -36,11 +41,18 @@ ifeq ($(VERSION),)
 $(error VERSION file missing or empty in the repository root)
 endif
 
-SRC = src/main.c src/util.c src/hw.c src/hw_parse.c src/hw_sensors.c src/hw_asusd.c \
-      src/control.c src/daeboard.c src/fan.c src/cmds.c \
-      src/modes.c src/profile.c src/settings.c src/telem.c src/tinput.c \
-      src/ui/ui.c src/ui/panel_profiles.c \
-      src/ui/panel_workspace.c src/ui/panel_telem_full.c \
+SRC = src/main.c src/cli_status.c src/util.c \
+      src/hw.c src/hw_parse.c src/hw_topo.c src/hw_sensors.c src/hw_asusd.c \
+      src/control.c src/control_power.c src/control_periph.c \
+      src/daeboard.c src/fan.c src/cmds.c src/modes.c \
+      src/profile.c src/profile_meta.c src/profile_fcurve.c \
+      src/settings.c src/telem.c src/tinput.c \
+      src/ui/ui.c \
+      src/ui/panel_profiles.c src/ui/panel_profiles_edit.c \
+      src/ui/panel_profiles_fcurve.c src/ui/panel_profiles_draw.c \
+      src/ui/panel_workspace.c src/ui/panel_power.c src/ui/panel_system.c \
+      src/ui/panel_telem_full.c src/ui/panel_telem_cpu.c \
+      src/ui/panel_telem_gpu.c src/ui/panel_telem_sys.c \
       src/ui/panel_settings.c \
       src/ui/editor_fan.c src/ui/editor_daeboard.c src/ui/editor_corefreq.c \
       src/display/display.c src/display/display_kde.c src/display/display_hypr.c
@@ -50,7 +62,11 @@ TARGET = build/ctron
 TEST_SRC = tests/test_core.c tests/test_fan.c tests/test_util_config.c \
            tests/test_hw_parse.c tests/test_snapshots.c tests/test_sysfs_mock.c
 TEST_HDR = tests/test_harness.h
-TEST_OBJ = util hw hw_parse hw_sensors hw_asusd control daeboard fan cmds modes profile settings telem tinput \
+TEST_OBJ = util hw hw_parse hw_topo hw_sensors hw_asusd \
+           control control_power control_periph \
+           daeboard fan cmds modes \
+           profile profile_meta profile_fcurve \
+           settings telem tinput \
            display/display display/display_kde display/display_hypr
 TEST_LIBOBJ = $(addprefix build/,$(addsuffix .o,$(TEST_OBJ)))
 TEST_BIN = build/test_core
@@ -59,7 +75,7 @@ all: $(TARGET)
 
 $(TARGET): $(OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) $(LDLTO) $(OBJ) -o $@ $(LDLIBS)
+	$(CC) $(LDFLAGS) $(LDLTO) $(LDHARDEN) $(OBJ) -o $@ $(LDLIBS)
 
 HEADERS = $(wildcard src/*.h src/ui/*.h src/display/*.h)
 
@@ -84,6 +100,12 @@ check-version:
 check-help: $(TARGET)
 	@sh scripts/check-help.sh
 
+# Security invariant checks: zero shell/popen symbols, zero hw*.o mutable
+# static state, ELF exploit mitigations (when HARDEN=1), ctron-ppt &
+# ctron-toggle hardening tests, udevadm verify, and optional shellcheck.
+check-security: $(TARGET)
+	@CHECK_ELF=$(if $(filter 1,$(HARDEN)),1,0) sh scripts/check-security.sh $(TARGET)
+
 # Shell completion regression test: drives bash, zsh and fish the way Tab
 # reaches them (the shells that are installed), against a throwaway
 # config directory. Optional — it needs the shells, never hardware.
@@ -92,11 +114,11 @@ comptest: $(TARGET)
 
 build/test_daeboard: tests/test_daeboard.c src/daeboard.c src/util.c src/daeboard.h src/util.h
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -o $@ tests/test_daeboard.c src/daeboard.c src/util.c
+	$(CC) $(CFLAGS) $(LDFLAGS) $(LDHARDEN) -o $@ tests/test_daeboard.c src/daeboard.c src/util.c
 
 $(TEST_BIN): $(TEST_SRC) $(TEST_HDR) $(TEST_LIBOBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(TEST_SRC) $(TEST_LIBOBJ)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(LDHARDEN) -o $@ $(TEST_SRC) $(TEST_LIBOBJ)
 
 # Install layout. The default is the historical user-local one (the
 # binary, the ctron-toggle helper, the man page and the bash/zsh/fish
@@ -154,4 +176,4 @@ uninstall:
 clean:
 	rm -rf build
 
-.PHONY: all test tuitest tuitest-offline comptest check-version check-help install uninstall clean
+.PHONY: all test tuitest tuitest-offline comptest check-version check-help check-security install uninstall clean

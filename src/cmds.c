@@ -24,7 +24,7 @@ int cmd_is_key(const char *key)
     if (!key || !key[0])
         return 0;
     for (int i = 0; keys[i]; i++)
-        if (!strcasecmp(key, keys[i]))
+        if (ut_ascii_ieq(key, keys[i]))
             return 1;
     return 0;
 }
@@ -33,12 +33,15 @@ int cmd_parse_bool(const char *s)
 {
     if (!s)
         return -1;
-    if (!strcasecmp(s, "on") || !strcasecmp(s, "1") || !strcasecmp(s, "true"))
+    if (ut_ascii_ieq(s, "on") || ut_ascii_ieq(s, "1") || ut_ascii_ieq(s, "true"))
         return 1;
-    if (!strcasecmp(s, "off") || !strcasecmp(s, "0") || !strcasecmp(s, "false"))
+    if (ut_ascii_ieq(s, "off") || ut_ascii_ieq(s, "0") || ut_ascii_ieq(s, "false"))
         return 0;
     return -1;
 }
+
+static void errf(char *err, size_t errn, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
 
 static void errf(char *err, size_t errn, const char *fmt, ...)
 {
@@ -55,13 +58,13 @@ static int cmd_pl(hw_state_t *hw, const char *val, bool dry,
                   char *err, size_t errn)
 {
     int n = (hw->pl_n == 2) ? 2 : 3;
-    if (!strcasecmp(val, "Q45"))
+    if (ut_ascii_ieq(val, "Q45"))
         return dry ? 0 : ctrl_set_pl(hw, 45, 55, n == 2 ? 0 : 55);
-    if (!strcasecmp(val, "B60"))
+    if (ut_ascii_ieq(val, "B60"))
         return dry ? 0 : ctrl_set_pl(hw, 60, 75, n == 2 ? 0 : 75);
-    if (!strcasecmp(val, "P80"))
+    if (ut_ascii_ieq(val, "P80"))
         return dry ? 0 : ctrl_set_pl(hw, 80, 80, n == 2 ? 0 : 80);
-    if (!strcasecmp(val, "off")) {
+    if (ut_ascii_ieq(val, "off")) {
         int smin, smax, pmin, pmax, fmin, fmax;
         if (!ctrl_pl_limits(hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax)) {
             errf(err, errn, "pl off: %s exposes no safe maxima (set explicit %s)",
@@ -71,7 +74,7 @@ static int cmd_pl(hw_state_t *hw, const char *val, bool dry,
         }
         return dry ? 0 : ctrl_pl_off(hw);
     }
-    if (!strcasecmp(val, "on")) {
+    if (ut_ascii_ieq(val, "on")) {
         /* same verdict for --dry-run and the real write: "on" can only
          * restore limits ctron itself applied earlier this boot */
         if (hw->pl_saved_1 <= 0 && hw->pl_saved_2 <= 0 &&
@@ -119,14 +122,14 @@ static int cmd_pl(hw_state_t *hw, const char *val, bool dry,
 static int cmd_fan_curve(hw_state_t *hw, const char *val, bool dry,
                          char *err, size_t errn)
 {
-    char which[8] = {0}, temps[128] = {0}, pwms[128] = {0};
-    int n = sscanf(val, "%7s %127s %127s", which, temps, pwms);
-    if (n != 3 || (strcasecmp(which, "cpu") && strcasecmp(which, "gpu"))) {
+    char which[8] = {0}, temps[128] = {0}, pwms[128] = {0}, extra[8] = {0};
+    int n = sscanf(val, "%7s %127s %127s %7s", which, temps, pwms, extra);
+    if (n != 3 || (!ut_ascii_ieq(which, "cpu") && !ut_ascii_ieq(which, "gpu"))) {
         errf(err, errn, "fan-curve: expected 'cpu|gpu <temps> <pwms>'");
         return -1;
     }
     fan_curve_t tmp;
-    fan_curve_t *fc = dry ? &tmp : (strcasecmp(which, "gpu") ? &hw->fan_cpu : &hw->fan_gpu);
+    fan_curve_t *fc = dry ? &tmp : (!ut_ascii_ieq(which, "gpu") ? &hw->fan_cpu : &hw->fan_gpu);
     if (fan_from_csv(fc, temps, pwms) < 0) {
         errf(err, errn, "fan-curve: bad csv");
         return -1;
@@ -140,8 +143,9 @@ static int cmd_fan_curve(hw_state_t *hw, const char *val, bool dry,
 static int cmd_aura(hw_state_t *hw, const char *val, bool dry,
                     char *err, size_t errn)
 {
-    char eff[32] = {0}, col[32] = {0};
-    if (sscanf(val, "%31s %31s", eff, col) < 1) {
+    char eff[32] = {0}, col[32] = {0}, extra[8] = {0};
+    int got = sscanf(val, "%31s %31s %7s", eff, col, extra);
+    if (got < 1 || got > 2) {
         errf(err, errn, "aura: expected effect [color|hex]");
         return -1;
     }
@@ -172,7 +176,7 @@ static int cmd_hz(hw_state_t *hw, const char *val, bool dry,
                   char *err, size_t errn)
 {
     int hz;
-    if (!strcasecmp(val, "max")) {
+    if (ut_ascii_ieq(val, "max")) {
         hz = 0;
         for (int i = 0; i < hw->hz_count; i++)
             if (hw->hz_modes[i] > hz)
@@ -180,7 +184,8 @@ static int cmd_hz(hw_state_t *hw, const char *val, bool dry,
         if (hz == 0)
             hz = hw->hz_cur > 0 ? hw->hz_cur : 60;
     } else {
-        hz = atoi(val);
+        if (ut_parse_int_exact(val, &hz) != 0)
+            hz = -1;
     }
     /* garbage guard only — the upper side must stay above any real
      * panel (540 Hz exists today): ctrl_set_hz snaps to the nearest
@@ -202,7 +207,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
     if (!val)
         val = "";
 
-    if (!strcasecmp(key, "profile")) {
+    if (ut_ascii_ieq(key, "profile")) {
         int p = hw_profile_from_name(val);
         if (p < 0) {
             errf(err, errn, "profile: quiet|balanced|performance");
@@ -210,9 +215,9 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         return dry ? 0 : ctrl_set_profile(hw, (hw_profile_t)p);
     }
-    if (!strcasecmp(key, "ac-profile") || !strcasecmp(key, "battery-profile")) {
+    if (ut_ascii_ieq(key, "ac-profile") || ut_ascii_ieq(key, "battery-profile")) {
         int v;
-        if (!strcasecmp(val, "off"))
+        if (ut_ascii_ieq(val, "off"))
             v = -1;
         else {
             v = hw_profile_from_name(val);
@@ -223,10 +228,10 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         if (dry)
             return 0;
-        bool is_ac = !strcasecmp(key, "ac-profile");
+        bool is_ac = ut_ascii_ieq(key, "ac-profile");
         return ctrl_set_asusd_auto(hw, is_ac ? v : -2, is_ac ? -2 : v);
     }
-    if (!strcasecmp(key, "epp")) {
+    if (ut_ascii_ieq(key, "epp")) {
         int e = hw_epp_from_name(val);
         if (e < 0) {
             errf(err, errn, "epp: power|balance_power|balance_performance|performance|default");
@@ -234,10 +239,10 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         return dry ? 0 : ctrl_set_epp(hw, (hw_epp_t)e);
     }
-    if (!strcasecmp(key, "freq")) {
+    if (ut_ascii_ieq(key, "freq")) {
         int cpu, mhz;
         char extra[8] = {0};
-        if (!strncasecmp(val, "core", 4) &&
+        if (ut_ascii_ineq(val, "core", 4) &&
             (val[4] == ' ' || val[4] == '\t' || val[4] == '\0')) {
             if (sscanf(val + 4, " %d %d %7s", &cpu, &mhz, extra) != 2 ||
                 mhz < 100 || mhz > 10000) {
@@ -257,7 +262,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
                 ids[nids++] = sib;
             return ctrl_set_cpu_max_mhz_list(hw, ids, nids, mhz);
         }
-        if (!strncasecmp(val, "group", 5) &&
+        if (ut_ascii_ineq(val, "group", 5) &&
             (val[5] == ' ' || val[5] == '\t' || val[5] == '\0')) {
             char gtok[32] = {0};
             if (sscanf(val + 5, " %31s %d %7s", gtok, &mhz, extra) != 2 ||
@@ -301,19 +306,19 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         return dry ? 0 : ctrl_set_cpu_max_mhz(hw, mhz);
     }
-    if (!strcasecmp(key, "hz"))
+    if (ut_ascii_ieq(key, "hz"))
         return cmd_hz(hw, val, dry, err, errn);
-    if (!strcasecmp(key, "battery")) {
-        int pct = atoi(val);
-        if (pct < 20 || pct > 100) {
+    if (ut_ascii_ieq(key, "battery")) {
+        int pct = -1;
+        if (ut_parse_int_exact(val, &pct) != 0 || pct < 20 || pct > 100) {
             errf(err, errn, "battery: 20..100");
             return -1;
         }
         return dry ? 0 : ctrl_set_battery_limit(hw, pct);
     }
-    if (!strcasecmp(key, "battery-oneshot"))
+    if (ut_ascii_ieq(key, "battery-oneshot"))
         return dry ? 0 : ctrl_battery_oneshot();
-    if (!strcasecmp(key, "pl"))
+    if (ut_ascii_ieq(key, "pl"))
         return cmd_pl(hw, val, dry, err, errn);
     if (ut_ascii_ieq(key, "cpu-temp")) {
         int lo = 0, hi = 0;
@@ -323,38 +328,33 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         int target = hi;
         if (!ut_ascii_ieq(val, "off") && !ut_ascii_ieq(val, "reset")) {
-            char *end = NULL;
-            long t = strtol(val, &end, 10);
-            while (end && (*end == ' ' || *end == '\t'))
-                end++;
-            if (!val[0] || end == val || (end && *end != '\0') ||
-                t < lo || t > hi) {
+            if (ut_parse_int_exact(val, &target) != 0 ||
+                target < lo || target > hi) {
                 errf(err, errn, "cpu-temp: %d..%d °C | off", lo, hi);
                 return -1;
             }
-            target = (int)t;
         }
         return dry ? 0 : ctrl_set_cpu_temp(hw, target);
     }
-    if (!strcasecmp(key, "nv-boost")) {
-        int w = atoi(val);
-        if (w < 5 || w > 25) {
+    if (ut_ascii_ieq(key, "nv-boost")) {
+        int w = -1;
+        if (ut_parse_int_exact(val, &w) != 0 || w < 5 || w > 25) {
             errf(err, errn, "nv-boost: 5..25 W");
             return -1;
         }
         return dry ? 0 : ctrl_set_nv_boost(hw, w);
     }
-    if (!strcasecmp(key, "nv-temp")) {
-        int t = atoi(val);
-        if (t < 75 || t > 87) {
+    if (ut_ascii_ieq(key, "nv-temp")) {
+        int t = -1;
+        if (ut_parse_int_exact(val, &t) != 0 || t < 75 || t > 87) {
             errf(err, errn, "nv-temp: 75..87 °C");
             return -1;
         }
         return dry ? 0 : ctrl_set_nv_temp(hw, t);
     }
-    if (!strcasecmp(key, "gpu-clock")) {
+    if (ut_ascii_ieq(key, "gpu-clock")) {
         int rc;
-        if (!strcasecmp(val, "reset") || !strcasecmp(val, "off")) {
+        if (ut_ascii_ieq(val, "reset") || ut_ascii_ieq(val, "off")) {
             if (dry)
                 return 0;
             rc = ctrl_gpu_clock_reset(hw);
@@ -362,8 +362,8 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
                 errf(err, errn, "gpu-clock: reset FAILED (see the log)");
             return rc;
         }
-        int mhz = atoi(val);
-        if (mhz < 200 || mhz > 4096) {
+        int mhz = -1;
+        if (ut_parse_int_exact(val, &mhz) != 0 || mhz < 200 || mhz > 4096) {
             errf(err, errn, "gpu-clock: 200..4096 MHz | reset");
             return -1;
         }
@@ -374,7 +374,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
             errf(err, errn, "gpu-clock: lock FAILED (see the log)");
         return rc;
     }
-    if (!strcasecmp(key, "panel-od")) {
+    if (ut_ascii_ieq(key, "panel-od")) {
         int on = cmd_parse_bool(val);
         if (on < 0) {
             errf(err, errn, "panel-od: on|off");
@@ -382,7 +382,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         return dry ? 0 : ctrl_set_panel_od(hw, on != 0);
     }
-    if (!strcasecmp(key, "cpu-boost")) {
+    if (ut_ascii_ieq(key, "cpu-boost")) {
         int on = cmd_parse_bool(val);
         if (on < 0) {
             errf(err, errn, "cpu-boost: on|off");
@@ -390,7 +390,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         return dry ? 0 : ctrl_set_cpu_boost(hw, on != 0);
     }
-    if (!strcasecmp(key, "kbd")) {
+    if (ut_ascii_ieq(key, "kbd")) {
         int k = hw_kbd_from_name(val);
         if (k < 0) {
             errf(err, errn, "kbd: off|low|med|high");
@@ -398,7 +398,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         }
         return dry ? 0 : ctrl_set_kbd(hw, (hw_kbd_t)k);
     }
-    if (!strcasecmp(key, "aura"))
+    if (ut_ascii_ieq(key, "aura"))
         return cmd_aura(hw, val, dry, err, errn);
     if (ut_ascii_ieq(key, "fan")) {
         if (ut_ascii_ieq(val, "stock"))
@@ -414,9 +414,9 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         if (ut_ascii_ieq(val, "off"))
             return dry ? 0 : ctrl_fan_set_enabled(hw, false, false);
         {
-            char side[8] = {0}, sw[8] = {0};
+            char side[8] = {0}, sw[8] = {0}, extra[8] = {0};
             int on;
-            if (sscanf(val, "%7s %7s", side, sw) == 2 &&
+            if (sscanf(val, "%7s %7s %7s", side, sw, extra) == 2 &&
                 (ut_ascii_ieq(side, "cpu") || ut_ascii_ieq(side, "gpu"))) {
                 on = cmd_parse_bool(sw);
                 if (on < 0) {
@@ -442,9 +442,9 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
         errf(err, errn, "fan: stock|silent|cool|full|on|off|cpu on|gpu off|<saved-curve>");
         return -1;
     }
-    if (!strcasecmp(key, "fan-curve"))
+    if (ut_ascii_ieq(key, "fan-curve"))
         return cmd_fan_curve(hw, val, dry, err, errn);
-    if (!strcasecmp(key, "fan-write"))
+    if (ut_ascii_ieq(key, "fan-write"))
         return dry ? 0 : ctrl_fan_write(hw);
 
     errf(err, errn, "unknown key '%s'", key);

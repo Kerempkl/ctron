@@ -184,10 +184,25 @@ def run_fish(cfg, cases):
                       % sh_quote(line))
     proc = subprocess.run(["fish", "-c", "; ".join(script)], capture_output=True,
                           text=True, env=env_for(cfg))
-    # "candidate\tdescription"; --flag=value comes back with its prefix
-    out = [{re.sub(r"^--[a-z-]+=", "", c.split("\t")[0])
-            for c in chunk.split("\n") if c}
-           for chunk in proc.stdout.split("\x00\n")]
+    # "candidate\tdescription"; --flag=value comes back with its prefix.
+    # fish 3.x returns fuzzy subsequence matches alongside prefix matches
+    # (e.g. `--config-dir` for `--dr`), whereas fish 4.x stops at prefix
+    # matches; when genuine prefix matches exist for a non-empty word, keep
+    # only those so the check matches fish 4.x / bash / zsh semantics without
+    # masking wrong prefix candidates.
+    raw_chunks = proc.stdout.split("\x00\n")
+    out = []
+    for (line, _), chunk in zip(cases, raw_chunks):
+        cands = {re.sub(r"^--[a-z-]+=", "", c.split("\t")[0])
+                 for c in chunk.split("\n") if c}
+        words, trailing = split_line(line)
+        if not trailing and words:
+            pref = re.sub(r"^--[a-z-]+=", "", words[-1])
+            if pref:
+                prefixed = {c for c in cands if c.startswith(pref)}
+                if prefixed:
+                    cands = prefixed
+        out.append(cands)
     return out
 
 

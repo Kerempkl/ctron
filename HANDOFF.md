@@ -8,7 +8,42 @@
 
 ---
 
-## Latest session — 2026-12-10 (v0.16.0 Code Critique, Documentation Reorganization & AMD-Only Core Branch Note)
+## Latest session — 2026-12-23 (Release `v0.16.1` — Security Hardening, Remaining P0 Closures, CI & Modular Split)
+
+**Antigravity / ASUS TUF A-series** — closed all `v0.16.1` P0 findings (`REVIEW.md §1.1–§1.7`, flipping all remaining code `AUDIT.md` entries `A1, A7, C7, F4, F5, H1` back to `[x]`), added full ELF hardening + `make check-security` + GitHub Actions CI, split the 7 largest C source files into 40 focused units, and cut **`v0.16.1`**:
+
+- **C utility, control, CLI & CSV hardening (`src/util.{h,c}`, `src/control.c`, `src/control_power.c`, `src/cmds.c`, `src/cli_status.c`):**
+  - Fixed `ut_atomic_commit()` short-circuit `&&` fd leak (`fclose(f)` always executes) and closed `/dev/null` descriptors with `O_CLOEXEC` inside `argv_run()` / `write_bytes_via_argv_impl()`.
+  - Fixed `ut_find_in_path()` CWD binary-hijack bug (empty and relative `PATH` segments are skipped instead of resolving `./<name>`).
+  - Added `ut_sysfs_path_safe()` (canonical `/sys/...`, rejecting `.`/`..`, empty/trailing segments, and control bytes) gating `ut_priv_write()`, `ut_priv_write_bin()`, and `sysfs_write_paths()` prior to `sudo -n tee`.
+  - Added `ut_mode_root_exec_safe()` + `ut_trusted_root_exec()` (`lstat`+`stat` root-owned regular/symlink non-group/world-writable check) gating `/usr/local/bin/ctron-ppt` in `src/control_power.c`.
+  - Added `ut_parse_int_exact()`, migrated `cmds.c` (`hz`, `battery`, `nv-boost`, `nv-temp`, `gpu-clock`, `cpu-temp`) off raw `atoi()`, rejected trailing garbage tokens in `aura`/`fan-curve`/`fan`, and tightened `ut_read_int()` to return `-1` (`EINVAL`) on non-numeric/empty/trailing-garbage sysfs files instead of `0`.
+  - Hardened `--csv <file>` (`cmd_csv()`) to open once via `O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC` (`0600`) + `fstat(S_ISREG)` + `pread()` header verification, and added `lstat` ownership check to `ut_singleton_leave()`.
+  - Added `ut_ascii_ineq()` and `ut_ascii_icontains()`, replacing all 125 `strcasecmp`/`strncasecmp`/`strcasestr` calls across `src/` so ASCII folding stays immune to `tr_TR.UTF-8` `LC_CTYPE` (locked in `scripts/check-security.sh` `nm -u` check and tested under `LC_CTYPE=tr_TR.UTF-8`).
+  - Fixed `[` / `]` being dropped in active TUI text inputs (`ui_text_input_active()` + `editor_daeboard_typing()` in `src/ui/{ui,editor_daeboard}.c`; verified with `[n1]` notes in `scripts/tui_smoke.py`), switched `profile_gen_name()` / `fcurve_gen_name()` to one-shot `prof_seed_rng()`, annotated `ut_log`/`ut_progress`/`errf` with `format(printf)`, and fixed `-O1 -Werror` warnings in `src/hw_sensors.c` / `src/profile_meta.c`.
+- **Script hardening (`contrib/ctron-ppt`, `scripts/ctron-toggle.sh`):**
+  - Hardened `contrib/ctron-ppt` with `set -eu`, `umask 077`, fixed `PATH`, `is_pos_dec()` rejecting leading zeros (eliminating POSIX octal traps like `tctl 070 -> 56 °C`), `15000..150000 mW` + `SPL <= SPPT <= FPPT` enforcement, and `SMU_DIR` symlink refusal.
+  - Hardened `scripts/ctron-toggle.sh` to target only this user's live TUI via its singleton pidfile (`UID` + `/proc/<pid>/comm == ctron`, never signalling headless `--csv`/`--watch`/`--follow` or other users), scope `/tmp` fallback files by UID, create KWin scripts via `mktemp` (`$RANDOM` bashism removed), cap `ctron-toggle.log` at 32 KiB, and support common terminal emulators.
+- **Full ELF `HARDEN=1`, `make check-security`, tests & CI (`Makefile`, `scripts/check-security.sh`, `.github/workflows/ci.yml`, `tests/test_{util_config,hw_parse}.c`):**
+  - Expanded `HARDEN=1` to PIE (`-fPIE -pie`), Full RELRO (`-Wl,-z,relro,-z,now`), NX stack (`-Wl,-z,noexecstack`), `-fstack-protector-strong`, `-fstack-clash-protection`, `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2`, and `-Wformat -Wformat-security`.
+  - Added `scripts/check-security.sh` (`make check-security`, **47 checks** under `LC_ALL=C`: zero `system`/`popen`/`pclose`/`strcasecmp`/`strncasecmp`/`strcasestr` symbols, zero mutable `.data`/`.bss` in `hw*.o`, ELF PIE/Full RELRO/NX/Canary, POSIX `sh -n`, 27 adversarial `ctron-ppt` rejections + mock-SMU binary payload + symlink refusal, `ctron-toggle.sh` invariants & symlinked log test, `--csv` symlink refusal, `udevadm verify`, optional `shellcheck`).
+  - Added `.github/workflows/ci.yml` (`permissions: contents: read`, GCC+Clang `-Werror`, `HARDEN=1 LTO=1`, `clang --analyze -analyzer-werror`, UBSan+LSan, `shellcheck`, `udevadm verify`, `groff`, `check-version`, `check-help`, `comptest`, `tuitest-offline`, staged `install`/`uninstall`).
+- **Modular split of oversized C files (`src/`, `src/ui/`, `Makefile`, `scripts/check-security.sh`):**
+  - Split the 7 largest `.c` files (`1,794–3,899 L`) into focused `~190–1,300 L` units (26 → 40 `.c` files total, zero behavior change): `panel_telem_{full,cpu,gpu,sys}.c`, `panel_profiles{,_edit,_fcurve,_draw}.c`, `control{,_power,_periph}.c`, `profile{,_meta,_fcurve}.c`, `hw_{parse,topo}.c`, `panel_{workspace,power,system}.c`, and `main.c` + `cli_status.c` (retired duplicate `utf_cells()` → `ut_cells()`).
+- **Release bump & doc cleanup (`v0.16.1`):** updated `VERSION`, `README.md` badge (dropped duplicate TR quick-start block, synced `CTRON_SYSFS_ROOT` & `check-security`), `flake.nix`, `contrib/PKGBUILD`, promoted `CHANGELOG.md` `[0.16.1] — 2026-12-23`, synced `AGENTS.md`, `SECURITY.md` (fixed §4.3 `ctron-ppt` contradiction & `control*.c` refs), `CONTRIBUTING.md`, `REVIEW.md` (refreshed split-file refs & counts), `AUDIT.md`, `man/ctron.1`, trimmed completed-release repeats in `NEXT.md`, and archived the 2 completed design specs (`design-intel-hybrid-cpu.md`, `design-snapshot-topology-v2.md`) into `docs/history/` (deliberately leaving local `contrib/ctron.desktop` and `docs/banner.png` untouched).
+- **Verification (100% offline):**
+  - GCC `CFLAGS="-O2 -Wall -Wextra -Werror" HARDEN=1 LTO=1 make && HARDEN=1 make check-security`: PASS (0 warnings, `47 checks, elf=1`).
+  - Clang `CC=clang CFLAGS="-O2 -Wall -Wextra -Werror" HARDEN=1 make && HARDEN=1 make check-security`: PASS (0 warnings, `47 checks, elf=1`).
+  - Full-tree `clang --analyze -Xanalyzer -analyzer-werror`: PASS (40/40 `.c` files, 0 findings).
+  - UBSan + LSan (`-O1 -g -Wall -Wextra -Werror -fsanitize=undefined,leak -fno-sanitize-recover=all`) `make test`: PASS (`1485 + 19 = 1504 checks`, 0 UB, 0 leaks).
+  - `make check-version` (`0.16.1`), `make check-help`, `groff -man -Tutf8 -z -ww man/ctron.1`, `udevadm verify contrib/99-ctron.rules`, `make comptest` (bash/zsh/fish 75/75 each), `make tuitest-offline` (19/19 flows, 91 checks incl. `[n1]` bracketed note), and staged `make install PREFIX=/usr DESTDIR=... STRIP=0` + `make uninstall`: ALL PASS.
+- **Next:** push `v0.16.1` + tag `v0.16.1` (verifies first GitHub Actions CI run); then branch the lean AMD-only non-telemetry core `ctron` line or proceed to `v0.17.0` remaining hygiene (`REVIEW.md §2.2–§2.5`).
+
+Signed: **Antigravity** — `v0.16.1` release ready, verified offline.
+
+---
+
+## Previous session — 2026-12-10 (v0.16.0 Code Critique, Documentation Reorganization & AMD-Only Core Branch Note)
 
 **Antigravity / ASUS TUF A-series** — performed a fresh full-codebase engineering critique of `v0.16.0` (`5640f6b`), reorganized and archived stale documentation verbatim, logged all newly discovered bugs into `REVIEW.md` and `AUDIT.md`, and recorded the user's strategic branch plan:
 
@@ -95,7 +130,7 @@ Signed: **Antigravity** — Phase B audit fixes complete and verified.
 
 ## Previous session — 2026-12-08 (Intel CPU Support — Phase B Complete)
 
-**Antigravity / ASUS TUF A-series** — implemented **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) across all 5 packages (Intel RAPL PL1/PL2 + `thermald`, wrap-around-safe `energy_uj` watt telemetry, mainline `TCC Offset` `--cpu-temp`, PCI-verified `i915`/`xe` iGPU telemetry, `contrib/` least-privilege rules, docs, and full hermetic tests):
+**Antigravity / ASUS TUF A-series** — implemented **Phase B** of [docs/history/design-intel-hybrid-cpu.md](docs/history/design-intel-hybrid-cpu.md) across all 5 packages (Intel RAPL PL1/PL2 + `thermald`, wrap-around-safe `energy_uj` watt telemetry, mainline `TCC Offset` `--cpu-temp`, PCI-verified `i915`/`xe` iGPU telemetry, `contrib/` least-privilege rules, docs, and full hermetic tests):
 
 - **Paket 1 — `HW_PL_INTEL_RAPL` (MSR + MMIO) & `thermald` (`src/util.c`, `src/hw.{h,c}`, `src/hw_parse.c`, `src/control.c`, `src/main.c`):**
   - Added `/run/thermald/` to `ut_sys_path()`/`ut_sys_unroot()`, preserved `fopen`/`fgets` `errno` across `ut_read_file()`/`ut_read_u64()`, added pure `hw_rapl_uw_to_w()` and `hw_rapl_effective_w()`, and cached RAPL MSR/MMIO/core/uncore paths + constraint indices on `hw_state_t` (zero mutable static BSS).
@@ -122,7 +157,7 @@ Signed: **Antigravity** — Intel CPU support Phase B complete.
 - **Snapshot Core Limits `A` aggregate preservation (`src/ui/panel_profiles.c`):** `panel_profiles_cores_close()` now copies `res.freq = live_part.freq` (and includes `res.freq` in `changed`) so staging all live cores to a single MHz via `A` inside Snapshot Core Limits persists the collapsed aggregate ceiling instead of silently reverting to the old `freq`.
 - **Control layer consistency (`src/control.c`):** added 3-state `armoury_verify_pl()` Rule 4 read-back verification in `ctrl_pl_off()`, aligned `ctrl_set_cpu_temp()`'s missing-driver log branch with `ctrl_has_ryzen_smu_tctl(hw)` (for `asus-armoury` + `ryzen_smu` coexistence), and guarded `ctrl_set_epp()` against missing `energy_performance_preference` BEFORE unlocking `scaling_governor` (zero side effects on non-EPP CPUs).
 - **Regression tests (`tests/test_sysfs_mock.c`, `scripts/tui_smoke.py`):** added mock-sysfs assertions for `ctrl_pl_off()` read-back + no-side-effect missing-EPP refusal, and offline Intel TUI coverage of Snapshot Core Limits `A` collapsing to `freq = 3200`.
-- **Next:** ready to commit these 3 follow-up fixes, then proceed to **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
+- **Next:** ready to commit these 3 follow-up fixes, then proceed to **Phase B** of [docs/history/design-intel-hybrid-cpu.md](docs/history/design-intel-hybrid-cpu.md).
 
 Signed: **Antigravity** — Phase A second-pass audit fixes.
 
@@ -147,7 +182,7 @@ Signed: **Antigravity** — Phase A second-pass audit fixes.
   - Replaced stale `"CCD·all"` keybars with `"grp·all"`, rendered `"PKG PWR"` across `5 Telemetry` overview (`CPU` + `iGPU`) and iGPU detail on Intel (plus `"no supported iGPU detected"`), and updated remaining `README.md` prose (`PL1/PL2[/PL3]`, `group`).
 - **Tests & verification (`tests/test_{hw_parse,snapshots,sysfs_mock}.c`, `scripts/tui_smoke.py`, `docs/history/intel-problems-2026-12.md`):**
   - Added regression tests covering all 12 items; verified with `make`, `HARDEN=1 LTO=1 make`, `CC=clang make`, UBSan+LSan `make test`, `clang --analyze` (0 findings across 10 modified files), zero mutable static BSS in `hw*.o`, zero shell symbols in `build/ctron`, `make tuitest-offline` (19/19), live `make tuitest` (18/18), `make comptest` (3×64/64), `make check-version`, `make check-help`, and live `--doctor --json` / `--status --json`.
-- **Next:** ready to commit the Phase A fixes when requested, then proceed to **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
+- **Next:** ready to commit the Phase A fixes when requested, then proceed to **Phase B** of [docs/history/design-intel-hybrid-cpu.md](docs/history/design-intel-hybrid-cpu.md).
 
 Signed: **Antigravity** — Phase A audit fixes (`docs/history/intel-problems-2026-12.md` 12/12 closed).
 
@@ -155,11 +190,11 @@ Signed: **Antigravity** — Phase A audit fixes (`docs/history/intel-problems-20
 
 ## Previous session — 2026-12-08 (Phase A Code Audit → `docs/history/intel-problems-2026-12.md`)
 
-**Antigravity / ASUS TUF A-series** — performed a line-by-line post-commit audit of Phase A (`7851284`) against [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) and `AGENTS.md` rules, and captured every finding with exact file/line locations, fixes, and regression test plans in [docs/history/intel-problems-2026-12.md](docs/history/intel-problems-2026-12.md):
+**Antigravity / ASUS TUF A-series** — performed a line-by-line post-commit audit of Phase A (`7851284`) against [docs/history/design-intel-hybrid-cpu.md](docs/history/design-intel-hybrid-cpu.md) and `AGENTS.md` rules, and captured every finding with exact file/line locations, fixes, and regression test plans in [docs/history/intel-problems-2026-12.md](docs/history/intel-problems-2026-12.md):
 
 - **6 high-priority bugs logged:** `cmd_status()` unguarded `NULL` `hw_temp_src_name()` `printf("%s")`; `asus-armoury` live flag (`pl_limits_live`), Rule 4 read-back verify in `ctrl_set_pl()`, hardcoded `live ryzen_smu` label, and `pl_sysfs` armoury check; redundant `freq = group e ...` emission in `profile_meta_compact()` on hybrid single-core caps; snapshot `pl = Q45|B60|P80` and 2-vs-3 PL arity mismatch between `diff` and `apply`; Intel `--dry-run --cpu-temp` & TUI `1 Power` `CPU temp limit` staging mismatch; and `cmd_doctor()` `cpu_temp_limit_iface` missing `ryzen_smu` when `pl_mode == HW_PL_ARMOURY`.
 - **3 medium edge cases + cosmetic leftovers logged:** `hw_classify_cores()` Intel 3-tier fallback (`P`/`E`/`LP-E`) & `core_max <= 0` guard; `seed_field_from_live(SF_EPP)` no-op on `HW_EPP_UNKNOWN`; `pw_view_clamp()` landing on hidden `PW_PL3`; plus stale `"CCD·all"` keybar, `"APU PPT"` / `"no AMD iGPU detected"` overview labels, and remaining README prose (`PPT`/`CCD`).
-- **Next:** resolve all items in [docs/history/intel-problems-2026-12.md](docs/history/intel-problems-2026-12.md) in a focused `fix(cpu): ...` commit (with regression tests), then proceed to **Phase B** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md).
+- **Next:** resolve all items in [docs/history/intel-problems-2026-12.md](docs/history/intel-problems-2026-12.md) in a focused `fix(cpu): ...` commit (with regression tests), then proceed to **Phase B** of [docs/history/design-intel-hybrid-cpu.md](docs/history/design-intel-hybrid-cpu.md).
 
 Signed: **Antigravity** — Phase A audit recorded in `docs/history/intel-problems-2026-12.md`.
 
@@ -167,7 +202,7 @@ Signed: **Antigravity** — Phase A audit recorded in `docs/history/intel-proble
 
 ## Previous session — 2026-12-08 (Intel CPU & Unified Hybrid Topology — Phase A + Clean `PL`/`group` Rename)
 
-**Antigravity / ASUS TUF A-series** — implemented **Phase A** of [docs/design-intel-hybrid-cpu.md](docs/design-intel-hybrid-cpu.md) across all 32 touched files (hardware read/write layers, CLI/JSON/CSV, all TUI views, man/README/completions/tmpfiles, unit tests, all 5 hermetic `CTRON_SYSFS_ROOT` profiles, and offline hybrid TUI smoke tests):
+**Antigravity / ASUS TUF A-series** — implemented **Phase A** of [docs/history/design-intel-hybrid-cpu.md](docs/history/design-intel-hybrid-cpu.md) across all 32 touched files (hardware read/write layers, CLI/JSON/CSV, all TUI views, man/README/completions/tmpfiles, unit tests, all 5 hermetic `CTRON_SYSFS_ROOT` profiles, and offline hybrid TUI smoke tests):
 
 - **Hardware read layer (`src/hw.h`, `src/hw_internal.h`, `src/hw_parse.c`, `src/hw.c`, `src/hw_sensors.c`):**
   - Added `hw_cpu_vendor_t` (`vendor_id` → `amd`/`intel`/`unknown`), `hw_temp_src_t`, and cached `coretemp` reader (`Package id 0`, `TjMax` via `temp*_crit`, `temp*_max`, and rootless per-core temps matched strictly against raw `core_sysfs_id[i]`); `hw_read_cpu_temp()` re-probes once immediately on stale hwmon after suspend/resume.

@@ -347,6 +347,7 @@ void cf_reset_staging(void);
 
 void editor_daeboard_open(void);
 void editor_daeboard_close(void);
+bool editor_daeboard_typing(void);
 void editor_daeboard_draw(struct ncplane *n, const rect_t *r);
 void editor_daeboard_key(uint32_t key);
 void editor_daeboard_act(int id);

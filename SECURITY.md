@@ -12,7 +12,7 @@ When hardware settings need to be modified, it relies on a strict fallback chain
 
 ```
 User Action (TUI / CLI / mode / snapshot)
-  └── ctrl_*() write functions (src/control.c)
+  └── ctrl_*() write functions (src/control*.c)
         └── ut_priv_write() (src/util.c)
               ├── 1. Direct sysfs write (fopen / fwrite) -> if file is writable by user
               └── 2. sudo -n tee <path> -> passwordless sudo fallback (non-interactive)
@@ -50,21 +50,41 @@ Other privileged operations:
   bounded by `timeout -k1 3`. Binary discovery (`ut_have_cmd`,
   `nvidia_smi_bin`) uses pure-C `PATH` scanning (`ut_find_in_path`,
   `stat S_ISREG` + `access X_OK`) with zero forks.
-- **Residual Risk:** Standard `PATH` resolution is inherited for non-absolute
-  binary names, but no shell ever parses any argument or command string.
+- **Residual Risk:** `ut_find_in_path()` skips empty and relative `PATH`
+  segments (preventing `./<binary>` CWD hijacking), and `ut_priv_write()` /
+  `ut_priv_write_bin()` / `sysfs_write_paths()` validate `ut_sysfs_path_safe()`
+  (canonical `/sys/...`, no `.`/`..` traversal, no control bytes) before ever
+  invoking `sudo -n tee`. No shell ever parses any argument or command string.
   *(Writes resolved 2026-10-26; remaining read-only `popen`/`ut_exec` calls
-  retired 2026-11-24 in `v0.11.0`.)*
+  retired 2026-11-24 in `v0.11.0`; `PATH` CWD-hijack & `/sys/` path-gate
+  added 2026-12-23.)*
 
 ### 2.3. IPC & File Race Conditions
 - **Current State:**
   - Singleton lock: `$XDG_RUNTIME_DIR/ctron-tui.pid` (falls back to
     `$TMPDIR/ctron-tui-<uid>.pid` or `/tmp/ctron-tui-<uid>.pid`, shared by
-    no-args TUI and `--tui`).
-  - Toggle claim: `$XDG_RUNTIME_DIR/ctron-toggle.launching`.
+    no-args TUI and `--tui`; `ut_singleton_leave()` verifies `lstat` regular
+    file + UID ownership before unlinking).
+  - Toggle helper (`scripts/ctron-toggle.sh`): targets ONLY this user's live
+    fullscreen TUI via the singleton pidfile (verified against UID and
+    `/proc/<pid>/comm == ctron`, never signalling headless `--csv`/`--watch`/
+    `--follow` or other users), scopes `/tmp` fallbacks by UID, creates KWin
+    helper scripts atomically via `mktemp` under `umask 077`, refuses symlinked
+    logs, and caps `ctron-toggle.log` at 32 KiB.
+  - CSV telemetry logger (`--csv <file>`): opens once with
+    `O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC` (mode `0600`),
+    refuses symlinks and non-regular files, and validates the existing header
+    via `pread()` with zero TOCTOU gap.
   - `daeboard` socket: `/run/daeboard/daeboard.sock` (mode `0660`, group `wheel`).
-- **Residual Risk:** If `$XDG_RUNTIME_DIR` is not set and `/tmp` is shared,
-  symlink or TOCTOU attacks must be strictly prevented using `O_CREAT | O_EXCL`
-  and verifying ownership.
+- **Build & CI verification:** `HARDEN=1` compiles and links with PIE
+  (`-fPIE -pie`), Full RELRO (`-Wl,-z,relro,-z,now`), NX stack
+  (`-Wl,-z,noexecstack`), `-fstack-protector-strong`,
+  `-fstack-clash-protection`, `-D_FORTIFY_SOURCE=2`, and
+  `-Wformat -Wformat-security`. `HARDEN=1 make check-security` (and
+  `.github/workflows/ci.yml`) automatically verifies zero `system`/`popen`/
+  `pclose` symbols, zero mutable `.data`/`.bss` in `hw*.o`, ELF mitigations,
+  `contrib/ctron-ppt` adversarial rejection + payload encoding, toggle/CSV
+  symlink guards, and `udevadm verify`.
 
 ### 2.4. Uncontrolled Configuration & File Parsing
 - **Profile names:** Sanitized by `profile_sanitize_name()` to strictly allow
@@ -203,8 +223,8 @@ group-write rules of §4.6, the `tee` lines become unnecessary.
 | Purpose | Exact invocation | Where |
 |---|---|---|
 | sysfs writes: fan curve points + `pwmN_enable` (asus-nb-wmi hwmon), PL/panel-OD via asus-armoury attributes, Intel `intel-rapl` powercap (`enabled` / `constraint_*_power_limit_uw`) & `TCC Offset` (`cur_state` / `tcc_offset_degree_celsius`), `platform_profile`, per-core cpufreq `scaling_max_freq`/`scaling_governor`/`energy_performance_preference`/`boost` + global `boost` / `intel_pstate/no_turbo` + processor `firmware_node/thermal_cooling/cur_state` (`0` refresh only), charge threshold, kbd brightness | `sudo -n tee <path>` | `ut_priv_write` (util.c) / `sysfs_write_paths` (control.c) |
-| PPT & CPU temp limit (SMU) | when `ryzen_smu` is loaded on supported silicon, direct binary writes to `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` if writable, else `sudo -n /usr/local/bin/ctron-ppt <mW> <mW> <mW>` / `tctl <60..95>` if installed, else `sudo -n tee /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}`, else `sudo -n <ryzenadj> -a/-c/-b` / `-f` fallback (`ryzenadj` optional) | `ppt_write` / `tctl_write` (control.c) |
-| GPU clock lock / reset | `sudo -n /usr/sbin/nvidia-smi -lgc <m>,<m>` / `-rgc` — the absolute path is resolved on `PATH` via `ut_find_in_path()` at runtime | `ctrl_gpu_clock_*` (control.c) |
+| PPT & CPU temp limit (SMU) | when `ryzen_smu` is loaded on supported silicon, direct binary writes to `/sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}` if writable, else `sudo -n /usr/local/bin/ctron-ppt <mW> <mW> <mW>` / `tctl <60..95>` if installed, else `sudo -n tee /sys/kernel/ryzen_smu_drv/{smu_args,mp1_smu_cmd}`, else `sudo -n <ryzenadj> -a/-c/-b` / `-f` fallback (`ryzenadj` optional) | `ppt_write` / `tctl_write` (control_power.c) |
+| GPU clock lock / reset | `sudo -n /usr/sbin/nvidia-smi -lgc <m>,<m>` / `-rgc` — the absolute path is resolved on `PATH` via `ut_find_in_path()` at runtime | `ctrl_gpu_clock_*` (control_periph.c) |
 | daeboard control (optional) | `sudo -n systemd-run --unit=daeboard --collect <bin>` and `sudo -n <install-script>` | daeboard.c |
 | capability probes | `sudo -n true` | `--doctor`, daeboard |
 
@@ -267,36 +287,29 @@ with group-write on exactly the nodes ctron writes.
 
 ### 4.3 Stricter variant: the `ctron-ppt` wrapper
 
-Root-owned, mode 0755, only ever three integers:
-
-```sh
-#!/bin/sh
-# /usr/local/bin/ctron-ppt
-set -eu
-[ "$#" -eq 3 ] || exit 2
-case "$1$2$3" in *[!0-9]*) exit 2 ;; esac
-exec /usr/bin/ryzenadj -a "$1" -c "$2" -b "$3"
-```
+Replace any `ryzenadj *` or `ryzen_smu_drv` `tee` sudoers rules with the
+dedicated wrapper shipped in `contrib/ctron-ppt` (root-owned, mode `0755`):
 
 ```sudoers
 youruser ALL=(root) NOPASSWD: /usr/local/bin/ctron-ppt
 ```
 
-Replace the `ryzenadj *` line with this and the SMU surface shrinks
-to exactly three watt values. Since 2026-10-26 ctron probes
-`/usr/local/bin/ctron-ppt` first (`access(X_OK)` at write time), so an
-installed + allowed wrapper means ryzenadj is never invoked directly
-by ctron. A missing wrapper or a denied sudo rule falls through to
-the direct candidates (§4.1) — no configuration needed.
+`contrib/ctron-ppt` runs with `set -eu`, `umask 077`, and a fixed `PATH`. It
+accepts only either three strictly positive decimal integers without leading
+zeros (`<SPL mW> <SPPT mW> <FPPT mW>`, `15000..150000 mW` with
+`SPL <= SPPT <= FPPT`, eliminating POSIX octal traps such as `070 -> 56`) or
+`tctl <60..95>`, refuses symlinked `ryzen_smu_drv` nodes, writes natively
+through `/sys/kernel/ryzen_smu_drv` on supported silicon, and falls back to
+`ryzenadj` named by absolute path in one `RYZENADJ=` line at the top (Arch
+and CachyOS: `/usr/bin/ryzenadj`; elsewhere set the literal path there — it
+never searches `PATH`).
 
-`contrib/ctron-ppt` is this wrapper as a file. It accepts either three
-positive decimal integers (`<SPL mW> <SPPT mW> <FPPT mW>`, at most six
-digits) or `tctl <60..95>`, writes natively through `/sys/kernel/ryzen_smu_drv`
-on supported silicon, and falls back to `ryzenadj` named by absolute path
-in one `RYZENADJ=` line at the top (Arch and CachyOS: `/usr/bin/ryzenadj`;
-elsewhere put the literal path there — it does not search `PATH`). *(Open
-hardening tracked in `REVIEW.md §1.3`: reject leading-zero octal inputs
-and enforce realistic min/max watt bounds on mW arguments.)* Install it with
+On the C side, `src/control_power.c` probes `/usr/local/bin/ctron-ppt` first
+via `ut_trusted_root_exec()` (`lstat` + `stat`: root-owned `uid == 0`,
+regular file, neither group- nor world-writable) before invoking `sudo -n`.
+An installed + allowed wrapper means `ryzenadj` is never invoked directly by
+ctron; a missing wrapper or denied sudo rule falls through cleanly to the
+direct candidates (§4.1). Install it with:
 
 ```sh
 sudo install -o root -g root -m 0755 contrib/ctron-ppt /usr/local/bin/ctron-ppt

@@ -31,7 +31,7 @@ const display_ops_t *display_get(void)
     const char *force = getenv("DISPLAY_BACKEND");
     if (force && force[0]) {
         for (int i = 0; s_backends[i]; i++) {
-            if (!strcasecmp(s_backends[i]->name, force)) {
+            if (ut_ascii_ieq(s_backends[i]->name, force)) {
                 cached = s_backends[i];
                 return cached;
             }

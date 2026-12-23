@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <locale.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -520,6 +521,37 @@ static void check_int_parse_clamps(void)
     }
     CHECK(ut_read_int(path) == 2400, "read_int plain value");
     CHECK(ut_read_int("/nonexistent-ctron2-test") == -1, "read_int missing -> -1");
+
+    /* Non-numeric, empty, and trailing-garbage sysfs files must return -1,
+     * never 0 (critical for inverted 0=ON nodes like intel_pstate/no_turbo). */
+    f = fopen(path, "w");
+    if (f) { fputs("abc\n", f); fclose(f); }
+    CHECK(ut_read_int(path) == -1, "read_int non-numeric -> -1");
+    f = fopen(path, "w");
+    if (f) { fputs("   \n", f); fclose(f); }
+    CHECK(ut_read_int(path) == -1, "read_int whitespace -> -1");
+    f = fopen(path, "w");
+    if (f) { fputs("0garbage\n", f); fclose(f); }
+    CHECK(ut_read_int(path) == -1, "read_int trailing garbage -> -1");
+    f = fopen(path, "w");
+    if (f) { fputs("0\n", f); fclose(f); }
+    CHECK(ut_read_int(path) == 0, "read_int honest 0 stays 0");
+
+    /* ut_parse_int_exact: strict integer parser for CLI / cmds.c */
+    int pv = -999;
+    CHECK(ut_parse_int_exact("42", &pv) == 0 && pv == 42, "parse_int_exact plain");
+    CHECK(ut_parse_int_exact("  -7\t", &pv) == 0 && pv == -7, "parse_int_exact trimmed neg");
+    CHECK(ut_parse_int_exact("0", &pv) == 0 && pv == 0, "parse_int_exact zero");
+    CHECK(ut_parse_int_exact("80abc", &pv) != 0, "parse_int_exact rejects trailing letters");
+    CHECK(ut_parse_int_exact("60 70", &pv) != 0, "parse_int_exact rejects second token");
+    CHECK(ut_parse_int_exact("", &pv) != 0 && ut_parse_int_exact("   ", &pv) != 0,
+          "parse_int_exact rejects empty/blank");
+    CHECK(ut_parse_int_exact("99999999999999", &pv) != 0 && errno == ERANGE,
+          "parse_int_exact rejects overflow with ERANGE");
+    CHECK(ut_parse_int_exact("-99999999999999", &pv) != 0 && errno == ERANGE,
+          "parse_int_exact rejects underflow with ERANGE");
+    CHECK(ut_parse_int_exact(NULL, &pv) != 0 && ut_parse_int_exact("1", NULL) != 0,
+          "parse_int_exact rejects NULL");
 
     int out[4] = {0};
     int n = ut_parse_ints("99999999999999,-99999999999999,42", out, 4);
@@ -1236,6 +1268,196 @@ static void check_read_u64(void)
           "ut_read_u64 rejects NULL path with EINVAL");
 }
 
+static void check_security_hardening(void)
+{
+    /* 1. ut_sysfs_path_safe: strict /sys/ prefix, no traversal, no control bytes */
+    CHECK(ut_sysfs_path_safe("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"),
+          "sysfs_path_safe accepts cpufreq path");
+    CHECK(ut_sysfs_path_safe("/sys/bus/pci/devices/0000:00:04.0/tcc_offset_degree_celsius"),
+          "sysfs_path_safe accepts dotted PCI BDF");
+    CHECK(ut_sysfs_path_safe("/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw"),
+          "sysfs_path_safe accepts colon powercap node");
+    CHECK(ut_sysfs_path_safe("/sys/class/leds/asus::kbd_backlight/brightness"),
+          "sysfs_path_safe accepts double-colon led node");
+    CHECK(!ut_sysfs_path_safe(NULL) && !ut_sysfs_path_safe("") &&
+              !ut_sysfs_path_safe("/sys/") && !ut_sysfs_path_safe("sys/a"),
+          "sysfs_path_safe rejects null/empty/root/relative");
+    CHECK(!ut_sysfs_path_safe("/etc/passwd") && !ut_sysfs_path_safe("/tmp/x") &&
+              !ut_sysfs_path_safe("/proc/sys/kernel/hostname"),
+          "sysfs_path_safe rejects non-/sys paths");
+    CHECK(!ut_sysfs_path_safe("/sys/../etc/passwd") &&
+              !ut_sysfs_path_safe("/sys/devices/cpu/..") &&
+              !ut_sysfs_path_safe("/sys/devices/./cpu") &&
+              !ut_sysfs_path_safe("/sys/devices//cpu") &&
+              !ut_sysfs_path_safe("/sys/devices/cpu/"),
+          "sysfs_path_safe rejects traversal, dot, empty and trailing segments");
+    CHECK(!ut_sysfs_path_safe("/sys/devices/a\nb") &&
+              !ut_sysfs_path_safe("/sys/devices/a\rb") &&
+              !ut_sysfs_path_safe("/sys/devices/a\tb"),
+          "sysfs_path_safe rejects control characters");
+
+    /* 2. ut_mode_root_exec_safe & ut_trusted_root_exec */
+    CHECK(ut_mode_root_exec_safe(0, S_IFREG | 0755) &&
+              ut_mode_root_exec_safe(0, S_IFREG | 0700) &&
+              ut_mode_root_exec_safe(0, S_IFREG | 0555),
+          "mode_root_exec_safe accepts root-owned 0755/0700/0555");
+    CHECK(!ut_mode_root_exec_safe(1000, S_IFREG | 0755),
+          "mode_root_exec_safe rejects non-root owner");
+    CHECK(!ut_mode_root_exec_safe(0, S_IFREG | 0775) &&
+              !ut_mode_root_exec_safe(0, S_IFREG | 0757) &&
+              !ut_mode_root_exec_safe(0, S_IFREG | 0777),
+          "mode_root_exec_safe rejects group/world-writable");
+    CHECK(!ut_mode_root_exec_safe(0, S_IFREG | 0644) &&
+              !ut_mode_root_exec_safe(0, S_IFDIR | 0755),
+          "mode_root_exec_safe rejects non-exec and directories");
+    CHECK(!ut_trusted_root_exec(NULL) && !ut_trusted_root_exec("sh") &&
+              !ut_trusted_root_exec("/nonexistent-ctron-wrapper"),
+          "trusted_root_exec rejects null/relative/missing");
+
+    /* 3. ut_find_in_path must never resolve ./binary via empty or relative PATH */
+    char tmpd[] = "/tmp/ctron-sec-XXXXXX";
+    CHECK(mkdtemp(tmpd) != NULL, "sec mkdtemp");
+    if (tmpd[0]) {
+        char probe[300];
+        snprintf(probe, sizeof probe, "%s/ctron-cwd-probe", tmpd);
+        FILE *pf = fopen(probe, "w");
+        CHECK(pf != NULL, "create cwd probe");
+        if (pf) {
+            fputs("#!/bin/sh\nexit 0\n", pf);
+            fclose(pf);
+            chmod(probe, 0755);
+        }
+        if (geteuid() != 0) {
+            CHECK(!ut_trusted_root_exec(probe),
+                  "trusted_root_exec rejects user-owned executable");
+        }
+        char saved_cwd[512] = "";
+        bool have_cwd = (getcwd(saved_cwd, sizeof saved_cwd) != NULL);
+        const char *old_path_env = getenv("PATH");
+        char saved_path[1024] = "";
+        if (old_path_env)
+            snprintf(saved_path, sizeof saved_path, "%s", old_path_env);
+
+        if (have_cwd && chdir(tmpd) == 0) {
+            char resolved[256] = "";
+            setenv("PATH", ":/nonexistent-ctron-dir", 1);
+            CHECK(ut_find_in_path("ctron-cwd-probe", resolved, sizeof resolved) != 0,
+                  "ut_find_in_path ignores leading empty PATH entry (no ./ hijack)");
+            setenv("PATH", "/nonexistent-ctron-dir:", 1);
+            CHECK(ut_find_in_path("ctron-cwd-probe", resolved, sizeof resolved) != 0,
+                  "ut_find_in_path ignores trailing empty PATH entry (no ./ hijack)");
+            setenv("PATH", ".:/nonexistent-ctron-dir", 1);
+            CHECK(ut_find_in_path("ctron-cwd-probe", resolved, sizeof resolved) != 0,
+                  "ut_find_in_path ignores relative '.' PATH entry");
+            setenv("PATH", tmpd, 1);
+            CHECK(ut_find_in_path("ctron-cwd-probe", resolved, sizeof resolved) == 0 &&
+                      strcmp(resolved, probe) == 0,
+                  "ut_find_in_path resolves absolute PATH entry cleanly");
+            CHECK(chdir(saved_cwd) == 0, "restore cwd after PATH probe");
+        }
+        if (old_path_env)
+            setenv("PATH", saved_path, 1);
+        else
+            unsetenv("PATH");
+        unlink(probe);
+
+        /* 4. ut_atomic_commit must close FILE * even when fflush/fsync fails */
+        long fds0 = count_fds();
+        for (int i = 0; i < 30; i++) {
+            FILE *ff = fopen("/dev/full", "w");
+            if (ff) {
+                fputs("trigger-enospc", ff);
+                CHECK(ut_atomic_commit(ff, "/tmp/ctron-no-such-tmp",
+                                       "/tmp/ctron-no-such-dst") != 0,
+                      "atomic_commit fails on /dev/full");
+            }
+        }
+        long fds1 = count_fds();
+        if (fds0 >= 0 && fds1 >= 0)
+            CHECK(fds1 - fds0 <= 4, "failed ut_atomic_commit leaks zero fds");
+
+        rmdir(tmpd);
+    }
+
+    /* 5. cmds.c strict integer & trailing-token validation (REVIEW.md §1.5) */
+    hw_state_t hw;
+    memset(&hw, 0, sizeof hw);
+    hw.hz_cur = 60;
+    char err[128];
+    CHECK(cmd_validate(&hw, "hz", "60xyz", err, sizeof err) != 0,
+          "cmd_validate rejects hz trailing garbage");
+    CHECK(cmd_validate(&hw, "battery", "80abc", err, sizeof err) != 0,
+          "cmd_validate rejects battery trailing garbage");
+    CHECK(cmd_validate(&hw, "nv-boost", "15w", err, sizeof err) != 0,
+          "cmd_validate rejects nv-boost trailing garbage");
+    CHECK(cmd_validate(&hw, "nv-temp", "80c", err, sizeof err) != 0,
+          "cmd_validate rejects nv-temp trailing garbage");
+    CHECK(cmd_validate(&hw, "gpu-clock", "1400foo", err, sizeof err) != 0,
+          "cmd_validate rejects gpu-clock trailing garbage");
+    CHECK(cmd_validate(&hw, "aura", "static red bogus", err, sizeof err) != 0,
+          "cmd_validate rejects aura extra trailing token");
+    CHECK(cmd_validate(&hw, "fan-curve", "cpu 40,60 80,120 extra", err, sizeof err) != 0,
+          "cmd_validate rejects fan-curve extra trailing token");
+    CHECK(cmd_validate(&hw, "fan", "cpu on extra", err, sizeof err) != 0,
+          "cmd_validate rejects fan side extra trailing token");
+    /* Valid forms still pass */
+    CHECK(cmd_validate(&hw, "hz", "60", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "battery", "80", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "nv-boost", "15", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "nv-temp", "80", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "gpu-clock", "1400", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "aura", "static red", err, sizeof err) == 0 &&
+              cmd_validate(&hw, "fan", "cpu on", err, sizeof err) == 0,
+          "cmd_validate accepts valid strict inputs");
+
+    /* 6. ASCII case-folding immunity under tr_TR.UTF-8 (REVIEW.md §1.1) */
+    {
+        const char *prev_loc = setlocale(LC_CTYPE, NULL);
+        char saved_loc[64] = "";
+        if (prev_loc)
+            snprintf(saved_loc, sizeof saved_loc, "%s", prev_loc);
+        (void)setlocale(LC_CTYPE, "tr_TR.UTF-8");
+
+        CHECK(ut_ascii_ieq("Ice", "ice") && ut_ascii_ieq("STATIC", "static") &&
+                  ut_ascii_ieq("QUIET", "quiet") && !ut_ascii_ieq("ice", "iced"),
+              "ut_ascii_ieq folds ASCII I/i cleanly under tr_TR.UTF-8");
+        CHECK(ut_ascii_ineq("FREQ CORE 0 3000", "freq core ", 10) &&
+                  ut_ascii_ineq("FAN-CURVE cpu", "fan-curve", 9) &&
+                  !ut_ascii_ineq("freq", "frex", 4),
+              "ut_ascii_ineq matches ASCII prefixes cleanly under tr_TR.UTF-8");
+        CHECK(ut_ascii_icontains("tee: Device or resource BUSY", "busy") &&
+                  !ut_ascii_icontains("tee: permission denied", "busy"),
+              "ut_ascii_icontains matches ASCII substrings cleanly");
+        CHECK(hw_profile_from_name("QUIET") == HW_QUIET &&
+                  hw_kbd_from_name("HIGH") == HW_KBD_HIGH &&
+                  ctrl_aura_effect_idx("STATIC") == 0 &&
+                  cmd_is_key("PROFILE") == 1 &&
+                  cmd_validate(&hw, "PROFILE", "QUIET", err, sizeof err) == 0 &&
+                  cmd_validate(&hw, "AURA", "STATIC ICE", err, sizeof err) == 0,
+              "profile/kbd/aura/cmds stay locale-independent under tr_TR.UTF-8");
+
+        if (saved_loc[0])
+            (void)setlocale(LC_CTYPE, saved_loc);
+        else
+            (void)setlocale(LC_CTYPE, "C");
+    }
+
+    /* 7. One-shot RNG seeding: consecutive generated names must vary */
+    {
+        char a[PROFILE_NAME_MAX], b[PROFILE_NAME_MAX], c[PROFILE_NAME_MAX];
+        profile_gen_name(a, sizeof a);
+        profile_gen_name(b, sizeof b);
+        profile_gen_name(c, sizeof c);
+        CHECK(strcmp(a, b) != 0 || strcmp(b, c) != 0,
+              "profile_gen_name does not re-seed to identical names in one second");
+        fcurve_gen_name(a, sizeof a);
+        fcurve_gen_name(b, sizeof b);
+        fcurve_gen_name(c, sizeof c);
+        CHECK(strcmp(a, b) != 0 || strcmp(b, c) != 0,
+              "fcurve_gen_name does not re-seed to identical names in one second");
+    }
+}
+
 void test_util_config_run(void)
 {
     check_fgets_full();
@@ -1259,4 +1481,5 @@ void test_util_config_run(void)
     check_tinput();
     check_boot_memory_and_startup_snap();
     check_read_u64();
+    check_security_hardening();
 }

@@ -176,8 +176,8 @@ static void cf_absent_drop(int ai)
     for (int i = ai; i + 1 < an; i++) {
         g_ui.prof_cf_absent_kind[i] = g_ui.prof_cf_absent_kind[i + 1];
         g_ui.prof_cf_absent_id[i] = g_ui.prof_cf_absent_id[i + 1];
-        snprintf(g_ui.prof_cf_absent_tok[i], sizeof(g_ui.prof_cf_absent_tok[0]),
-                 "%s", g_ui.prof_cf_absent_tok[i + 1]);
+        memmove(g_ui.prof_cf_absent_tok[i], g_ui.prof_cf_absent_tok[i + 1],
+                sizeof(g_ui.prof_cf_absent_tok[0]));
         g_ui.prof_cf_absent_mhz[i] = g_ui.prof_cf_absent_mhz[i + 1];
     }
     g_ui.prof_cf_absent_n = an - 1;

@@ -1,6 +1,6 @@
 # Intel CPU & Birleşik Hibrit Topoloji Desteği — Tasarım Belgesi
 
-> **Durum:** TASARIM ONAYLANDI (henüz uygulanmadı — yalnız tasarım ve yol haritası).
+> **Durum:** UYGULANDI (`v0.16.0`, Faz A + Faz B — hermetik mock'larla doğrulandı; gerçek Intel laptop §12 saha doğrulaması açık · arşiv).
 > **Tarih:** 2026-12-06 · **Taban sürüm:** `v0.15.2` (Faz 2A/2B `hw*.c` bölünmesi + `CTRON_SYSFS_ROOT` kalkanı üzerine).
 > **Amaç:** `ctron`'a Intel Core / Core Ultra ASUS laptop desteğini (TUF F-serisi, ROG Strix/Zephyrus Intel) ve **hem Intel (P/E/LP-E) hem AMD (Zen 4/4c, Zen 5/5c)** hibrit çekirdek topolojisini tek bir yalın mimaride, temiz vendor-bağımsız adlandırmayla (`PL1/PL2/PL3`, `group`) eklemek. Bu belge bağımsız okunabilir olacak biçimde yazılmıştır; kaynak satır referansları izlenebilirlik içindir.
 
