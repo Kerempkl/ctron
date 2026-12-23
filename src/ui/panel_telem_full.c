@@ -977,43 +977,39 @@ void panel_telem_full_act(int id)
  * the rates stay honest even when the tick gap stretches past 250 ms. */
 void telem_poll(hw_state_t *hw, long now_ms)
 {
-    static long prev_ms = -1;
-    static long long prev_rd = -1, prev_wr = -1;
-    static long long prev_rx = -1, prev_tx = -1;
-
     if (!telem_tick(now_ms))
         return;
 
     double rd_bs = -1, wr_bs = -1;
-    if (hw->disk_rd_sectors >= 0 && prev_rd >= 0 && prev_ms > 0 &&
-        now_ms > prev_ms) {
-        double dt = (double)(now_ms - prev_ms) / 1000.0;
-        long long d = hw->disk_rd_sectors - prev_rd;
+    if (hw->disk_rd_sectors >= 0 && g_ui.telem_prev_rd >= 0 &&
+        g_ui.telem_prev_ms > 0 && now_ms > g_ui.telem_prev_ms) {
+        double dt = (double)(now_ms - g_ui.telem_prev_ms) / 1000.0;
+        long long d = hw->disk_rd_sectors - g_ui.telem_prev_rd;
         if (d >= 0)
             rd_bs = (double)d * 512.0 / dt;
-        d = hw->disk_wr_sectors - prev_wr;
+        d = hw->disk_wr_sectors - g_ui.telem_prev_wr;
         if (d >= 0)
             wr_bs = (double)d * 512.0 / dt;
     }
-    prev_rd = hw->disk_rd_sectors;
-    prev_wr = hw->disk_wr_sectors;
+    g_ui.telem_prev_rd = hw->disk_rd_sectors;
+    g_ui.telem_prev_wr = hw->disk_wr_sectors;
 
     /* same delta rule over the summed interface counters; a counter
      * reset (interface gone) reads as one unknown tick, not a spike */
     double rx_bs = -1, tx_bs = -1;
-    if (hw->net_rx_tot >= 0 && prev_rx >= 0 && prev_ms > 0 &&
-        now_ms > prev_ms) {
-        double dt = (double)(now_ms - prev_ms) / 1000.0;
-        long long d = hw->net_rx_tot - prev_rx;
+    if (hw->net_rx_tot >= 0 && g_ui.telem_prev_rx >= 0 &&
+        g_ui.telem_prev_ms > 0 && now_ms > g_ui.telem_prev_ms) {
+        double dt = (double)(now_ms - g_ui.telem_prev_ms) / 1000.0;
+        long long d = hw->net_rx_tot - g_ui.telem_prev_rx;
         if (d >= 0)
             rx_bs = (double)d / dt;
-        d = hw->net_tx_tot - prev_tx;
+        d = hw->net_tx_tot - g_ui.telem_prev_tx;
         if (d >= 0)
             tx_bs = (double)d / dt;
     }
-    prev_rx = hw->net_rx_tot;
-    prev_tx = hw->net_tx_tot;
-    prev_ms = now_ms;
+    g_ui.telem_prev_rx = hw->net_rx_tot;
+    g_ui.telem_prev_tx = hw->net_tx_tot;
+    g_ui.telem_prev_ms = now_ms;
 
     telem_push(TS_CPU_TEMP, hw->cpu_temp_mc > 0 ? hw->cpu_temp_mc / 1000.0
                                                 : (double)hw->cpu_temp);

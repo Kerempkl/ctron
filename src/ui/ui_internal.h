@@ -180,6 +180,11 @@ typedef struct ui_ctx {
     tinput_t lt_hex;
     int lt_hex_active;
 
+    /* telemetry delta state (owned by g_ui, reset on ui_run) */
+    long telem_prev_ms;
+    long long telem_prev_rd, telem_prev_wr;
+    long long telem_prev_rx, telem_prev_tx;
+
     /* settings overlay (',') */
     int set_sel;
     bool set_in_modes;

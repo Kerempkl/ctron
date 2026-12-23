@@ -1,0 +1,16 @@
+BasedOnStyle: LLVM
+Language: C
+Standard: c11
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+BreakBeforeBraces: Linux
+PointerAlignment: Right
+IndentCaseLabels: false
+SortIncludes: false
+ReflowComments: false
+AlignTrailingComments: false
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortFunctionsOnASingleLine: Empty

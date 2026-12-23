@@ -511,7 +511,6 @@ static int fan_write_sysfs(hw_state_t *hw, const char *base,
                            const fan_curve_t *cpu8,
                            const fan_curve_t *gpu8)
 {
-    static bool sysfs_dead_logged;
     char path[300], val[16];
 
     /* Probe the first writable node immediately: if permission is denied
@@ -553,8 +552,8 @@ static int fan_write_sysfs(hw_state_t *hw, const char *base,
 
 denied:
     hw->fan_sysfs_dead = true;
-    if (!sysfs_dead_logged) {
-        sysfs_dead_logged = true;
+    if (!hw->cache.fan_sysfs_dead_logged) {
+        hw->cache.fan_sysfs_dead_logged = true;
         ut_log("fan sysfs path unwritable this session — asusctl path only");
     }
     return -1;

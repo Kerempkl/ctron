@@ -104,8 +104,10 @@ static void check_no_sudo(void)
     hw.has_nvidia_smi = true;
     hw.gpu_mhz_max = 2400;
 
+    char lbuf[UT_LOG_LEN];
     CHECK(ctrl_set_pl(&hw, 45, 55, 55) != 0, "no-sudo blocks ryzenadj pl");
-    CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+    CHECK(ut_log_get(0, lbuf, sizeof(lbuf)) == 0 &&
+              strstr(lbuf, "write_pref=no sudo") != NULL,
           "no-sudo pl logs honest reason");
 
     {
@@ -114,11 +116,12 @@ static void check_no_sudo(void)
                                        &fmin, &fmax);
         char perr[128] = "";
         CHECK(ctrl_pl_off(&hw) != 0, "ctrl_pl_off blocked");
+        ut_log_get(0, lbuf, sizeof(lbuf));
         if (bios_lim) {
-            CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+            CHECK(strstr(lbuf, "write_pref=no sudo") != NULL,
                   "no-sudo pl_off logs honest reason");
         } else {
-            CHECK(strstr(ut_log_get(0), "BIOS exposes no safe maxima") != NULL,
+            CHECK(strstr(lbuf, "BIOS exposes no safe maxima") != NULL,
                   "pl_off refuses without BIOS max_value");
             CHECK(cmd_validate(&hw, "pl", "off", perr, sizeof(perr)) != 0 &&
                       strstr(perr, "BIOS exposes no safe maxima") != NULL,
@@ -128,15 +131,18 @@ static void check_no_sudo(void)
 
     if (ut_have_cmd("nvidia-smi")) {
         CHECK(ctrl_gpu_clock_lock(&hw, 1500) != 0, "no-sudo blocks gpu lock");
-        CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+        ut_log_get(0, lbuf, sizeof(lbuf));
+        CHECK(strstr(lbuf, "write_pref=no sudo") != NULL,
               "no-sudo gpu lock logs honest reason");
         CHECK(ctrl_gpu_clock_reset(&hw) != 0, "no-sudo blocks gpu reset");
-        CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+        ut_log_get(0, lbuf, sizeof(lbuf));
+        CHECK(strstr(lbuf, "write_pref=no sudo") != NULL,
               "no-sudo gpu reset logs honest reason");
     }
 
     CHECK(db_start() != 0, "no-sudo blocks db_start");
-    CHECK(strstr(ut_log_get(0), "write_pref=no sudo") != NULL,
+    ut_log_get(0, lbuf, sizeof(lbuf));
+    CHECK(strstr(lbuf, "write_pref=no sudo") != NULL,
           "no-sudo db_start logs honest reason");
 
     g_prefs.write_pref = saved;

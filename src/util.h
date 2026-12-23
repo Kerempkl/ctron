@@ -183,7 +183,7 @@ void ut_ts_add_ms(struct timespec *ts, long ms);
 #define UT_LOG_LEN     128
 
 void ut_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-const char *ut_log_get(int idx); /* 0 = most recent */
+int ut_log_get(int idx, char *buf, size_t n); /* 0 = most recent; returns 0 on hit, -1 if empty/oob */
 int ut_log_count(void);
 
 /* ---- worker progress (TUI apply status line; CLI silent) ---------- */

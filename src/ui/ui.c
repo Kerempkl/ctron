@@ -481,7 +481,8 @@ static void draw_log_overlay(struct ncplane *n, const rect_t *r)
 
     for (int i = 0; i < vis && g_ui.log_scroll + i < count; i++) {
         int idx = g_ui.log_scroll + i;
-        const char *msg = ut_log_get(idx);
+        char msg[UT_LOG_LEN];
+        ut_log_get(idx, msg, sizeof(msg));
         bool err = log_is_err(msg);
         uint32_t fg = err ? pal->err : (idx == 0 ? pal->accent : pal->text);
         ui_putln(n, x, y0 + i, w, msg, fg, err || idx == 0);
@@ -829,7 +830,8 @@ static void draw_footer(struct ncplane *n, unsigned dimy, unsigned dimx)
         ui_putln(n, 1, sy, W - 2, line, pal->accent, true);
     } else {
         bool toast = g_ui.pw_msg_ms > 0 && ut_mono_ms() - g_ui.pw_msg_ms < 5000;
-        const char *lg = ut_log_get(0);
+        char lg[UT_LOG_LEN];
+        ut_log_get(0, lg, sizeof(lg));
         if (toast) {
             ui_putln(n, 1, sy, W - 2, g_ui.pw_msg,
                      g_ui.pw_msg_fail ? pal->err : pal->ok, true);
@@ -1583,6 +1585,11 @@ int ui_run(hw_state_t *hw)
     g_ui.running = true;
     g_ui.md_field = -1;
     g_ui.telem_detail = -1;
+    g_ui.telem_prev_ms = -1;
+    g_ui.telem_prev_rd = -1;
+    g_ui.telem_prev_wr = -1;
+    g_ui.telem_prev_rx = -1;
+    g_ui.telem_prev_tx = -1;
     g_ui.prof_del_arm = -1;
     g_ui.prof_upd_arm = -1;
     g_ui.set_del_arm = -1;

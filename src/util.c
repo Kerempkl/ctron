@@ -1093,20 +1093,21 @@ void ut_log(const char *fmt, ...)
     pthread_mutex_unlock(&s_log_mtx);
 }
 
-const char *ut_log_get(int idx)
+int ut_log_get(int idx, char *buf, size_t n)
 {
-    /* single caller per frame: copy into one static buffer under the
-     * lock and hand the copy back */
-    static char out[UT_LOG_LEN];
+    if (!buf || n == 0)
+        return -1;
+    int rc = -1;
     pthread_mutex_lock(&s_log_mtx);
     if (idx < 0 || idx >= s_log_count) {
-        out[0] = '\0';
+        buf[0] = '\0';
     } else {
         int actual = (s_log_head - 1 - idx + UT_LOG_ENTRIES) % UT_LOG_ENTRIES;
-        snprintf(out, UT_LOG_LEN, "%s", s_logs[actual]);
+        snprintf(buf, n, "%s", s_logs[actual]);
+        rc = 0;
     }
     pthread_mutex_unlock(&s_log_mtx);
-    return out;
+    return rc;
 }
 
 int ut_log_count(void)

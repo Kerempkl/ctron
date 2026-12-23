@@ -29,7 +29,7 @@ int db_install(void);
 /* Find `ctron = <cmd> <val>` under [key] in a binds file body.
  * 0 when found. */
 int db_action_in(const char *text, const char *key,
-		 char *cmd, int cmdn, char *val, int valn);
+         char *cmd, int cmdn, char *val, int valn);
 
 /* Block, calling on_fire with the key name from each `fire` datagram.
  * Returns when the socket closes. */

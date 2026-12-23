@@ -96,10 +96,4 @@ long telem_since_n(int idx); /* samples accumulated since reset */
 bool telem_at(int idx, int back, double *v);
 void telem_minmax(int idx, double *mn, double *mx); /* stored window */
 
-/* UTF-8 block sparkline (▁▂▃▄▅▆▇█), oldest → newest, last `cells`
- * samples, scaled to the def range (clipped at the edges) or to the
- * window min/max when AUTO; a flat AUTO window draws the mid block.
- * An empty series draws "--". */
-void telem_spark(int idx, char *out, size_t n, int cells);
-
 #endif

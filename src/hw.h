@@ -314,6 +314,10 @@ typedef struct {
     bool rapl_primed[3];
     bool rapl_energy_denied[3]; /* per-domain EACCES/EPERM latch (0400, CVE-2020-8694) */
 
+    /* One-shot control write-path session latches (reset by hw_cache_reset) */
+    bool smu_tee_dead;
+    bool fan_sysfs_dead_logged;
+
     /* Reusable scratch buffer for /proc & RON reads (zero poll-loop malloc,
      * keeps hw_sensors/hw_asusd stack frames well under 8 KiB). */
     char proc_buf[16384];

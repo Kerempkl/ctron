@@ -950,8 +950,14 @@ static void check_progress_and_log(void)
     int n = ut_log_count();
     CHECK(n >= 1 && n <= 24, "log count within the ring");
     for (int i = 0; i < 3; i++) {
-        const char *l = ut_log_get(i);
-        CHECK(l[0] >= '0' && l[0] <= '9', "log entry has a timestamp");
+        char l[UT_LOG_LEN];
+        CHECK(ut_log_get(i, l, sizeof(l)) == 0 && l[0] >= '0' && l[0] <= '9',
+              "log entry has a timestamp");
+    }
+    {
+        char l[UT_LOG_LEN] = "sentinel";
+        CHECK(ut_log_get(999, l, sizeof(l)) != 0 && l[0] == '\0',
+              "ut_log_get clears buffer and returns -1 on out-of-range");
     }
 }
 

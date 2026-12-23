@@ -90,8 +90,6 @@ void ctrl_tctl_wrapper_argv(const char *path, int celsius,
 #define RYZEN_SMU_ARGS "/sys/kernel/ryzen_smu_drv/smu_args"
 #define RYZEN_SMU_MP1  "/sys/kernel/ryzen_smu_drv/mp1_smu_cmd"
 
-static bool s_smu_tee_dead;
-
 static int smu_mp1_check_rsp(void)
 {
     int rsp = hw_smu_mp1_rsp();
@@ -110,9 +108,9 @@ static int smu_mp1_send_direct(unsigned op, unsigned arg0)
     return smu_mp1_check_rsp();
 }
 
-static int smu_mp1_send_tee(unsigned op, unsigned arg0)
+static int smu_mp1_send_tee(hw_state_t *hw, unsigned op, unsigned arg0)
 {
-    if (s_smu_tee_dead)
+    if (hw && hw->cache.smu_tee_dead)
         return -1;
     unsigned char args_buf[24], cmd_buf[4];
     ctrl_smu_mp1_pack(op, arg0, args_buf, cmd_buf);
@@ -123,11 +121,13 @@ static int smu_mp1_send_tee(unsigned op, unsigned arg0)
         "timeout", "-k1", "3", "sudo", "-n", "tee", RYZEN_SMU_MP1, NULL
     };
     if (ut_write_bytes_via_argv(av_args, args_buf, sizeof args_buf) != 0) {
-        s_smu_tee_dead = true;
+        if (hw)
+            hw->cache.smu_tee_dead = true;
         return -1;
     }
     if (ut_write_bytes_via_argv(av_cmd, cmd_buf, sizeof cmd_buf) != 0) {
-        s_smu_tee_dead = true;
+        if (hw)
+            hw->cache.smu_tee_dead = true;
         return -1;
     }
     return smu_mp1_check_rsp();
@@ -350,9 +350,9 @@ static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
                 return 0;
         }
         /* 3. Binary-safe sudo -n tee to ryzen_smu_drv/{smu_args,mp1_smu_cmd} */
-        if (smu_mp1_send_tee(op_spl,  (unsigned)(pl1 * 1000)) == 0 &&
-            smu_mp1_send_tee(op_sppt, (unsigned)(pl2 * 1000)) == 0 &&
-            smu_mp1_send_tee(op_fppt, (unsigned)(pl3 * 1000)) == 0)
+        if (smu_mp1_send_tee(hw, op_spl,  (unsigned)(pl1 * 1000)) == 0 &&
+            smu_mp1_send_tee(hw, op_sppt, (unsigned)(pl2 * 1000)) == 0 &&
+            smu_mp1_send_tee(hw, op_fppt, (unsigned)(pl3 * 1000)) == 0)
             return 0;
         /* 4. Legacy sudoers fallback to ryzenadj when installed */
         if (ppt_try_ryzenadj(pl1, pl2, pl3) == 0)
@@ -662,7 +662,7 @@ static int tctl_write(hw_state_t *hw, int celsius)
         if (ut_exec_argv(av, NULL, 0) == 0)
             return 0;
     }
-    if (have_smu && smu_mp1_send_tee(op_tctl, (unsigned)celsius) == 0)
+    if (have_smu && smu_mp1_send_tee(hw, op_tctl, (unsigned)celsius) == 0)
         return 0;
     if (tctl_try_ryzenadj(celsius) == 0)
         return 0;
