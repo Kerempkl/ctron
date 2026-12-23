@@ -33,9 +33,9 @@ endif
 
 # The version is written once, in the root VERSION file, and handed to
 # the compiler here — not through CFLAGS, so a `make CFLAGS=...` override
-# cannot drop it. Every object depends on the file for a plain rebuild
-# after a bump. `make check-version` verifies the copies that cannot
-# read it (README badge, flake.nix, PKGBUILD, CHANGELOG).
+# cannot drop it. Units embedding CTRON_VERSION depend on VERSION for a
+# plain rebuild after a bump. `make check-version` verifies the copies
+# that cannot read it (README badge, flake.nix, PKGBUILD, CHANGELOG).
 VERSION := $(strip $(shell cat VERSION 2>/dev/null))
 ifeq ($(VERSION),)
 $(error VERSION file missing or empty in the repository root)
@@ -57,6 +57,7 @@ SRC = src/main.c src/cli_status.c src/util.c \
       src/ui/editor_fan.c src/ui/editor_daeboard.c src/ui/editor_corefreq.c \
       src/display/display.c src/display/display_kde.c src/display/display_hypr.c
 OBJ = $(SRC:src/%.c=build/%.o)
+DEP = $(OBJ:.o=.d)
 TARGET = build/ctron
 
 TEST_SRC = tests/test_core.c tests/test_fan.c tests/test_util_config.c \
@@ -77,11 +78,15 @@ $(TARGET): $(OBJ)
 	@mkdir -p $(dir $@)
 	$(CC) $(LDFLAGS) $(LDLTO) $(LDHARDEN) $(OBJ) -o $@ $(LDLIBS)
 
-HEADERS = $(wildcard src/*.h src/ui/*.h src/display/*.h)
-
-build/%.o: src/%.c $(HEADERS) VERSION
+build/%.o: src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -DCTRON_VERSION='"$(VERSION)"' -c $< -o $@
+	$(CC) $(CFLAGS) -MMD -MP -DCTRON_VERSION='"$(VERSION)"' -c $< -o $@
+
+# Units that embed CTRON_VERSION rebuild on a VERSION bump; header
+# dependencies are tracked automatically per object via -MMD -MP.
+build/main.o build/cli_status.o: VERSION
+
+-include $(DEP)
 
 test: $(TEST_BIN) build/test_daeboard
 	$(TEST_BIN)
