@@ -9,6 +9,25 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [0.16.2] — 2026-12-23
+
+### Performance
+- **Zero-`hw_init()` config-only & daemon-control CLI (`src/main.c`, `src/settings.{h,c}`, `tests/test_util_config.c`):**
+  - Extended `settings_load(NULL)` to populate `g_prefs` without touching hardware state, and moved `--setup`, `mode list|show|add|delete`, `snapshot list|delete`, `fancurve list|delete|apply --dry-run`, no-op `--apply-startup`, and `--daeboard-start|stop|reload` ahead of `hw_init()` — eliminating sysfs scans and `nvidia-smi` dGPU wakeups on config-only CLI invocations (`REVIEW.md §2.4`).
+
+### Changed
+- **Every stack frame strictly under 8 KiB (`src/hw.h`, `src/hw_sensors.c`, `src/hw_asusd.c`, `src/control.c`, `src/fan.c`, `src/main.c`, `src/ui/editor_daeboard.c`, `src/display/display_{kde,hypr}.c`, `.github/workflows/ci.yml`):**
+  - Eliminated all `-Wframe-larger-than=8192` warnings across all 40 C translation units (verified with GCC & Clang `-Werror -Wframe-larger-than=8192` and enforced in CI): moved the reusable 16 KiB `/proc`/RON scratch buffer into `hw_cache_t` (zero poll-loop `malloc`, zero static BSS) with out-of-line `read_telem_extras()`/`read_core_now()`, heap-allocated `hw_state_t` / mode tables / one-shot worker & display buffers, replaced `hypr_obj_from()`'s 16 KiB copy with a pointer, and dropped `display_hypr.c`'s static `kw[]` (`REVIEW.md §2.2`).
+- **Remaining mutable-static, dead-code & formatting cleanup (`src/hw.h`, `src/control_{power,periph}.c`, `src/ui/{ui,ui_internal.h,panel_telem_full,editor_daeboard}.c`, `src/util.{h,c}`, `src/telem.{h,c}`, `src/daeboard.{h,c}`, `.editorconfig`, `.clang-format`, `tests/`):**
+  - Moved `s_smu_tee_dead` and `sysfs_dead_logged` into `hw_cache_t`, moved `telem_poll()` delta statics into `ui_ctx_t`, switched `ut_log_get()` to re-entrant `int ut_log_get(int idx, char *buf, size_t n)`, removed dead `telem_spark()`, added `.editorconfig` and `.clang-format`, and converted leading tabs in `daeboard.{h,c}` / `editor_daeboard.c` to 4 spaces (`REVIEW.md §2.3`).
+- **Build & packaging polish (`Makefile`, `flake.nix`):**
+  - Switched `Makefile` to compiler-generated `-MMD -MP` per-object dependency files (`-include $(DEP)`) with `VERSION` scoped strictly to `build/main.o` and `build/cli_status.o` (touching an unrelated UI header rebuilds only its dependent objects, not all 40 files).
+  - Aligned `flake.nix` with `make install PREFIX=$out STRIP=0` (shipping `ctron`, `ctron-toggle`, man page, and bash/zsh/fish completions), enabled `doCheck` (`make test`), and restricted `systems` to `x86_64-linux` (`REVIEW.md §2.5`).
+
+### Documentation
+- **Prominent unverified Intel hardware notice (`README.md`):** qualified the top CPU badge, added an upfront `[!NOTE]` banner, and highlighted in the Compatibility matrix that Intel Core / Core Ultra support is currently mock-verified only and awaiting real-laptop field confirmation.
+- **Synced `REVIEW.md`, `NEXT.md`, and `HANDOFF.md`** (`REVIEW.md §2` 5/5 architectural hygiene items closed).
+
 ## [0.16.1] — 2026-12-23
 
 ### Security

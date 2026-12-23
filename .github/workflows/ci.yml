@@ -39,7 +39,7 @@ jobs:
       - name: GCC strict build (-Werror) + HARDEN=1 LTO=1 + security gate
         run: |
           make clean
-          CFLAGS="-O2 -Wall -Wextra -Werror" HARDEN=1 LTO=1 make
+          CFLAGS="-O2 -Wall -Wextra -Werror -Wframe-larger-than=8192" HARDEN=1 LTO=1 make
           HARDEN=1 make check-security
           make check-version
           make check-help
@@ -47,7 +47,7 @@ jobs:
       - name: Clang strict build (-Werror) + HARDEN=1
         run: |
           make clean
-          CC=clang CFLAGS="-O2 -Wall -Wextra -Werror" HARDEN=1 make
+          CC=clang CFLAGS="-O2 -Wall -Wextra -Werror -Wframe-larger-than=8192" HARDEN=1 make
           HARDEN=1 make check-security
 
       - name: Clang static analyzer (all C translation units)

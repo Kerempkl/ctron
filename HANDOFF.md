@@ -8,7 +8,29 @@
 
 ---
 
-## Latest session — 2026-12-23 (Release `v0.16.1` — Security Hardening, Remaining P0 Closures, CI & Modular Split)
+## Latest session — 2026-12-23 (Release `v0.16.2` — Architectural Hygiene, <8 KiB Stacks, Zero-`hw_init` Config CLI & Build Polish)
+
+**Antigravity / ASUS TUF A-series** — closed every remaining `REVIEW.md §2.2–§2.5` architectural hygiene item in 5 clean atomic commits atop `v0.16.1` (`3c36543`), added a prominent unverified-Intel-hardware note to `README.md`, enforced `-Wframe-larger-than=8192` in CI, and cut **`v0.16.2`**:
+
+- **`b37d985` — Zero-`hw_init()` config-only & daemon-control CLI (`src/main.c`, `src/settings.{h,c}`, `tests/test_util_config.c`):** added `settings_load(NULL)` and moved `--setup`, `mode list|show|add|delete`, `snapshot list|delete`, `fancurve list|delete|apply --dry-run`, no-op `--apply-startup`, and `--daeboard-start|stop|reload` ahead of `hw_init()` (verified zero `nvidia-smi` invocation on config-only CLI).
+- **`a77ea53` — All stack frames strictly under 8 KiB (`src/hw.h`, `src/hw_sensors.c`, `src/hw_asusd.c`, `src/control.c`, `src/fan.c`, `src/main.c`, `src/ui/editor_daeboard.c`, `src/display/display_{kde,hypr}.c`):** added reusable `hw_cache_t.proc_buf[16384]` (zero poll-loop `malloc`, zero static BSS) with out-of-line `read_telem_extras()`/`read_core_now()`, heap-allocated `hw_state_t` / mode tables / one-shot worker & display buffers, replaced `hypr_obj_from()`'s 16 KiB copy with a pointer, and removed `display_hypr.c` static `kw[]`. Enforced via `-Wframe-larger-than=8192` in `.github/workflows/ci.yml`.
+- **`2a8bcb0` — Remaining mutable-static, dead-code & style hygiene (`src/hw.h`, `src/control_{power,periph}.c`, `src/ui/{ui,ui_internal.h,panel_telem_full,editor_daeboard}.c`, `src/util.{h,c}`, `src/telem.{h,c}`, `src/daeboard.{h,c}`, `.editorconfig`, `.clang-format`, `tests/`):** moved `s_smu_tee_dead` & `sysfs_dead_logged` into `hw_cache_t` and `telem_poll()` delta statics into `ui_ctx_t`, switched `ut_log_get()` to re-entrant caller-buffer `int ut_log_get(int idx, char *buf, size_t n)`, deleted dead `telem_spark()`, added `.editorconfig` + `.clang-format`, and converted leading tabs in `daeboard.{h,c}` / `editor_daeboard.c` to 4 spaces.
+- **`e7115a0` — Build & packaging polish (`Makefile`, `flake.nix`):** switched `Makefile` to `-MMD -MP` automatic per-object header dependencies (`-include $(DEP)`) with `VERSION` scoped to `build/main.o` and `build/cli_status.o` (verified touching `panel_telem_internal.h` rebuilds only 4 objects), and aligned `flake.nix` with `make install PREFIX="$out" STRIP=0` + `doCheck = true` + `systems = [ "x86_64-linux" ]`.
+- **`d4705a8` — README unverified Intel notice (`README.md`):** qualified the CPU badge, added an upfront `[!NOTE]` banner, and highlighted in the Compatibility matrix that Intel Core / Core Ultra support is mock-verified only and not yet confirmed on real hardware.
+- **Release bump (`v0.16.2`):** updated `VERSION`, `README.md` badge, `flake.nix`, `contrib/PKGBUILD`, `CHANGELOG.md`, `REVIEW.md` (`§2` 5/5 closed), `NEXT.md`, and `.github/workflows/ci.yml` (`-Wframe-larger-than=8192` locked). Local `contrib/ctron.desktop` and `docs/banner.png` remain untouched.
+- **Verification (100% offline):**
+  - GCC `CFLAGS="-O2 -Wall -Wextra -Werror -Wframe-larger-than=8192" HARDEN=1 LTO=1 make && HARDEN=1 make check-security`: PASS (0 warnings, `47 checks, elf=1`).
+  - Clang `CC=clang CFLAGS="-O2 -Wall -Wextra -Werror -Wframe-larger-than=8192" HARDEN=1 make && HARDEN=1 make check-security`: PASS (0 warnings, `47 checks, elf=1`).
+  - Full-tree `clang --analyze -Xanalyzer -analyzer-werror`: PASS (40/40 `.c` files, 0 findings).
+  - UBSan + LSan (`-O1 -g -Wall -Wextra -Werror -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fsanitize=undefined,leak -fno-sanitize-recover=all`) `make all test`: PASS (`1483 + 19 = 1502 checks`, 0 warnings, 0 UB, 0 leaks).
+  - `make check-version` (`0.16.2`), `make check-help`, `groff -man -Tutf8 -z -ww man/ctron.1`, `udevadm verify contrib/99-ctron.rules`, `LANG=C.UTF-8 make comptest` (bash/zsh/fish 75/75), `LANG=C.UTF-8 make tuitest-offline` (19/19 flows, 91 checks), and staged `make install PREFIX=/usr DESTDIR=... STRIP=0` + `make uninstall`: ALL PASS.
+- **Next:** push `main` + `v0.16.2` tag; then cut the lean AMD-only, non-telemetry core `ctron` branch (`REVIEW.md §4`) or run real-hardware field checks (`NEXT.md` §1–§10).
+
+Signed: **Antigravity** — `v0.16.2` release ready, verified offline.
+
+---
+
+## Previous session — 2026-12-23 (Release `v0.16.1` — Security Hardening, Remaining P0 Closures, CI & Modular Split)
 
 **Antigravity / ASUS TUF A-series** — closed all `v0.16.1` P0 findings (`REVIEW.md §1.1–§1.7`, flipping all remaining code `AUDIT.md` entries `A1, A7, C7, F4, F5, H1` back to `[x]`), added full ELF hardening + `make check-security` + GitHub Actions CI, split the 7 largest C source files into 40 focused units, and cut **`v0.16.1`**:
 

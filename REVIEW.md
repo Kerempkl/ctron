@@ -1,15 +1,15 @@
-# ctron — Teknik Eleştiri, Açık Hata Kayıtları ve Mimari Yol Haritası (`v0.16.1`)
+# ctron — Teknik Eleştiri, Açık Hata Kayıtları ve Mimari Yol Haritası (`v0.16.2`)
 
-*İlk inceleme: 2026-12-10 (`v0.16.0`) · Son güncelleme: 2026-12-23 (`v0.16.1`) · Önceki `v0.9.0` eleştirisinin (2026-11-20) tam arşivi: [docs/history/review-v0.9.0.md](docs/history/review-v0.9.0.md).*
+*İlk inceleme: 2026-12-10 (`v0.16.0`) · Son güncelleme: 2026-12-23 (`v0.16.2`) · Önceki `v0.9.0` eleştirisinin (2026-11-20) tam arşivi: [docs/history/review-v0.9.0.md](docs/history/review-v0.9.0.md).*
 
 ---
 
 ## 0. Genel Değerlendirme
 
-`ctron`, `v0.10.0`–`v0.16.1` arasında olağanüstü yol katetti:
+`ctron`, `v0.10.0`–`v0.16.2` arasında olağanüstü yol katetti:
 
-- **Korunması gereken güçlü yönler:** Tek C11 ikilisi ve tek bağımlılık (`notcurses`), GCC & Clang `-Wall -Wextra -Werror` altında **40 `.c` dosyasında sıfır uyarı** + `clang --analyze` `0` bulgu, tam ELF `HARDEN=1` + `make check-security` (`47` kontrol) + GitHub Actions CI, sıfır `system()`/`popen()`/`/bin/sh`/`strcasecmp`, poll döngüsünden yazma yasağı, dürüst `--` okuma ve yaz-sonrası geri-okuma kültürü, `hw*.o` içinde sıfır gizli `static` önbellek ve hermetik `CTRON_SYSFS_ROOT` test altyapısı (`1504` birim/mock kontrolü, `3×75` kabuk tamamlama kontrolü, `19` akışlı / `91` kontrollü çevrimdışı TUI smoke).
-- **Bugünkü ana gerilim:** `v0.16.1`'de tüm P0 bulgular, güvenlik sertleştirmesi, CI ve 7 büyük dosyanın modüler bölünmesi tamamlandı; kalan borç stack frame küçültme / kalan `static` hijyeni (`§2.2–§2.5`) ve gerçek donanım doğrulamasının (özellikle Intel Faz A+B ve NixOS/Hyprland) arkasından gelen sadeleştirme ihtiyacıdır (`§3–§4`).
+- **Korunması gereken güçlü yönler:** Tek C11 ikilisi ve tek bağımlılık (`notcurses`), GCC & Clang `-Wall -Wextra -Werror -Wframe-larger-than=8192` altında **40 `.c` dosyasında sıfır uyarı** ve `<8 KiB` stack frame garantisi, `clang --analyze` `0` bulgu, tam ELF `HARDEN=1` + `make check-security` (`47` yerel / `48` CI kontrolü) + GitHub Actions CI, sıfır `system()`/`popen()`/`/bin/sh`/`strcasecmp`, poll döngüsünden yazma/malloc yasağı, dürüst `--` okuma ve yaz-sonrası geri-okuma kültürü, `hw*.o` içinde sıfır gizli `static` önbellek, `-MMD -MP` artımlı derleme ve hermetik `CTRON_SYSFS_ROOT` test altyapısı (`1502` birim/mock kontrolü, `3×75` kabuk tamamlama kontrolü, `19` akışlı / `91` kontrollü çevrimdışı TUI smoke).
+- **Bugünkü ana gerilim:** `v0.16.1` ve `v0.16.2` ile tüm P0 güvenlik/hata bulguları (`§1`) ve tüm P1 mimari hijyen kalemleri (`§2`) kapandı; kalan işler gerçek donanım saha doğrulamaları (`§3`, özellikle Intel Faz A+B ve NixOS/Hyprland) ve planlanan yalın AMD-only çekirdek dalıdır (`§4`).
 
 ---
 
@@ -39,7 +39,7 @@
 
 ---
 
-## 2. Mimari, Performans ve Bakım Borcu (P1 — `v0.17.0`)
+## 2. Mimari, Performans ve Bakım Borcu (P1 — **[TAMAMLANDI: `v0.16.2`, 2026-12-23]**)
 
 ### 2.1. God-file'ların bölünmesi (Faz 2D) — **[TAMAMLANDI — 2026-12-23]**
 7 en büyük kaynak dosyası (`1.794–3.899` satır) odaklı, AI-okunaklı `~190–1.300` satırlık birimlere bölündü (`src/` toplam 26 → 40 `.c` dosyası; sıfır davranış değişikliği, `utf_cells()` kopyası `ut_cells()` ile tekleştirildi):
@@ -51,23 +51,17 @@
 - `src/ui/panel_workspace.c` (`1.881 L`) → `panel_workspace.c` (`187 L`) + `panel_power.c` (`1.153 L`) + `panel_system.c` (`567 L`) + `panel_workspace_internal.h`
 - `src/main.c` (`1.794 L`) → `main.c` (`710 L`) + `cli_status.c` (`1.108 L`) + `cli_status.h`
 
-### 2.2. Ağır stack frame'ler ve büyük struct kopyaları
-- `sizeof(hw_state_t) = 29.8 KiB`, `sizeof(ui_ctx_t) = 36.0 KiB`.
-- `-Wframe-larger-than=8192` bulguları: `main()` **39.3 KiB**, `display_hypr.c` fonksiyonları **32.8 KiB**, `control.c` (`cpufreq_write_ids_ex` / `refresh_thermal_qos_if_latched`) **29.0 KiB**, `hw_sensors.c` (`read_telem_extras`) **24.3 KiB**. `control.c` ve `display_hypr.c` apply worker thread'inde çalıştığından musl (`128 KiB` varsayılan thread stack) gibi ortamlarda taşma riski taşır; büyük geçici tamponlar küçültülmeli veya heap/context üzerinden yönetilmeli.
+### 2.2. Ağır stack frame'ler ve büyük struct kopyaları — **[TAMAMLANDI — 2026-12-23]**
+- **Çözüm & Kanıt:** Tüm 40 `.c` dosyasında GCC ve Clang `-Werror -Wframe-larger-than=8192` altında **0 uyarı** (CI'da kilitli). `hw_cache_t.proc_buf[16384]` ile poll döngüsünde sıfır `malloc` + sıfır `static` BSS korunurken `read_telem_extras`/`read_core_now` out-of-line tutuldu; `main.c`, `control.c`, `fan.c`, `editor_daeboard.c`, `display_kde.c`, `display_hypr.c` büyük tamponları heap'e alındı (`hypr_obj_from` 16 KiB kopyası işaretçiye indirildi, `static kw[]` kaldırıldı); UBSan+LSan 0 sızıntı.
 
-### 2.3. Kalan `static` durumlar, ölü kod ve stil birliği
-- `src/control_power.c:93` (`s_smu_tee_dead`) ve `src/control_periph.c:514` (`sysfs_dead_logged`) hâlâ süreç-geneli `static` (instance state değil).
-- `src/ui/panel_telem_full.c:980`: `prev_ms`/`prev_rx`/`prev_tx`/`prev_rd`/`prev_wr` statikleri (`utf_cells()` kopyası ve bayat "wash chart" yorumu 2026-12-23 modüler bölünmede temizlendi).
-- `src/util.c:1096`: `ut_log_get()` hâlâ fonksiyon içi `static char out[]` döndürüyor (çağıranın tamponuna kopyalayan re-entrant imzaya geçilmeli).
-- `src/telem.c:165`: `telem_spark()` yalnızca birim testte çağrılan ölü kod.
-- `src/daeboard.{c,h}` ve `src/ui/editor_daeboard.c` tab, kalan tüm `src/` 4 boşluk girintili → `.clang-format` + `.editorconfig` eklenmeli.
+### 2.3. Kalan `static` durumlar, ölü kod ve stil birliği — **[TAMAMLANDI — 2026-12-23]**
+- **Çözüm & Kanıt:** `s_smu_tee_dead` ve `sysfs_dead_logged` `hw_cache_t` içine, `telem_poll()` `prev_*` sayaçları `ui_ctx_t` içine taşındı; `ut_log_get()` re-entrant `int ut_log_get(int idx, char *buf, size_t n)` imzasına geçirildi; ölü `telem_spark()` kaldırıldı; `.editorconfig` + `.clang-format` eklendi ve `src/daeboard.{h,c}` + `src/ui/editor_daeboard.c` 4-boşluk girintiye çevrildi.
 
-### 2.4. Salt-config CLI komutlarında erken `hw_init()`
-- `src/main.c:502-575`: `mode list`, `snapshot list`, `fancurve list`, `--setup`, `--daeboard-stop/reload` için bile önce tam `hw_init(&hw)` çalıştırıyor (sysfs taraması + `nvidia-smi` probu). Bu komutlar `hw_init()` öncesine alınırsa CLI gecikmesi sıfıra iner ve dGPU uyanma riski kökten kalkar.
+### 2.4. Salt-config CLI komutlarında erken `hw_init()` — **[TAMAMLANDI — 2026-12-23]**
+- **Çözüm & Kanıt:** `settings_load(NULL)` eklendi ve `--setup`, `mode list|show|add|delete`, `snapshot list|delete`, `fancurve list|delete|apply --dry-run`, kapalı `--apply-startup` ve `--daeboard-start|stop|reload` komutları `hw_init()` öncesine alındı (sahte `nvidia-smi` ile sıfır GPU/donanım uyandırması kanıtlandı).
 
-### 2.5. Build ve paketleme eksikleri
-- `Makefile:80-84`: `build/%.o: src/%.c $(HEADERS)` tek bir UI header değişince tüm 40 dosyayı yeniden derliyor (`-MMD -MP` otomatik bağımlılığa geçilmeli).
-- `flake.nix`: hâlâ `make install`'ı atlayıp yalnız `build/ctron` kopyalıyor (man sayfası, tamamlamalar ve `ctron-toggle` eksik), `flake.lock` yok ve desteklenmeyen `aarch64-linux` listelenmiş.
+### 2.5. Build ve paketleme eksikleri — **[TAMAMLANDI — 2026-12-23]**
+- **Çözüm & Kanıt:** `Makefile` `-MMD -MP` + `-include $(DEP)` otomatik header bağımlılıklarına geçti (`VERSION` yalnız `build/main.o` ve `build/cli_status.o`'ya bağlı; ilgisiz UI header değişiminde yalnız 4 dosya yeniden derleniyor); `flake.nix` `make install PREFIX="$out" STRIP=0` + `doCheck = true` (`make test`) + `systems = [ "x86_64-linux" ]` olarak güncellendi (gerçek NixOS `nix build` + `flake.lock` saha doğrulaması `NEXT.md` §1'de açık).
 
 ---
 
@@ -102,5 +96,5 @@
 | Aşama | Odak | Kapsam |
 |---|---|---|
 | **1 (`v0.16.1`)** | **Hata & Güvenlik Kapanışı + CI + Modüler Bölünme** — **[KESİLDİ — 2026-12-23]** | §1.1–§1.7 kod bulgularının tamamı (`tr_TR` ASCII folding, `ut_atomic_commit`, `ctron-ppt` octal+watt+root-exec kapısı, `[`/`]` `tinput`, `cmds.c` + `ut_read_int`, `ctron-toggle.sh`, tek-seferlik `srand`), `ut_find_in_path` CWD-hijack + `ut_sysfs_path_safe` + `--csv` `O_NOFOLLOW` + tam ELF `HARDEN=1` + `make check-security` + `.github/workflows/ci.yml` + §2.1 7 büyük dosyanın 40 birime bölünmesi. |
-| **2 (Temel AMD Dalı)** | **Sade AMD-Only / Telemetrisiz Çekirdek Branch** | §4'teki strateji doğrultusunda `main`'in temizlenmiş tabanından telemetrisiz + AMD-only çekirdek dalını açıp gerçek donanımda (Arch/KDE + NixOS/Hyprland) tam saha doğrulaması (`99-ctron.rules` boot, `flake.nix`, Hyprland) ile ilerlemek. |
-| **3 (`v0.17.0`)** | **Kalan Mimari Hijyen** | §2.2–§2.5 (stack frame küçültme, kalan `static`/ölü kod temizliği, erken `hw_init()` kaldırma, `Makefile` `-MMD -MP`, `flake.nix` `make install` uyumu, `.clang-format` / `.editorconfig`). |
+| **2 (`v0.16.2`)** | **Kalan Mimari Hijyen** — **[KESİLDİ — 2026-12-23]** | §2.2–§2.5 tamamı (tüm stack frame'ler `<8 KiB` + CI kilidi, kalan `static`/ölü kod + re-entrant `ut_log_get` + `.editorconfig`/`.clang-format`, erken `hw_init()` kaldırma, `Makefile` `-MMD -MP`, `flake.nix` `make install` uyumu, README Intel onaylanmadı notu). |
+| **3 (Temel AMD Dalı)** | **Sade AMD-Only / Telemetrisiz Çekirdek Branch** | §4'teki strateji doğrultusunda `v0.16.2` temiz tabanından telemetrisiz + AMD-only çekirdek dalını açıp gerçek donanımda (Arch/KDE + NixOS/Hyprland) tam saha doğrulaması (`99-ctron.rules` boot, `flake.nix`, Hyprland) ile ilerlemek. |

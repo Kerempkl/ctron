@@ -16,14 +16,11 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.16.1`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.16.2`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
-Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.16.1`, Intel Faz A+B, güvenlik sertleştirmesi, CI ve modüler bölünme) [CHANGELOG.md](CHANGELOG.md) içindedir; teknik ayrıntılar ve gerekçeler için bkz. [REVIEW.md](REVIEW.md):
-
-- **`v0.17.0` (Kalan Mimari Hijyen — [REVIEW.md](REVIEW.md) §2.2–§2.5):**
-  Ağır stack frame'lerin küçültülmesi, kalan `static`/ölü kod temizliği (`s_smu_tee_dead`, `sysfs_dead_logged`, `ut_log_get` re-entrant imza, `telem_spark`), salt-config CLI komutlarında erken `hw_init()` kaldırma, `Makefile` `-MMD -MP` otomatik bağımlılıkları, `flake.nix` `make install` uyumu ve `.clang-format`/`.editorconfig`.
+Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.16.2`: Intel Faz A+B, güvenlik sertleştirmesi, CI, modüler bölünme ve `<8 KiB` stack / sıfır-`hw_init` CLI / `-MMD -MP` mimari hijyeni) [CHANGELOG.md](CHANGELOG.md) içindedir; teknik değerlendirme ve kalan saha/dal kararları için bkz. [REVIEW.md](REVIEW.md). Kod tarafındaki tüm P0 ve P1 bulgular kapandı; bir sonraki sürüm adımı (`v0.17.0` veya çekirdek dal) aşağıdaki kararlar ve saha doğrulamalarıyla belirlenecek.
 
 ## Planlanan çekirdek dal (branch): AMD-only & telemetrisiz temel `ctron`
 
@@ -33,7 +30,7 @@ Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.16.1`, Intel Faz A+B, güvenl
 - **Kapsam özeti:**
   - 4 kontrol görünümü (`1 Power`, `2 Fans`, `3 Display & Light`, `4 Snapshots`) + üst şeritteki anlık canlı özet (`CPU/GPU °C · RPM · W · Hz · Bat`) korunur; ayrı `5 Telemetry` görünümü (`panel_telem_full.c`, `telem.c` halkaları, genel `RAM`/`STORAGE`/`NET`/`PSI` ekstraları) çıkarılır.
   - CPU tarafı yalnızca AMD (`k10temp`, `amd-pstate-epp`, `ryzen_smu` / `asus-armoury` / `ryzenadj`, CCD & Zen/Zen-c topolojisi) olarak tutulur.
-  - `v0.16.1` hata/güvenlik yamaları ([REVIEW.md](REVIEW.md) §1) ve CI/CD iki dalın da ortak temelidir.
+  - `v0.16.1`–`v0.16.2` hata/güvenlik yamaları, mimari hijyen ([REVIEW.md](REVIEW.md) §1–§2) ve CI/CD iki dalın da ortak temelidir.
 
 ## Açık saha ve aday maddeler
 
@@ -78,9 +75,7 @@ Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.16.1`, Intel Faz A+B, güvenl
 8. **Paketleme & Nix tarafı:**
    - Arch `contrib/PKGBUILD`: `makepkg -f` tag doğrulaması geçti, kalan yalnız
      `namcap` linti (kurulu değil).
-   - NixOS `flake.nix`: `make install` uyumu (man, tamamlamalar via
-     `installShellFiles`, `ctron-toggle`) ve `SECURITY.md` §4.6'nın Nix
-     karşılığı (`systemd.tmpfiles.rules` + `services.udev.extraRules`).
+   - NixOS `flake.nix`: `make install` uyumu + `doCheck` + `x86_64-linux` sadeleştirmesi `v0.16.2`'de tamamlandı; kalanlar NixOS üzerinde canlı `nix build`/`flake.lock` doğrulaması (§1) ve `SECURITY.md` §4.6'nın Nix karşılığı (`systemd.tmpfiles.rules` + `services.udev.extraRules`).
 9. **GitHub:** `hardware` etiketi (donanım raporu şablonu onu uyguluyor)
    oluşturulmalı; Release sayfaları açılmadı (tag'ler origin'de, `gh` kurulu
    değil).
