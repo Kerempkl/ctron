@@ -283,7 +283,7 @@ int settings_load(hw_state_t *hw)
         } else if (!strcmp(key, "cpu_mhz_limit")) {
             /* Live cpufreq read from hw_init is authoritative; only load
              * from settings.ini when no live limit was read (e.g. tests). */
-            if (hw->cpu_mhz_limit <= 0) {
+            if (hw && hw->cpu_mhz_limit <= 0) {
                 int v = atoi(val);
                 if (v >= 100 && v <= 10000)
                     hw->cpu_mhz_limit = v;
@@ -313,10 +313,10 @@ int settings_load(hw_state_t *hw)
             if (v >= 40 && v <= 115)
                 last_cputemp = v;
         } else if (!strcmp(key, "fan_cpu_on")) {
-            if (!hw->has_fan_curve)
+            if (hw && !hw->has_fan_curve)
                 hw->fan_cpu_on = (atoi(val) != 0);
         } else if (!strcmp(key, "fan_gpu_on")) {
-            if (!hw->has_fan_curve)
+            if (hw && !hw->has_fan_curve)
                 hw->fan_gpu_on = (atoi(val) != 0);
         } else if (!strcmp(key, "fan_cpu_t")) {
             snprintf(ct, sizeof(ct), "%s", val);
@@ -329,6 +329,8 @@ int settings_load(hw_state_t *hw)
         }
     }
     fclose(f);
+    if (!hw)
+        return 0;
 
     /* hwmon fan curves read during hw_init are authoritative at startup.
      * Only populate from settings.ini when no hwmon curve device exists

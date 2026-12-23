@@ -93,9 +93,8 @@ static void print_usage(const char *prog)
 
 /* ---- mode / profile subcommands ------------------------------------------ */
 
-static int cmd_mode(int argc, char **argv, hw_state_t *hw, bool dry_run)
+static int cmd_mode(int argc, char **argv, bool dry_run)
 {
-    (void)hw; /* modes are applied through --mode, not here */
     if (argc < 3) {
         fprintf(stderr, "usage: ctron mode list|show <name>|add <name> <steps>|delete <name>\n");
         return 2;
@@ -372,6 +371,24 @@ static int cmd_apply_startup(hw_state_t *hw, bool dry_run)
     return 0;
 }
 
+static bool cmd_profile_needs_hw(int argc, char **argv)
+{
+    if (argc < 4)
+        return false;
+    const char *sub = argv[2];
+    return !strcmp(sub, "diff") || !strcmp(sub, "apply") || !strcmp(sub, "export");
+}
+
+static bool cmd_fancurve_needs_hw(int argc, char **argv, bool dry_run)
+{
+    if (argc < 4)
+        return false;
+    const char *sub = argv[2];
+    if (!strcmp(sub, "apply"))
+        return !dry_run;
+    return !strcmp(sub, "diff") || !strcmp(sub, "export");
+}
+
 /* ---- flag → cmd_run bridge ------------------------------------------------ */
 
 static int run_flag(hw_state_t *hw, const char *key, const char *val, bool dry)
@@ -498,11 +515,63 @@ int main(int argc, char *argv[])
         return run_tui();
     }
 
+    /* Pure config / daemon-control commands: run before hw_init() so they
+     * never scan sysfs or probe nvidia-smi (zero dGPU wake, instant CLI). */
+    if (!strcmp(argv[1], "--setup")) {
+        char dir[400];
+        settings_dir(dir, sizeof(dir));
+        printf("ctron config lives in %s\n", dir);
+        printf("edit %s/modes.ini to manage shortcut bundles;\n", dir);
+        printf("snapshots live in %s/profiles/*.ctr (group: name/sub)\n", dir);
+        return 0;
+    }
+    if (!strcmp(argv[1], "mode"))
+        return cmd_mode(argc, argv, opt_dry_run);
+    if ((!strcmp(argv[1], "snapshot") || !strcmp(argv[1], "profile")) &&
+        !cmd_profile_needs_hw(argc, argv)) {
+        settings_load(NULL); /* keep startup_snapshot sync on delete */
+        return cmd_profile(argc, argv, NULL, opt_dry_run);
+    }
+    if ((!strcmp(argv[1], "fancurve") || !strcmp(argv[1], "fan-curve")) &&
+        !cmd_fancurve_needs_hw(argc, argv, opt_dry_run)) {
+        return cmd_fancurve(argc, argv, NULL, opt_dry_run);
+    }
+    if (!strcmp(argv[1], "--apply-startup")) {
+        settings_load(NULL);
+        if (!g_prefs.startup_snapshot[0]) {
+            if (opt_dry_run)
+                printf("boot snapshot: off (nothing to apply)\n");
+            return 0;
+        }
+        if (!profile_exists(g_prefs.startup_snapshot)) {
+            fprintf(stderr, "ctron: boot snapshot '%s' not found\n",
+                    g_prefs.startup_snapshot);
+            return 1;
+        }
+    }
+    if (!strcmp(argv[1], "--daeboard-start")) {
+        settings_load(NULL); /* honor write_pref = no sudo */
+        ut_priv_denied_clear();
+        if (db_start() == 0)
+            return 0;
+        return ut_priv_denied() ? 3 : 1;
+    }
+    if (!strcmp(argv[1], "--daeboard-stop")) {
+        return db_quit() == 0 ? 0 : 1;
+    }
+    if (!strcmp(argv[1], "--daeboard-reload")) {
+        char err[64];
+        if (db_reload(err, (int)sizeof err) == 0)
+            return 0;
+        fprintf(stderr, "ctron: daeboard %s\n", err[0] ? err : "reload failed");
+        return 1;
+    }
+
     hw_state_t hw;
     hw_init(&hw);
     settings_load(&hw);
 
-    /* commands that never touch hardware state */
+    /* commands that need live hardware context */
     if (!strcmp(argv[1], "--doctor")) {
         hw_refresh_live(&hw);
         return cmd_doctor(&hw, opt_json);
@@ -542,16 +611,6 @@ int main(int argc, char *argv[])
         }
         return ut_priv_denied() ? 3 : 1;
     }
-    if (!strcmp(argv[1], "--setup")) {
-        char dir[400];
-        settings_dir(dir, sizeof(dir));
-        printf("ctron config lives in %s\n", dir);
-        printf("edit %s/modes.ini to manage shortcut bundles;\n", dir);
-        printf("snapshots live in %s/profiles/*.ctr (group: name/sub)\n", dir);
-        return 0;
-    }
-    if (!strcmp(argv[1], "mode"))
-        return cmd_mode(argc, argv, &hw, opt_dry_run);
     if (!strcmp(argv[1], "snapshot") || !strcmp(argv[1], "profile"))
         return cmd_profile(argc, argv, &hw, opt_dry_run);
     if (!strcmp(argv[1], "fancurve") || !strcmp(argv[1], "fan-curve"))
@@ -560,22 +619,6 @@ int main(int argc, char *argv[])
     /* status / watch need a live snapshot */
     if (!strcmp(argv[1], "--follow")) {
         return db_follow(follow_fire, &hw);
-    }
-    if (!strcmp(argv[1], "--daeboard-start")) {
-        ut_priv_denied_clear();
-        if (db_start() == 0)
-            return 0;
-        return ut_priv_denied() ? 3 : 1;
-    }
-    if (!strcmp(argv[1], "--daeboard-stop")) {
-        return db_quit() == 0 ? 0 : 1;
-    }
-    if (!strcmp(argv[1], "--daeboard-reload")) {
-        char err[64];
-        if (db_reload(err, (int)sizeof err) == 0)
-            return 0;
-        fprintf(stderr, "ctron: daeboard %s\n", err[0] ? err : "reload failed");
-        return 1;
     }
     if (!strcmp(argv[1], "--status") || !strcmp(argv[1], "-s")) {
         if (hw.cpu_vendor == HW_CPU_INTEL && hw.cache.rapl_primed[0] &&

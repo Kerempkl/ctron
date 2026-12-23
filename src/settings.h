@@ -54,7 +54,8 @@ void settings_on_snapshot_renamed(const char *old_name, const char *new_name);
 void settings_on_snapshot_deleted(const char *name);
 
 /* Load prefs + persisted hardware state (fan curves, cpu limit, same-boot
- * PPT/GPU-clock memory). Missing file keeps defaults. Returns 0 when the
+ * PPT/GPU-clock memory). Pass hw == NULL to load g_prefs only without
+ * touching hardware state. Missing file keeps defaults. Returns 0 when the
  * file existed. */
 int settings_load(hw_state_t *hw);
 

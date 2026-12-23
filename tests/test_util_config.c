@@ -117,6 +117,14 @@ static void check_settings_roundtrip(void)
         }
         CHECK(settings_load(&loaded) == 0, "settings load with junk line");
         CHECK(g_prefs.theme == 2, "key after overlong line loads");
+
+        /* NULL hw loads g_prefs only without dereferencing hardware state */
+        g_prefs.theme = 0;
+        g_prefs.startup_view = 0;
+        CHECK(settings_load(NULL) == 0, "settings_load(NULL) succeeds");
+        CHECK(g_prefs.theme == 2 && g_prefs.startup_view == 4,
+              "settings_load(NULL) restores prefs cleanly");
+        g_prefs.startup_view = 0;
     }
 }
 
