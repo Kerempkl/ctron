@@ -538,13 +538,16 @@ int fan_preset_get(hw_state_t *hw, fan_preset_t preset, fan_curve_t *cpu,
      * custom edits instead of the reference preset. */
     if (info) {
         info->src = FAN_PSRC_BUILTIN;
-        char buf[8192];
-        if (ut_read_file_all("/etc/asusd/fan_curves.ron", buf, sizeof(buf)) == 0) {
-            bool c_en = true, g_en = true;
-            if (fan_ron_parse(buf, preset, NULL, NULL, &c_en, &g_en) == 0) {
-                info->cpu_en = c_en;
-                info->gpu_en = g_en;
+        char *buf = malloc(8192);
+        if (buf) {
+            if (ut_read_file_all("/etc/asusd/fan_curves.ron", buf, 8192) == 0) {
+                bool c_en = true, g_en = true;
+                if (fan_ron_parse(buf, preset, NULL, NULL, &c_en, &g_en) == 0) {
+                    info->cpu_en = c_en;
+                    info->gpu_en = g_en;
+                }
             }
+            free(buf);
         }
     }
     return fan_preset_builtin(preset, cpu, gpu);

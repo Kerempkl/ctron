@@ -118,42 +118,45 @@ static int hypr_parse_mon(const char *obj, hypr_mon_t *m)
  * leak into the focused monitor's list. */
 static int hypr_obj_from(const char *buf, char *obj, size_t n)
 {
-    char first[HYPR_BUF];
-    int have_first = 0;
+    const char *first_p = NULL;
     const char *p = buf;
     while ((p = strchr(p, '{')) != NULL) {
         if (hypr_extract_obj(p, obj, n) != 0)
             break;
         if (strstr(obj, "\"focused\": true") || strstr(obj, "\"focused\":true"))
             return 0;
-        if (!have_first) {
-            snprintf(first, sizeof first, "%s", obj);
-            have_first = 1;
-        }
+        if (!first_p)
+            first_p = p;
         p++;
     }
-    if (!have_first)
+    if (!first_p)
         return -1;
-    snprintf(obj, n, "%s", first);
-    return 0;
+    return hypr_extract_obj(first_p, obj, n);
 }
 
 static int hypr_mon_obj(char *obj, size_t n)
 {
-    char buf[HYPR_BUF];
-    if (hypr_query(buf, sizeof buf) != 0)
+    char *buf = malloc(HYPR_BUF);
+    if (!buf)
         return -1;
-    return hypr_obj_from(buf, obj, n);
+    int rc = -1;
+    if (hypr_query(buf, HYPR_BUF) == 0)
+        rc = hypr_obj_from(buf, obj, n);
+    free(buf);
+    return rc;
 }
 
 static int hypr_read_focused(hypr_mon_t *m)
 {
-    char obj[HYPR_BUF];
-    if (hypr_mon_obj(obj, sizeof obj) != 0)
+    char *obj = malloc(HYPR_BUF);
+    if (!obj)
         return -1;
-    if (hypr_parse_mon(obj, m) != 0 || m->w <= 0)
-        return -1;
-    return 0;
+    int rc = -1;
+    if (hypr_mon_obj(obj, HYPR_BUF) == 0 &&
+        hypr_parse_mon(obj, m) == 0 && m->w > 0)
+        rc = 0;
+    free(obj);
+    return rc;
 }
 
 /* ---- ops ------------------------------------------------------------- */
@@ -211,10 +214,13 @@ static int hypr_modes_from_obj(const char *obj, int *out, int max)
 
 static int hypr_modes_hz(int *out, int max)
 {
-    char obj[HYPR_BUF];
+    char *obj = malloc(HYPR_BUF);
     int n = 0;
-    if (hypr_mon_obj(obj, sizeof obj) == 0)
-        n = hypr_modes_from_obj(obj, out, max);
+    if (obj) {
+        if (hypr_mon_obj(obj, HYPR_BUF) == 0)
+            n = hypr_modes_from_obj(obj, out, max);
+        free(obj);
+    }
     if (n == 0) {
         int hz = hypr_current_hz();
         if (hz > 0)
@@ -225,12 +231,18 @@ static int hypr_modes_hz(int *out, int max)
 
 static int hypr_pick_mode_string(int hz, int w, int h, char *out, size_t n)
 {
-    char obj[HYPR_BUF];
-    if (hypr_mon_obj(obj, sizeof obj) != 0)
+    char *obj = malloc(HYPR_BUF);
+    if (!obj)
         return -1;
+    if (hypr_mon_obj(obj, HYPR_BUF) != 0) {
+        free(obj);
+        return -1;
+    }
     const char *p = strstr(obj, "\"availableModes\"");
-    if (!p)
+    if (!p) {
+        free(obj);
         return -1;
+    }
     const char *q = p;
     const char *best = NULL;
     int bestd = 1 << 30;
@@ -251,6 +263,7 @@ static int hypr_pick_mode_string(int hz, int w, int h, char *out, size_t n)
         const char *e = strchr(q, '"');
         q = e ? e + 1 : q;
     }
+    free(obj);
     if (!best)
         return -1;
     snprintf(out, n, "%dx%d@%.2f", w, h, bestr);
@@ -278,8 +291,8 @@ static int hypr_set_hz(int hz)
     const char *ev[] = { "hyprctl", "eval", eval_arg, NULL };
     int rc = ut_exec_argv(ev, NULL, 0);
     const char *ran = eval_arg;
+    char kw[256];
     if (rc != 0) {
-        static char kw[256];
         snprintf(kw, sizeof(kw), "%s,%s,%dx%d,%.2f",
                  m.name, mode, m.x, m.y, m.scale);
         const char *kb[] = { "hyprctl", "keyword", "monitor", kw, NULL };
@@ -307,10 +320,14 @@ static int hypr_set_hz(int hz)
  * hz values. */
 int disp_hypr_test_parse(const char *json, int *hz_out, int hz_max)
 {
-    char obj[HYPR_BUF];
-    if (hypr_obj_from(json, obj, sizeof obj) != 0)
+    char *obj = malloc(HYPR_BUF);
+    if (!obj)
         return -1;
-    return hypr_modes_from_obj(obj, hz_out, hz_max);
+    int rc = -1;
+    if (hypr_obj_from(json, obj, HYPR_BUF) == 0)
+        rc = hypr_modes_from_obj(obj, hz_out, hz_max);
+    free(obj);
+    return rc;
 }
 
 const display_ops_t disp_hypr_ops = {

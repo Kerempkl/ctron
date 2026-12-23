@@ -141,17 +141,25 @@ static int kde_parse_modes_range(const char *start, const char *end,
     return n;
 }
 
-static int kde_query(char *buf, size_t n, char *name, size_t name_n,
+static int kde_query(char *name, size_t name_n,
                      kde_mode_t *modes, int *mode_count, int max_modes)
 {
-    const char *q[] = { "kscreen-doctor", "-o", NULL };
-    if (ut_exec_argv_raw(q, buf, n) != 0)
+    char *buf = malloc(KDE_BUF);
+    if (!buf)
         return -1;
+    const char *q[] = { "kscreen-doctor", "-o", NULL };
+    if (ut_exec_argv_raw(q, buf, KDE_BUF) != 0) {
+        free(buf);
+        return -1;
+    }
     const char *bend = NULL;
     const char *block = kde_pick_block(buf, name, name_n, &bend);
-    if (!block)
+    if (!block) {
+        free(buf);
         return -1;
+    }
     *mode_count = kde_parse_modes_range(block, bend, modes, max_modes);
+    free(buf);
     return 0;
 }
 
@@ -190,24 +198,24 @@ int disp_kde_test_parse(const char *text, char *name, size_t nn,
 
 static bool kde_detect(void)
 {
-    char buf[KDE_BUF], name[64];
+    char name[64];
     kde_mode_t modes[64];
     int mc = 0;
     if (!ut_have_cmd("kscreen-doctor"))
         return false;
     /* Cheap session hint first, but rely on parseability as the source of
      * truth so the backend also works over ssh into a KDE session. */
-    if (kde_query(buf, sizeof(buf), name, sizeof(name), modes, &mc, 64) != 0)
+    if (kde_query(name, sizeof(name), modes, &mc, 64) != 0)
         return false;
     return mc > 0;
 }
 
 static int kde_current_hz(void)
 {
-    char buf[KDE_BUF], name[64];
+    char name[64];
     kde_mode_t modes[64];
     int mc = 0;
-    if (kde_query(buf, sizeof(buf), name, sizeof(name), modes, &mc, 64) != 0)
+    if (kde_query(name, sizeof(name), modes, &mc, 64) != 0)
         return -1;
     for (int i = 0; i < mc; i++) {
         if (modes[i].current)
@@ -218,10 +226,10 @@ static int kde_current_hz(void)
 
 static int kde_modes_hz(int *out, int max)
 {
-    char buf[KDE_BUF], name[64];
+    char name[64];
     kde_mode_t modes[64];
     int mc = 0;
-    if (kde_query(buf, sizeof(buf), name, sizeof(name), modes, &mc, 64) != 0)
+    if (kde_query(name, sizeof(name), modes, &mc, 64) != 0)
         return 0;
 
     int n = 0;
@@ -246,10 +254,10 @@ static int kde_modes_hz(int *out, int max)
 
 static int kde_set_hz(int hz)
 {
-    char buf[KDE_BUF], name[64];
+    char name[64];
     kde_mode_t modes[64];
     int mc = 0;
-    if (kde_query(buf, sizeof(buf), name, sizeof(name), modes, &mc, 64) != 0)
+    if (kde_query(name, sizeof(name), modes, &mc, 64) != 0)
         return -1;
 
     /* Keep the current resolution; switch only the refresh. */

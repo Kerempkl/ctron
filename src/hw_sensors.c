@@ -799,7 +799,8 @@ void hw_read_intel_rapl_energy(hw_state_t *hw)
  * nodes were observed to briefly vanish after policy transitions —
  * an unknown tick honestly reads "--"). The first pass only primes the
  * counters, so a fresh ctron shows "--" until the second poll. */
-static void read_core_now(hw_state_t *hw, char *buf, size_t bufsize)
+static __attribute__((noinline)) void
+read_core_now(hw_state_t *hw, char *buf, size_t bufsize)
 {
     hw_cache_t *c = &hw->cache;
     hw->busiest_util = -1;
@@ -864,9 +865,11 @@ static void read_core_now(hw_state_t *hw, char *buf, size_t bufsize)
     }
 }
 
-static void read_telem_extras(hw_state_t *hw)
+static __attribute__((noinline)) void read_telem_extras(hw_state_t *hw)
 {
-    char base[256], buf[16384];
+    char base[256];
+    char *buf = hw->cache.proc_buf;
+    size_t bufsz = sizeof(hw->cache.proc_buf);
     long v;
 
     hw->load1 = -1;
@@ -897,7 +900,7 @@ static void read_telem_extras(hw_state_t *hw)
     hw->mem_cached_mb = hw->mem_buffers_mb = -1;
     hw->mem_slab_mb = hw->mem_shmem_mb = hw->mem_dirty_kb = -1;
     hw->swap_total_mb = hw->swap_used_mb = -1;
-    if (ut_read_file_all("/proc/meminfo", buf, sizeof buf) == 0) {
+    if (ut_read_file_all("/proc/meminfo", buf, bufsz) == 0) {
         long kb;
         if (hw_parse_meminfo_kb(buf, "MemTotal", &kb) == 0)
             hw->mem_total_mb = (int)(kb / 1024);
@@ -1182,7 +1185,7 @@ static void read_telem_extras(hw_state_t *hw)
     }
 
     hw->disk_rd_sectors = hw->disk_wr_sectors = -1;
-    if (ut_read_file_all("/proc/diskstats", buf, sizeof buf) == 0) {
+    if (ut_read_file_all("/proc/diskstats", buf, bufsz) == 0) {
         long long rd, wr;
         hw_parse_diskstats(buf, &rd, &wr);
         hw->disk_rd_sectors = rd;
@@ -1207,7 +1210,7 @@ static void read_telem_extras(hw_state_t *hw)
      * the df basis: pct = used / (used + avail) */
     hw->mnt_n = 0;
     hw->mnt_dupes = 0;
-    if (ut_read_file_all("/proc/self/mounts", buf, sizeof(buf)) == 0) {
+    if (ut_read_file_all("/proc/self/mounts", buf, bufsz) == 0) {
         hw_mount_t m[HW_MOUNT_MAX];
         int dup = 0;
         int n = hw_parse_mounts(buf, m, HW_MOUNT_MAX, &dup);
@@ -1231,7 +1234,7 @@ static void read_telem_extras(hw_state_t *hw)
 
     read_pd_ports(hw);
     read_net_ifs(hw);
-    read_core_now(hw, buf, sizeof buf);
+    read_core_now(hw, buf, bufsz);
     hw_read_ryzen_smu_core_temps(hw);
     hw_read_intel_rapl_energy(hw);
 }

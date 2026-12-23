@@ -313,6 +313,10 @@ typedef struct {
     long rapl_prev_ms[3];
     bool rapl_primed[3];
     bool rapl_energy_denied[3]; /* per-domain EACCES/EPERM latch (0400, CVE-2020-8694) */
+
+    /* Reusable scratch buffer for /proc & RON reads (zero poll-loop malloc,
+     * keeps hw_sensors/hw_asusd stack frames well under 8 KiB). */
+    char proc_buf[16384];
 } hw_cache_t;
 
 /* nth (0-based) hwmon whose name matches; 0 = first */

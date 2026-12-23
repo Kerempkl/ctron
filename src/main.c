@@ -101,79 +101,81 @@ static int cmd_mode(int argc, char **argv, bool dry_run)
     }
     const char *sub = argv[2];
 
-    mode_def_t modes[MODES_MAX];
+    mode_def_t *modes = calloc(MODES_MAX, sizeof(*modes));
+    if (!modes)
+        return 1;
     int n = modes_load(modes, MODES_MAX);
+    int rc = 2;
 
     if (!strcmp(sub, "list")) {
         for (int i = 0; i < n; i++)
             printf("%-12s %s\n", modes[i].name, modes[i].steps);
-        return 0;
-    }
-    if (!strcmp(sub, "show") && argc > 3) {
+        rc = 0;
+    } else if (!strcmp(sub, "show") && argc > 3) {
         int i = mode_find(modes, n, argv[3]);
         if (i < 0) {
             fprintf(stderr, "no such mode: %s\n", argv[3]);
-            return 1;
+            rc = 1;
+        } else {
+            printf("[%s]\nsteps = %s\n", modes[i].name, modes[i].steps);
+            rc = 0;
         }
-        printf("[%s]\nsteps = %s\n", modes[i].name, modes[i].steps);
-        return 0;
-    }
-    if (!strcmp(sub, "add") && argc > 4) {
+    } else if (!strcmp(sub, "add") && argc > 4) {
         if (!mode_name_ok(argv[3])) {
             fprintf(stderr, "ctron: bad mode name '%s' (empty, [ ] or newline)\n", argv[3]);
-            return 1;
-        }
-        if (mode_find(modes, n, argv[3]) >= 0) {
+            rc = 1;
+        } else if (mode_find(modes, n, argv[3]) >= 0) {
             fprintf(stderr, "mode exists: %s (delete it first)\n", argv[3]);
-            return 1;
-        }
-        if (n >= MODES_MAX) {
+            rc = 1;
+        } else if (n >= MODES_MAX) {
             fprintf(stderr, "ctron: mode table full (max %d)\n", MODES_MAX);
-            return 1;
+            rc = 1;
+        } else {
+            char steps[MODE_STEPS_MAX] = {0};
+            for (int i = 4; i < argc; i++) {
+                strncat(steps, argv[i], sizeof(steps) - strlen(steps) - 2);
+                if (i + 1 < argc)
+                    strncat(steps, " ", sizeof(steps) - strlen(steps) - 2);
+            }
+            /* a newline in steps would inject fresh modes.ini lines (bogus
+             * sections / a rewritten steps key) on the next save — same
+             * round-trip class mode_name_ok guards the name against */
+            if (!mode_steps_ok(steps)) {
+                fprintf(stderr, "ctron: bad mode steps (newline not allowed)\n");
+                rc = 1;
+            } else if (dry_run) {
+                printf("dry-run: would add mode '%s' (steps: %s)\n", argv[3], steps);
+                rc = 0;
+            } else {
+                snprintf(modes[n].name, MODE_NAME_MAX, "%s", argv[3]);
+                snprintf(modes[n].steps, MODE_STEPS_MAX, "%s", steps);
+                n++;
+                modes_save(modes, n);
+                printf("added mode '%s'\n", argv[3]);
+                rc = 0;
+            }
         }
-        char steps[MODE_STEPS_MAX] = {0};
-        for (int i = 4; i < argc; i++) {
-            strncat(steps, argv[i], sizeof(steps) - strlen(steps) - 2);
-            if (i + 1 < argc)
-                strncat(steps, " ", sizeof(steps) - strlen(steps) - 2);
-        }
-        /* a newline in steps would inject fresh modes.ini lines (bogus
-         * sections / a rewritten steps key) on the next save — same
-         * round-trip class mode_name_ok guards the name against */
-        if (!mode_steps_ok(steps)) {
-            fprintf(stderr, "ctron: bad mode steps (newline not allowed)\n");
-            return 1;
-        }
-        if (dry_run) {
-            printf("dry-run: would add mode '%s' (steps: %s)\n", argv[3], steps);
-            return 0;
-        }
-        snprintf(modes[n].name, MODE_NAME_MAX, "%s", argv[3]);
-        snprintf(modes[n].steps, MODE_STEPS_MAX, "%s", steps);
-        n++;
-        modes_save(modes, n);
-        printf("added mode '%s'\n", argv[3]);
-        return 0;
-    }
-    if (!strcmp(sub, "delete") && argc > 3) {
+    } else if (!strcmp(sub, "delete") && argc > 3) {
         int i = mode_find(modes, n, argv[3]);
         if (i < 0) {
             fprintf(stderr, "no such mode: %s\n", argv[3]);
-            return 1;
-        }
-        if (dry_run) {
+            rc = 1;
+        } else if (dry_run) {
             printf("dry-run: would delete mode '%s'\n", argv[3]);
-            return 0;
+            rc = 0;
+        } else {
+            for (; i + 1 < n; i++)
+                modes[i] = modes[i + 1];
+            n--;
+            modes_save(modes, n);
+            printf("deleted mode '%s'\n", argv[3]);
+            rc = 0;
         }
-        for (; i + 1 < n; i++)
-            modes[i] = modes[i + 1];
-        n--;
-        modes_save(modes, n);
-        printf("deleted mode '%s'\n", argv[3]);
-        return 0;
+    } else {
+        fprintf(stderr, "unknown mode subcommand\n");
     }
-    fprintf(stderr, "unknown mode subcommand\n");
-    return 2;
+    free(modes);
+    return rc;
 }
 
 static int cmd_profile(int argc, char **argv, hw_state_t *hw, bool dry_run)
@@ -411,7 +413,6 @@ static int follow_fire(const char *key, void *ud)
 {
     hw_state_t *hw = ud;
     char path[512];
-    char text[8192];
     char cmd[64];
     char val[128];
     FILE *f;
@@ -423,10 +424,17 @@ static int follow_fire(const char *key, void *ud)
         fprintf(stderr, "ctron: no %s\n", path);
         return 0;
     }
-    n = fread(text, 1, sizeof text - 1, f);
+    char *text = malloc(8192);
+    if (!text) {
+        fclose(f);
+        return 0;
+    }
+    n = fread(text, 1, 8191, f);
     fclose(f);
     text[n] = 0;
-    if (db_action_in(text, key, cmd, (int)sizeof cmd, val, (int)sizeof val) != 0)
+    int hit = db_action_in(text, key, cmd, (int)sizeof cmd, val, (int)sizeof val);
+    free(text);
+    if (hit != 0)
         return 0;
     fprintf(stderr, "ctron: fire %s -> %s %s\n", key, cmd, val);
     run_flag(hw, cmd, val, false);
@@ -448,12 +456,211 @@ static int run_tui(void)
         sleep(2); /* keep the note readable in the flash window */
         return 0;
     }
-    hw_state_t hw;
-    hw_init(&hw);
-    settings_load(&hw);
-    int rc = ui_run(&hw);
+    hw_state_t *hw = calloc(1, sizeof(*hw));
+    if (!hw) {
+        ut_singleton_leave();
+        return 1;
+    }
+    hw_init(hw);
+    settings_load(hw);
+    int rc = ui_run(hw);
+    free(hw);
     ut_singleton_leave();
     return rc == 0 ? 0 : 1;
+}
+
+static int cmd_apply_mode(hw_state_t *hw, const char *name, bool opt_dry_run)
+{
+    /* documented in the help text but never wired: the generic
+     * flag path would call cmd_run("mode") which is not a key */
+    mode_def_t *modes = calloc(MODES_MAX, sizeof(*modes));
+    if (!modes)
+        return 1;
+    int n = modes_load(modes, MODES_MAX);
+    int i = mode_find(modes, n, name);
+    if (i < 0) {
+        fprintf(stderr, "ctron: no such mode: %s (ctron mode list)\n", name);
+        free(modes);
+        return 1;
+    }
+    char err[128];
+    int out_rc;
+    if (opt_dry_run) {
+        int rc = mode_dry_run(hw, modes[i].steps, stdout, err, sizeof(err));
+        if (rc != 0)
+            fprintf(stderr, "ctron: mode '%s' invalid: %s\n", name,
+                    err[0] ? err : "?");
+        out_rc = rc == 0 ? 0 : 1;
+    } else {
+        ut_priv_denied_clear();
+        long a = ut_mono_ms();
+        int rc = mode_apply(hw, modes[i].steps, err, sizeof(err));
+        double took = (double)(ut_mono_ms() - a) / 1000.0;
+        if (rc == 0) {
+            printf("mode '%s' applied (%.1f s)\n", name, took);
+            settings_save(hw);
+            out_rc = 0;
+        } else {
+            fprintf(stderr, "ctron: mode '%s' failed: %s\n", name,
+                    err[0] ? err : "?");
+            out_rc = ut_priv_denied() ? 3 : 1;
+        }
+    }
+    free(modes);
+    return out_rc;
+}
+
+static int run_cli_with_hw(hw_state_t *hw, int argc, char **argv,
+                           bool opt_json, bool opt_dry_run)
+{
+    /* commands that need live hardware context */
+    if (!strcmp(argv[1], "--doctor")) {
+        hw_refresh_live(hw);
+        return cmd_doctor(hw, opt_json);
+    }
+    if (!strcmp(argv[1], "--apply-startup"))
+        return cmd_apply_startup(hw, opt_dry_run);
+    if (!strcmp(argv[1], "--mode") && argc > 2)
+        return cmd_apply_mode(hw, argv[2], opt_dry_run);
+    if (!strcmp(argv[1], "snapshot") || !strcmp(argv[1], "profile"))
+        return cmd_profile(argc, argv, hw, opt_dry_run);
+    if (!strcmp(argv[1], "fancurve") || !strcmp(argv[1], "fan-curve"))
+        return cmd_fancurve(argc, argv, hw, opt_dry_run);
+
+    /* status / watch need a live snapshot */
+    if (!strcmp(argv[1], "--follow")) {
+        return db_follow(follow_fire, hw);
+    }
+    if (!strcmp(argv[1], "--status") || !strcmp(argv[1], "-s")) {
+        if (hw->cpu_vendor == HW_CPU_INTEL && hw->cache.rapl_primed[0] &&
+            hw->cpu_pkg_mw < 0 && !ut_sys_root()) {
+            long rem = 40 - (ut_mono_ms() - hw->cache.rapl_prev_ms[0]);
+            if (rem > 0 && rem <= 40)
+                usleep((useconds_t)rem * 1000U);
+        }
+        hw_refresh_live(hw);
+        return opt_json ? cmd_status_json(hw) : cmd_status(hw);
+    }
+    if (!strcmp(argv[1], "--watch") || !strcmp(argv[1], "-w")) {
+        hw_refresh_fast(hw);
+        return cmd_watch(hw);
+    }
+    if (!strcmp(argv[1], "--csv") && argc > 2) {
+        hw_refresh_fast(hw);
+        return cmd_csv(hw, argv[2]);
+    }
+
+    /* everything else: hardware flags applied in order */
+    ut_priv_denied_clear();
+    int rc = 0, ran = 0;
+    for (int i = 1; i < argc; i++) {
+        const char *flag = argv[i];
+        if (flag[0] != '-' || flag[1] != '-') {
+            fprintf(stderr, "ctron: unexpected argument '%s'\n", flag);
+            return 2;
+        }
+        /* --flag=value */
+        char key[64] = {0};
+        const char *val = NULL;
+        const char *eq = strchr(flag + 2, '=');
+        if (eq) {
+            size_t kn = (size_t)(eq - (flag + 2));
+            if (kn >= sizeof(key))
+                kn = sizeof(key) - 1;
+            memcpy(key, flag + 2, kn);
+            val = eq + 1;
+        } else {
+            snprintf(key, sizeof(key), "%s", flag + 2);
+        }
+
+        /* valueless flags */
+        if (!strcmp(key, "fan-write") || !strcmp(key, "battery-oneshot")) {
+            if (run_flag(hw, key, "", opt_dry_run) != 0)
+                rc = 1;
+            else
+                ran++;
+            continue;
+        }
+
+        /* --freq core N M / --freq group TOK M: absorb the two extra tokens */
+        if (!val && !strcmp(key, "freq") && i + 1 < argc &&
+            (!strcmp(argv[i + 1], "core") || !strcmp(argv[i + 1], "group"))) {
+            char joined[64] = {0};
+            int got = 0;
+            while (got < 3 && i + 1 < argc && argv[i + 1][0] != '-') {
+                if (got)
+                    strncat(joined, " ", sizeof(joined) - strlen(joined) - 1);
+                strncat(joined, argv[++i], sizeof(joined) - strlen(joined) - 1);
+                got++;
+            }
+            if (run_flag(hw, key, joined, opt_dry_run) != 0)
+                rc = 1;
+            else
+                ran++;
+            continue;
+        }
+
+        /* multi-token flags: --fan-curve cpu T P (3 tokens after the flag),
+         * --aura effect [color|hex] (1-2 tokens) */
+        /* --fan cpu on  /  --fan gpu off  (two tokens; presets stay one) */
+        if (!val && !strcmp(key, "fan") && i + 2 < argc &&
+            (!strcmp(argv[i + 1], "cpu") || !strcmp(argv[i + 1], "gpu")) &&
+            argv[i + 2][0] != '-') {
+            char joined[32];
+            snprintf(joined, sizeof(joined), "%s %s", argv[i + 1], argv[i + 2]);
+            i += 2;
+            if (run_flag(hw, key, joined, opt_dry_run) != 0)
+                rc = 1;
+            else
+                ran++;
+            continue;
+        }
+
+        if (!val && (!strcmp(key, "fan-curve") || !strcmp(key, "aura"))) {
+            int want = !strcmp(key, "fan-curve") ? 3 : 1;
+            char joined[256] = {0};
+            int got = 0;
+            while (got < want && i + 1 < argc && argv[i + 1][0] != '-') {
+                if (got)
+                    strncat(joined, " ", sizeof(joined) - strlen(joined) - 1);
+                strncat(joined, argv[++i], sizeof(joined) - strlen(joined) - 1);
+                got++;
+            }
+            /* --aura with a color/hex right after "effect" already grabbed
+             * one token; try to also absorb a color-looking second token */
+            if (want == 1 && i + 1 < argc && argv[i + 1][0] != '-') {
+                strncat(joined, " ", sizeof(joined) - strlen(joined) - 1);
+                strncat(joined, argv[++i], sizeof(joined) - strlen(joined) - 1);
+            }
+            if (got == 0) {
+                fprintf(stderr, "ctron: %s needs a value\n", flag);
+                return 2;
+            }
+            if (run_flag(hw, key, joined, opt_dry_run) != 0)
+                rc = 1;
+            else
+                ran++;
+            continue;
+        }
+
+        if (!val) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "ctron: %s needs a value\n", flag);
+                return 2;
+            }
+            val = argv[++i];
+        }
+        if (run_flag(hw, key, val, opt_dry_run) != 0)
+            rc = 1;
+        else
+            ran++;
+    }
+
+    if (!opt_dry_run && rc == 0 && ran > 0)
+        settings_save(hw);
+    if (rc != 0 && ut_priv_denied())
+        return 3;
+    return rc;
 }
 
 int main(int argc, char *argv[])
@@ -567,187 +774,12 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    hw_state_t hw;
-    hw_init(&hw);
-    settings_load(&hw);
-
-    /* commands that need live hardware context */
-    if (!strcmp(argv[1], "--doctor")) {
-        hw_refresh_live(&hw);
-        return cmd_doctor(&hw, opt_json);
-    }
-    if (!strcmp(argv[1], "--apply-startup"))
-        return cmd_apply_startup(&hw, opt_dry_run);
-    if (!strcmp(argv[1], "--mode") && argc > 2) {
-        /* documented in the help text but never wired: the generic
-         * flag path would call cmd_run("mode") which is not a key */
-        mode_def_t modes[MODES_MAX];
-        int n = modes_load(modes, MODES_MAX);
-        int i = mode_find(modes, n, argv[2]);
-        if (i < 0) {
-            fprintf(stderr, "ctron: no such mode: %s (ctron mode list)\n", argv[2]);
-            return 1;
-        }
-        char err[128];
-        if (opt_dry_run) {
-            int rc = mode_dry_run(&hw, modes[i].steps, stdout, err, sizeof(err));
-            if (rc != 0)
-                fprintf(stderr, "ctron: mode '%s' invalid: %s\n", argv[2],
-                        err[0] ? err : "?");
-            return rc == 0 ? 0 : 1;
-        }
-        ut_priv_denied_clear();
-        long a = ut_mono_ms();
-        int rc = mode_apply(&hw, modes[i].steps, err, sizeof(err));
-        double took = (double)(ut_mono_ms() - a) / 1000.0;
-        if (rc == 0)
-            printf("mode '%s' applied (%.1f s)\n", argv[2], took);
-        else
-            fprintf(stderr, "ctron: mode '%s' failed: %s\n", argv[2],
-                    err[0] ? err : "?");
-        if (rc == 0) {
-            settings_save(&hw);
-            return 0;
-        }
-        return ut_priv_denied() ? 3 : 1;
-    }
-    if (!strcmp(argv[1], "snapshot") || !strcmp(argv[1], "profile"))
-        return cmd_profile(argc, argv, &hw, opt_dry_run);
-    if (!strcmp(argv[1], "fancurve") || !strcmp(argv[1], "fan-curve"))
-        return cmd_fancurve(argc, argv, &hw, opt_dry_run);
-
-    /* status / watch need a live snapshot */
-    if (!strcmp(argv[1], "--follow")) {
-        return db_follow(follow_fire, &hw);
-    }
-    if (!strcmp(argv[1], "--status") || !strcmp(argv[1], "-s")) {
-        if (hw.cpu_vendor == HW_CPU_INTEL && hw.cache.rapl_primed[0] &&
-            hw.cpu_pkg_mw < 0 && !ut_sys_root()) {
-            long rem = 40 - (ut_mono_ms() - hw.cache.rapl_prev_ms[0]);
-            if (rem > 0 && rem <= 40)
-                usleep((useconds_t)rem * 1000U);
-        }
-        hw_refresh_live(&hw);
-        return opt_json ? cmd_status_json(&hw) : cmd_status(&hw);
-    }
-    if (!strcmp(argv[1], "--watch") || !strcmp(argv[1], "-w")) {
-        hw_refresh_fast(&hw);
-        return cmd_watch(&hw);
-    }
-    if (!strcmp(argv[1], "--csv") && argc > 2) {
-        hw_refresh_fast(&hw);
-        return cmd_csv(&hw, argv[2]);
-    }
-
-    /* everything else: hardware flags applied in order */
-    ut_priv_denied_clear();
-    int rc = 0, ran = 0;
-    for (int i = 1; i < argc; i++) {
-        const char *flag = argv[i];
-        if (flag[0] != '-' || flag[1] != '-') {
-            fprintf(stderr, "ctron: unexpected argument '%s'\n", flag);
-            return 2;
-        }
-        /* --flag=value */
-        char key[64] = {0};
-        const char *val = NULL;
-        const char *eq = strchr(flag + 2, '=');
-        if (eq) {
-            size_t kn = (size_t)(eq - (flag + 2));
-            if (kn >= sizeof(key))
-                kn = sizeof(key) - 1;
-            memcpy(key, flag + 2, kn);
-            val = eq + 1;
-        } else {
-            snprintf(key, sizeof(key), "%s", flag + 2);
-        }
-
-        /* valueless flags */
-        if (!strcmp(key, "fan-write") || !strcmp(key, "battery-oneshot")) {
-            if (run_flag(&hw, key, "", opt_dry_run) != 0)
-                rc = 1;
-            else
-                ran++;
-            continue;
-        }
-
-        /* --freq core N M / --freq group TOK M: absorb the two extra tokens */
-        if (!val && !strcmp(key, "freq") && i + 1 < argc &&
-            (!strcmp(argv[i + 1], "core") || !strcmp(argv[i + 1], "group"))) {
-            char joined[64] = {0};
-            int got = 0;
-            while (got < 3 && i + 1 < argc && argv[i + 1][0] != '-') {
-                if (got)
-                    strncat(joined, " ", sizeof(joined) - strlen(joined) - 1);
-                strncat(joined, argv[++i], sizeof(joined) - strlen(joined) - 1);
-                got++;
-            }
-            if (run_flag(&hw, key, joined, opt_dry_run) != 0)
-                rc = 1;
-            else
-                ran++;
-            continue;
-        }
-
-        /* multi-token flags: --fan-curve cpu T P (3 tokens after the flag),
-         * --aura effect [color|hex] (1-2 tokens) */
-        /* --fan cpu on  /  --fan gpu off  (two tokens; presets stay one) */
-        if (!val && !strcmp(key, "fan") && i + 2 < argc &&
-            (!strcmp(argv[i + 1], "cpu") || !strcmp(argv[i + 1], "gpu")) &&
-            argv[i + 2][0] != '-') {
-            char joined[32];
-            snprintf(joined, sizeof(joined), "%s %s", argv[i + 1], argv[i + 2]);
-            i += 2;
-            if (run_flag(&hw, key, joined, opt_dry_run) != 0)
-                rc = 1;
-            else
-                ran++;
-            continue;
-        }
-
-        if (!val && (!strcmp(key, "fan-curve") || !strcmp(key, "aura"))) {
-            int want = !strcmp(key, "fan-curve") ? 3 : 1;
-            char joined[256] = {0};
-            int got = 0;
-            while (got < want && i + 1 < argc && argv[i + 1][0] != '-') {
-                if (got)
-                    strncat(joined, " ", sizeof(joined) - strlen(joined) - 1);
-                strncat(joined, argv[++i], sizeof(joined) - strlen(joined) - 1);
-                got++;
-            }
-            /* --aura with a color/hex right after "effect" already grabbed
-             * one token; try to also absorb a color-looking second token */
-            if (want == 1 && i + 1 < argc && argv[i + 1][0] != '-') {
-                strncat(joined, " ", sizeof(joined) - strlen(joined) - 1);
-                strncat(joined, argv[++i], sizeof(joined) - strlen(joined) - 1);
-            }
-            if (got == 0) {
-                fprintf(stderr, "ctron: %s needs a value\n", flag);
-                return 2;
-            }
-            if (run_flag(&hw, key, joined, opt_dry_run) != 0)
-                rc = 1;
-            else
-                ran++;
-            continue;
-        }
-
-        if (!val) {
-            if (i + 1 >= argc) {
-                fprintf(stderr, "ctron: %s needs a value\n", flag);
-                return 2;
-            }
-            val = argv[++i];
-        }
-        if (run_flag(&hw, key, val, opt_dry_run) != 0)
-            rc = 1;
-        else
-            ran++;
-    }
-
-    if (!opt_dry_run && rc == 0 && ran > 0)
-        settings_save(&hw);
-    if (rc != 0 && ut_priv_denied())
-        return 3;
+    hw_state_t *hw = calloc(1, sizeof(*hw));
+    if (!hw)
+        return 1;
+    hw_init(hw);
+    settings_load(hw);
+    int rc = run_cli_with_hw(hw, argc, argv, opt_json, opt_dry_run);
+    free(hw);
     return rc;
 }

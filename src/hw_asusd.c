@@ -255,8 +255,8 @@ void hw_aura_read(hw_state_t *hw)
     if (hw_aura_read_live(&mode, &rgb) == 0) {
         hw->has_aura = true;
     } else {
-        char buf[8192];
-        if (ut_read_file_all(AURA_RON, buf, sizeof(buf)) == 0) {
+        char *buf = hw->cache.proc_buf;
+        if (ut_read_file_all(AURA_RON, buf, 8192) == 0) {
             hw->has_aura = true;
             hw_aura_ron_parse(buf, &mode, &rgb);
             if (mode == 1)

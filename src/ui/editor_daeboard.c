@@ -217,7 +217,6 @@ static int load_file(void)
 {
 	char path[512];
 	FILE *f;
-	char line[8192];
 	dbe_key *cur = NULL;
 
 	db_binds_path(path, (int)sizeof path);
@@ -229,8 +228,13 @@ static int load_file(void)
 		dirty = 0;
 		return 0;
 	}
+	char *line = malloc(8192);
+	if (!line) {
+		fclose(f);
+		return -1;
+	}
 	int r;
-	while ((r = ut_fgets_full(line, sizeof line, f)) != 0) {
+	while ((r = ut_fgets_full(line, 8192, f)) != 0) {
 		char *s = line;
 		char *lb;
 		if (r < 0) {
@@ -286,6 +290,7 @@ static int load_file(void)
 			}
 		}
 	}
+	free(line);
 	fclose(f);
 	if (nkeys == 0)
 		seed();

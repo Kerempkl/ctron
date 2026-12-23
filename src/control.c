@@ -240,13 +240,20 @@ static int cpufreq_write_ids_ex(const int *ids, int nids, const char *leaf,
             *err_out = CPU_W_KERNEL_ERR;
         return -1;
     }
-    char pathv[HW_CPU_MAX][112];
     int ncpus = nids < HW_CPU_MAX ? nids : HW_CPU_MAX;
+    char (*pathv)[112] = malloc((size_t)ncpus * sizeof(*pathv));
+    if (!pathv) {
+        if (err_out)
+            *err_out = CPU_W_KERNEL_ERR;
+        return -1;
+    }
     for (int c = 0; c < ncpus; c++)
         snprintf(pathv[c], sizeof pathv[c],
                  "/sys/devices/system/cpu/cpu%d/cpufreq/%s",
                  ids[c], leaf);
-    return sysfs_write_paths(pathv, ncpus, val, err_out);
+    int rc = sysfs_write_paths(pathv, ncpus, val, err_out);
+    free(pathv);
+    return rc;
 }
 
 static int cpufreq_write_all_ex(const hw_state_t *hw, const char *leaf,
@@ -290,9 +297,11 @@ static int refresh_thermal_qos_if_latched(const int *ids, int n,
 {
     if (!ids || n <= 0)
         return 0;
-    char pathv[HW_CPU_MAX][112];
     int k = 0;
     int lim = n < HW_CPU_MAX ? n : HW_CPU_MAX;
+    char (*pathv)[112] = malloc((size_t)lim * sizeof(*pathv));
+    if (!pathv)
+        return -1;
     for (int i = 0; i < lim; i++) {
         char ip[96], sp[96];
         snprintf(ip, sizeof ip,
@@ -312,9 +321,13 @@ static int refresh_thermal_qos_if_latched(const int *ids, int n,
             k++;
         }
     }
-    if (k == 0)
+    if (k == 0) {
+        free(pathv);
         return 0;
-    if (sysfs_write_paths(pathv, k, "0", NULL) != 0)
+    }
+    int rc = sysfs_write_paths(pathv, k, "0", NULL);
+    free(pathv);
+    if (rc != 0)
         return -1;
     ut_log("cpu thermal QoS: cleared stale cur_state=0 clamp on %d cpu(s)", k);
     return k;
