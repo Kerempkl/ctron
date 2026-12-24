@@ -2905,7 +2905,7 @@ static void check_mock_bios_factory_cache(void)
         char *bindir = mkdtemp(bin_tmpl);
         CHECK(bindir != NULL, "ecfac(asusctl): mkdtemp bin");
         if (bindir) {
-            char script[640], logf[640], hwdir[640], p1[640], p2[640];
+            char script[128], logf[128], hwdir[512], p1[640], p2[640];
             snprintf(script, sizeof script, "%s/asusctl", bindir);
             snprintf(logf, sizeof logf, "%s/calls.log", bindir);
             snprintf(hwdir, sizeof hwdir, "%s/sys/class/hwmon/hwmon2", root);
