@@ -467,16 +467,66 @@ static void check_snapshot_scope(void)
                   "static") &&
               !strcmp(hw_aura_mode_label(HW_AURA_MODE_NONSTATIC, lab, sizeof(lab)),
                       "non-static") &&
-              !strcmp(hw_aura_mode_label(3, lab, sizeof(lab)), "mode 3") &&
+              !strcmp(hw_aura_mode_label(1, lab, sizeof(lab)), "breathe") &&
+              !strcmp(hw_aura_mode_label(2, lab, sizeof(lab)), "rainbow-cycle") &&
+              !strcmp(hw_aura_mode_label(3, lab, sizeof(lab)), "rainbow-wave") &&
+              !strcmp(hw_aura_mode_label(10, lab, sizeof(lab)), "pulse") &&
+              !strcmp(hw_aura_mode_label(12, lab, sizeof(lab)), "flash") &&
+              !strcmp(hw_aura_mode_label(9, lab, sizeof(lab)), "mode 9") &&
+              !strcmp(hw_aura_mode_label(99, lab, sizeof(lab)), "mode 99") &&
               !strcmp(hw_aura_mode_label(-1, lab, sizeof(lab)), "--"),
-          "aura mode labels");
+          "aura mode labels (full AuraModeNum incl. gap at 9)");
+
+    /* --- exact AuraModeNum lookup (index 9 is unused) & TUF sysfs fmt --- */
+    CHECK(hw_aura_mode_num("static") == 0 &&
+          hw_aura_mode_num("Breathe") == 1 &&
+          hw_aura_mode_num("rainbow-cycle") == 2 &&
+          hw_aura_mode_num("RainbowWave") == 3 &&
+          hw_aura_mode_num("Star") == 4 &&
+          hw_aura_mode_num("stars") == 4 &&
+          hw_aura_mode_num("rain") == 5 &&
+          hw_aura_mode_num("highlight") == 6 &&
+          hw_aura_mode_num("laser") == 7 &&
+          hw_aura_mode_num("ripple") == 8 &&
+          hw_aura_mode_num("pulse") == 10 &&
+          hw_aura_mode_num("comet") == 11 &&
+          hw_aura_mode_num("Flash") == 12 &&
+          hw_aura_mode_num("disco") == -1 &&
+          hw_aura_mode_name(9) == NULL &&
+          hw_aura_tuf_direct_mode(0) && hw_aura_tuf_direct_mode(1) &&
+          hw_aura_tuf_direct_mode(2) && hw_aura_tuf_direct_mode(10) &&
+          !hw_aura_tuf_direct_mode(3) && !hw_aura_tuf_direct_mode(9),
+          "aura exact AuraModeNum table and TUF direct mode set");
+    CHECK(hw_aura_ron_parse(
+              "( current_mode: Pulse, builtins: { Pulse: ( colour1: "
+              "( r: 10, g: 20, b: 30, ) ), }, )\n", &mode, &rgb) == 0 &&
+              mode == 10 && rgb == 0x0a141e,
+          "aura ron: Pulse maps to exact AuraModeNum 10");
+    {
+        char pay[48] = {0};
+        CHECK(ctrl_aura_tuf_sysfs_fmt(1, 0, "ff00aa", 0, pay, sizeof pay) == 0 &&
+                  !strcmp(pay, "1 0 255 0 170 235"),
+              "aura tuf sysfs fmt: default speed 235 (Med)");
+        CHECK(ctrl_aura_tuf_sysfs_fmt(0, 10, "001122", 245, pay, sizeof pay) == 0 &&
+                  !strcmp(pay, "0 10 0 17 34 245"),
+              "aura tuf sysfs fmt: cmd=0 pulse fast");
+        CHECK(ctrl_aura_tuf_sysfs_fmt(2, 0, "ff0000", 235, pay, sizeof pay) != 0 &&
+                  ctrl_aura_tuf_sysfs_fmt(1, 4, "ff0000", 235, pay, sizeof pay) != 0 &&
+                  ctrl_aura_tuf_sysfs_fmt(1, 9, "ff0000", 235, pay, sizeof pay) != 0 &&
+                  ctrl_aura_tuf_sysfs_fmt(1, 0, "ff0000", 200, pay, sizeof pay) != 0 &&
+                  ctrl_aura_tuf_sysfs_fmt(1, 0, "zzzzzz", 235, pay, sizeof pay) != 0,
+              "aura tuf sysfs fmt: rejects bad cmd/mode/speed/hex");
+    }
 
     /* --- which effects a keyboard offers --- */
     hw_state_t ahw;
     memset(&ahw, 0, sizeof(ahw));
     int breathe = ctrl_aura_effect_idx("breathe");
     int stat = ctrl_aura_effect_idx("static");
-    CHECK(breathe > 0 && stat == 0, "aura effect table order");
+    int pulse = ctrl_aura_effect_idx("pulse");
+    int stars = ctrl_aura_effect_idx("stars");
+    CHECK(breathe > 0 && stat == 0 && pulse > 0 && stars > 0,
+          "aura effect table order");
     CHECK(ctrl_aura_supported(&ahw, breathe) == 1,
           "aura support: unknown keyboard is not judged");
     ahw.has_aura = true;
@@ -484,12 +534,25 @@ static void check_snapshot_scope(void)
     ahw.aura_modes[0] = 0;
     CHECK(ctrl_aura_supported(&ahw, stat) == 1 &&
               ctrl_aura_supported(&ahw, breathe) == 0,
-          "aura support: static-only keyboard");
+          "aura support: static-only keyboard (no kbd_rgb_mode)");
     ahw.aura_mode_n = 5;
     for (int i = 0; i < 5; i++)
         ahw.aura_modes[i] = i;
-    CHECK(ctrl_aura_supported(&ahw, breathe) == 1,
-          "aura support: multi-effect keyboard left to the read-back");
+    CHECK(ctrl_aura_supported(&ahw, breathe) == 1 &&
+              ctrl_aura_supported(&ahw, stars) == 1 &&
+              ctrl_aura_supported(&ahw, pulse) == 0,
+          "aura support: exact AuraModeNum membership check");
+    /* TUF kbd_rgb_mode unlocks {0,1,2,10} even if asusd claims static-only */
+    ahw.has_kbd_rgb_mode = true;
+    ahw.aura_mode_n = 1;
+    ahw.aura_modes[0] = 0;
+    CHECK(!hw_aura_static_only(&ahw) &&
+              ctrl_aura_supported(&ahw, stat) == 1 &&
+              ctrl_aura_supported(&ahw, breathe) == 1 &&
+              ctrl_aura_supported(&ahw, pulse) == 1 &&
+              ctrl_aura_supported(&ahw, stars) == 0,
+          "aura support: TUF kbd_rgb_mode bypasses unlisted-board static-only");
+    ahw.has_kbd_rgb_mode = false;
 
     char err[128] = "";
     ahw.aura_mode_n = 1;
@@ -614,7 +677,15 @@ static void check_snapshot_scope(void)
           "live capture: static colour + asusd profiles");
     lhw.aura_mode = 4;
     profile_meta_from_hw(&lhw, &lm);
-    CHECK(lm.aura[0] == '\0', "live capture: other effect is not written back");
+    CHECK(!strcmp(lm.aura, "stars 00ffff"),
+          "live capture: known non-static AuraModeNum captured by name");
+    lhw.aura_mode = 10;
+    profile_meta_from_hw(&lhw, &lm);
+    CHECK(!strcmp(lm.aura, "pulse 00ffff"),
+          "live capture: AuraModeNum 10 captured as pulse");
+    lhw.aura_mode = 9;
+    profile_meta_from_hw(&lhw, &lm);
+    CHECK(lm.aura[0] == '\0', "live capture: unmapped mode 9 omitted");
     lhw.aura_mode = HW_AURA_MODE_NONSTATIC;
     profile_meta_from_hw(&lhw, &lm);
     CHECK(lm.aura[0] == '\0', "live capture: nameless non-static mode omitted");
@@ -641,16 +712,24 @@ static void check_snapshot_scope(void)
     lhw.aura_mode = HW_AURA_MODE_NONSTATIC;
     CHECK(profile_meta_diff_count(&lhw, &lm) == 2,
           "diff: proven static/non-static mismatch counts once per field");
-    lhw.aura_mode = 3;
+    lhw.aura_mode = 3; /* rainbow-wave */
     lhw.aura_rgb = 0xff0000;
     profile_meta_from_hw(&lhw, &lm);
     snprintf(lm.aura, sizeof(lm.aura), "breathe ff0000");
-    CHECK(lm.aura[0] != '\0' && profile_meta_diff_count(&lhw, &lm) == 0,
-          "diff: two nameless non-static effects cannot be told apart");
+    CHECK(profile_meta_diff_count(&lhw, &lm) == 1,
+          "diff: exact AuraModeNum distinguishes rainbow-wave (3) from breathe (1)");
+    snprintf(lm.aura, sizeof(lm.aura), "rainbow-wave 00ff00");
+    CHECK(profile_meta_diff_count(&lhw, &lm) == 0,
+          "diff: colour-less rainbow-wave ignores colour1");
+    lhw.aura_mode = 1; /* breathe */
     lhw.aura_rgb = 0x00ff00;
     profile_meta_from_hw(&lhw, &lm);
     snprintf(lm.aura, sizeof(lm.aura), "breathe ff0000");
-    CHECK(profile_meta_diff_count(&lhw, &lm) == 1, "diff: colour mismatch only");
+    CHECK(profile_meta_diff_count(&lhw, &lm) == 1, "diff: breathe colour mismatch");
+    lhw.aura_mode = -1;
+    lhw.aura_rgb = -1;
+    CHECK(profile_meta_diff_count(&lhw, &lm) == 0,
+          "diff: unknown write-only aura state does not fabricate diff");
 
     /* --- CPU-ceiling rules --- */
     hw_state_t chw;

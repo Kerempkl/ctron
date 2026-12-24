@@ -978,6 +978,7 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
         printf(", \"gpu_mhz_max\": "); json_int_min(hw->gpu_mhz_max, 1);
         printf(", \"igpu_driver\": "); json_str(igpu_drv);
         printf(", \"kbd_led\": %s", hw->has_kbd_led ? "true" : "false");
+        printf(", \"kbd_rgb_mode\": %s", hw->has_kbd_rgb_mode ? "true" : "false");
         printf(", \"aura\": %s", hw->has_aura ? "true" : "false");
         printf(", \"pl_sysfs\": %s", pl_sysfs ? "true" : "false");
         printf(", \"pl_iface\": "); json_str(pl_iface);
@@ -1025,6 +1026,10 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
         } else if (hw->has_core_temp) {
             printf("  ryzen_smu     : yes (pm_table 0x%06x; per-core temp, power, voltage & SMU limits)\n",
                    hw->ryzen_smu_pm_ver);
+        } else if (hw->ryzen_smu_pm_ver != 0 &&
+                   hw_ryzen_smu_ver_supported(hw->ryzen_smu_pm_ver)) {
+            printf("  ryzen_smu     : yes (pm_table 0x%06x; live SMU limits & Tctl)\n",
+                   hw->ryzen_smu_pm_ver);
         } else if (hw->ryzen_smu_pm_ver != 0) {
             printf("  ryzen_smu     : loaded (pm_table 0x%06x unsupported)\n",
                    hw->ryzen_smu_pm_ver);
@@ -1044,13 +1049,17 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
     printf("  kbd led       : %s\n", hw->has_kbd_led ? "asus::kbd_backlight" : "missing");
     if (hw->has_aura) {
         char lab[24], effs[32];
-        printf("  aura          : single-zone TUF keyboard · %s",
-               hw_aura_mode_label(hw->aura_mode, lab, sizeof(lab)));
+        const char *asrc = (hw->has_kbd_rgb_mode && hw->has_asusctl)
+                               ? "kbd_rgb_mode + asusd"
+                           : hw->has_kbd_rgb_mode ? "kbd_rgb_mode sysfs"
+                           : "asusd";
+        printf("  aura          : single-zone TUF keyboard (%s) · %s",
+               asrc, hw_aura_mode_label(hw->aura_mode, lab, sizeof(lab)));
         if (hw->aura_rgb >= 0)
             printf(" #%06x", hw->aura_rgb);
         printf("\n  aura effects  : %s\n", hw_aura_effects_label(hw, effs, sizeof(effs)));
     } else {
-        printf("  aura          : no asusd TUF keyboard interface\n");
+        printf("  aura          : no TUF kbd_rgb_mode or asusd aura interface\n");
     }
     printf("  pl sysfs      : %s\n", pl_sysfs ? "yes" : "no");
     printf("  pl iface      : %s (%d limits)\n",

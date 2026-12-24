@@ -1100,9 +1100,221 @@ int hw_parse_coretemp_label(const char *label, int *id_out)
     return kind;
 }
 
+int hw_parse_cpu_fam_model(const char *cpuinfo, int *family, int *model)
+{
+    if (family) *family = -1;
+    if (model)  *model  = -1;
+    if (!cpuinfo)
+        return -1;
+    int fam = -1, mod = -1;
+    const char *p = cpuinfo;
+    while (p && *p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (fam < 0 && len > 10 && strncmp(p, "cpu family", 10) == 0 &&
+            (p[10] == ' ' || p[10] == '\t' || p[10] == ':')) {
+            const char *c = memchr(p + 10, ':', len - 10);
+            if (c) {
+                int v = -1;
+                if (sscanf(c + 1, " %d", &v) == 1 && v >= 0)
+                    fam = v;
+            }
+        } else if (mod < 0 && len > 5 && strncmp(p, "model", 5) == 0 &&
+                   (p[5] == ' ' || p[5] == '\t' || p[5] == ':')) {
+            const char *c = memchr(p + 5, ':', len - 5);
+            if (c) {
+                bool only_ws = true;
+                for (const char *q = p + 5; q < c; q++) {
+                    if (*q != ' ' && *q != '\t') {
+                        only_ws = false;
+                        break;
+                    }
+                }
+                if (only_ws) {
+                    int v = -1;
+                    if (sscanf(c + 1, " %d", &v) == 1 && v >= 0)
+                        mod = v;
+                }
+            }
+        }
+        if (fam >= 0 && mod >= 0)
+            break;
+        p = e ? e + 1 : NULL;
+    }
+    if (fam < 0 || mod < 0)
+        return -1;
+    if (family) *family = fam;
+    if (model)  *model  = mod;
+    return 0;
+}
+
+typedef struct {
+    unsigned tctl_off;     /* THM_LIMIT_CORE (°C), 0 = unsupported */
+    unsigned pkg_off;      /* SOCKET_POWER (W), 0 = unverified */
+    unsigned soc_w_off;    /* VDDCR_SOC (W), 0 = unverified */
+    unsigned soc_v_off;    /* VDDCR_SOC (V), 0 = unverified */
+    unsigned core_pwr_off; /* CORE_POWER[core_n] (W), 0 = unverified */
+    unsigned core_v_off;   /* CORE_VOLTAGE[core_n] (V), 0 = unverified */
+    unsigned core_t_off;   /* CORE_TEMP[core_n] (°C), 0 = unverified */
+    int core_n;            /* 0..16 */
+    bool full_dragon;      /* 0x00540208 exact full layout */
+} smu_pm_layout_t;
+
+static bool smu_pm_layout(unsigned ver, smu_pm_layout_t *l)
+{
+    memset(l, 0, sizeof *l);
+    /* Dragon Range / Raphael (live-verified on ASUS TUF A-series) */
+    if (ver == 0x00540208u) {
+        l->tctl_off = 0x028u;
+        l->full_dragon = true;
+        return true;
+    }
+    /* Fire Range (Zen 5 HX chiplet): universal limits + Tctl @ 0x028 */
+    if ((ver >> 16) == 0x0062u) {
+        l->tctl_off = 0x028u;
+        return true;
+    }
+    /* Renoir / Lucienne (Zen 2 mobile) */
+    if (ver >= 0x00370000u && ver <= 0x00370005u) {
+        l->tctl_off = 0x040u;
+        l->pkg_off = 0x098u;
+        l->soc_v_off = 0x198u;
+        l->soc_w_off = 0x1a0u;
+        l->core_n = 8;
+        if (ver == 0x00370005u) {
+            l->core_pwr_off = 0x31cu;
+            l->core_v_off   = 0x33cu;
+            l->core_t_off   = 0x35cu;
+        } else {
+            l->core_pwr_off = 0x300u;
+            l->core_v_off   = 0x320u;
+            l->core_t_off   = 0x340u;
+        }
+        return true;
+    }
+    /* Cezanne / Barcelo (Zen 3 mobile) */
+    if (ver == 0x00400004u || ver == 0x00400005u) {
+        l->tctl_off = 0x040u;
+        l->pkg_off = 0x098u;
+        l->soc_v_off = 0x19cu;
+        l->soc_w_off = 0x1a4u;
+        l->core_n = 8;
+        l->core_pwr_off = 0x320u;
+        l->core_v_off   = 0x340u;
+        l->core_t_off   = 0x360u;
+        return true;
+    }
+    /* Rembrandt / Rembrandt-R (Zen 3+ mobile): limits + Tctl */
+    if (ver == 0x00450004u || ver == 0x00450005u) {
+        l->tctl_off = 0x040u;
+        return true;
+    }
+    /* Phoenix / Hawk Point (Zen 4 monolithic): limits + Tctl */
+    if (ver >= 0x004c0006u && ver <= 0x004c0009u) {
+        l->tctl_off = 0x040u;
+        return true;
+    }
+    /* Strix Point (Zen 5 + 5c): limits + Tctl + socket power + 12-core */
+    if (ver == 0x005d0008u || ver == 0x005d0009u || ver == 0x005d000bu) {
+        l->tctl_off = 0x040u;
+        l->pkg_off = 0x0d0u;
+        l->core_n = 12;
+        l->core_pwr_off = 0x9d8u;
+        l->core_v_off   = 0xa08u;
+        l->core_t_off   = 0xa38u;
+        return true;
+    }
+    /* Strix Halo (Zen 5 MAX): limits + Tctl + 16-core */
+    if (ver == 0x0064020cu) {
+        l->tctl_off = 0x058u;
+        l->core_n = 16;
+        l->core_pwr_off = 0xb90u;
+        l->core_v_off   = 0xbd0u;
+        l->core_t_off   = 0xc10u;
+        return true;
+    }
+    /* Krackan Point (Zen 5 lite): limits + Tctl */
+    if (ver == 0x00650005u) {
+        l->tctl_off = 0x040u;
+        return true;
+    }
+    return false;
+}
+
 bool hw_ryzen_smu_ver_supported(unsigned ver)
 {
-    return ver == 0x00540208u;
+    smu_pm_layout_t l;
+    return smu_pm_layout(ver, &l);
+}
+
+const char *hw_smu_rsp_name(int rsp)
+{
+    switch (rsp) {
+    case 0x01: return "OK";
+    case 0xFF: return "Failed";
+    case 0xFE: return "UnknownCmd";
+    case 0xFD: return "RejectedPrereq";
+    case 0xFC: return "Busy";
+    case 0xFB: return "Timeout";
+    case 0xFA: return "InvalidArg";
+    case 0xF9: return "Unsupported";
+    default:   return "Error";
+    }
+}
+
+int hw_ryzen_smu_cpuid_ops(int family, int model,
+                           unsigned *op_spl, unsigned *op_sppt,
+                           unsigned *op_fppt, unsigned *op_tctl,
+                           unsigned *rsmu_spl)
+{
+    if (op_spl)   *op_spl   = 0;
+    if (op_sppt)  *op_sppt  = 0;
+    if (op_fppt)  *op_fppt  = 0;
+    if (op_tctl)  *op_tctl  = 0;
+    if (rsmu_spl) *rsmu_spl = 0;
+
+    /* Group B (Chiplet HX): Dragon Range (0x19/0x61), Fire Range (0x1A/0x44) */
+    if ((family == 0x19 && model == 0x61) ||
+        (family == 0x1a && model == 0x44)) {
+        if (op_spl)  *op_spl  = 0x4fu;
+        if (op_sppt) *op_sppt = 0x5fu;
+        if (op_fppt) *op_fppt = 0x3eu;
+        if (op_tctl) *op_tctl = 0x3fu;
+        return 0;
+    }
+
+    /* Group A (Monolithic Zen 2..5):
+     *   0x17: Renoir (0x60), Lucienne (0x68), Van Gogh (0x90/0x91), Mendocino (0xA0)
+     *   0x19: Rembrandt (0x40), Rembrandt-R (0x44), Cezanne (0x50),
+     *         Phoenix (0x74), Hawk Point (0x75), Phoenix2 (0x78), Krackan/HP (0x7C)
+     *   0x1A: Strix Point (0x20/0x24), Krackan Point (0x60/0x68), Strix Halo (0x70) */
+    bool group_a =
+        (family == 0x17 && (model == 0x60 || model == 0x68 ||
+                            model == 0x90 || model == 0x91 || model == 0xa0)) ||
+        (family == 0x19 && (model == 0x40 || model == 0x44 || model == 0x50 ||
+                            model == 0x74 || model == 0x75 || model == 0x78 ||
+                            model == 0x7c)) ||
+        (family == 0x1a && (model == 0x20 || model == 0x24 || model == 0x60 ||
+                            model == 0x68 || model == 0x70));
+    if (group_a) {
+        if (op_spl)   *op_spl   = 0x14u;
+        if (op_sppt)  *op_sppt  = 0x16u;
+        if (op_fppt)  *op_fppt  = 0x15u;
+        if (op_tctl)  *op_tctl  = 0x19u;
+        if (rsmu_spl) *rsmu_spl = 0x31u;
+        return 0;
+    }
+
+    /* Group C (Legacy Zen/Zen+ APU): Raven (0x11), Picasso (0x18), Dali (0x20) */
+    if (family == 0x17 && (model == 0x11 || model == 0x18 || model == 0x20)) {
+        if (op_spl)  *op_spl  = 0x1au;
+        if (op_sppt) *op_sppt = 0x1cu;
+        if (op_fppt) *op_fppt = 0x1bu;
+        if (op_tctl) *op_tctl = 0x1fu;
+        return 0;
+    }
+
+    return -1;
 }
 
 int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
@@ -1137,6 +1349,33 @@ int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
         return 0;
     }
 
+    return -1;
+}
+
+int hw_ryzen_smu_ops(const hw_state_t *hw,
+                     unsigned *op_spl, unsigned *op_sppt,
+                     unsigned *op_fppt, unsigned *op_tctl,
+                     unsigned *rsmu_spl)
+{
+    if (op_spl)   *op_spl   = 0;
+    if (op_sppt)  *op_sppt  = 0;
+    if (op_fppt)  *op_fppt  = 0;
+    if (op_tctl)  *op_tctl  = 0;
+    if (rsmu_spl) *rsmu_spl = 0;
+    if (!hw)
+        return -1;
+    if (hw->cpu_family > 0 && hw->cpu_model >= 0 &&
+        hw_ryzen_smu_cpuid_ops(hw->cpu_family, hw->cpu_model,
+                               op_spl, op_sppt, op_fppt, op_tctl,
+                               rsmu_spl) == 0)
+        return 0;
+    unsigned s = 0;
+    if (hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
+                             &s, op_sppt, op_fppt, op_tctl) == 0) {
+        if (op_spl)   *op_spl   = s;
+        if (rsmu_spl) *rsmu_spl = (s == 0x14u) ? 0x31u : 0u;
+        return 0;
+    }
     return -1;
 }
 
@@ -1196,27 +1435,33 @@ int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
         out->core_pwr_mw[i] = -1;
         out->core_volt_mv[i] = -1;
     }
-    if (!pm || ver != 0x00540208u)
+    smu_pm_layout_t l;
+    if (!pm || !smu_pm_layout(ver, &l))
         return -1;
-    if (pm_len < 0x528u + 16u * sizeof(float))
+
+    if (l.full_dragon) {
+        if (pm_len < 0x528u + 16u * sizeof(float))
+            return -1;
+    } else if (pm_len < l.tctl_off + sizeof(float)) {
         return -1;
+    }
 
     out->spl_w      = pm_read_lim_int(pm, 0x000u, 5.0f, 300.0f);
     out->fppt_w     = pm_read_lim_int(pm, 0x008u, 5.0f, 350.0f);
     out->sppt_w     = pm_read_lim_int(pm, 0x010u, 5.0f, 350.0f);
-    out->tctl_lim_c = pm_read_lim_int(pm, 0x028u, 40.0f, 115.0f);
+    out->tctl_lim_c = pm_read_lim_int(pm, l.tctl_off, 40.0f, 115.0f);
 
-    out->cores_mw = pm_read_w_mw(pm, 0x050u, 500.0f);
-    out->soc_mw   = pm_read_w_mw(pm, 0x054u, 200.0f);
-    out->misc_mw  = pm_read_w_mw(pm, 0x058u, 200.0f);
-    out->pkg_mw   = pm_read_w_mw(pm, 0x068u, 500.0f);
-    out->vdd_mv   = pm_read_v_mv(pm, 0x0bcu);
-    out->soc_mv   = pm_read_v_mv(pm, 0x0d0u);
+    if (l.full_dragon) {
+        out->cores_mw = pm_read_w_mw(pm, 0x050u, 500.0f);
+        out->soc_mw   = pm_read_w_mw(pm, 0x054u, 200.0f);
+        out->misc_mw  = pm_read_w_mw(pm, 0x058u, 200.0f);
+        out->pkg_mw   = pm_read_w_mw(pm, 0x068u, 500.0f);
+        out->vdd_mv   = pm_read_v_mv(pm, 0x0bcu);
+        out->soc_mv   = pm_read_v_mv(pm, 0x0d0u);
 
-    /* Total I/O Die power (0x054..0x064: VDDCR_SOC + VDDCR_MISC + VDDIO/PHY
-     * + fixed small rails; verified exact sum == SOCKET_POWER - VDDCR_VDD to
-     * 0.0000 W on Dragon Range 0x00540208). */
-    {
+        /* Total I/O Die power (0x054..0x064: VDDCR_SOC + VDDCR_MISC + VDDIO/PHY
+         * + fixed small rails; verified exact sum == SOCKET_POWER - VDDCR_VDD to
+         * 0.0000 W on Dragon Range 0x00540208). */
         int r5c = pm_read_w_mw(pm, 0x05cu, 100.0f);
         int r60 = pm_read_w_mw(pm, 0x060u, 100.0f);
         int r64 = pm_read_w_mw(pm, 0x064u, 100.0f);
@@ -1227,26 +1472,74 @@ int hw_parse_ryzen_smu_pm(unsigned ver, const unsigned char *pm,
             out->iod_mw = out->soc_mw + out->misc_mw;
         else if (out->soc_mw >= 0)
             out->iod_mw = out->soc_mw;
+
+        for (int i = 0; i < 16; i++) {
+            int pw = pm_read_w_mw(pm, 0x4a8u + (size_t)i * sizeof(float), 100.0f);
+            if (pw >= 0) {
+                out->core_pwr_mw[i] = pw;
+                out->valid_pwrs++;
+            }
+            int mv = pm_read_v_mv(pm, 0x4e8u + (size_t)i * sizeof(float));
+            if (mv >= 0) {
+                out->core_volt_mv[i] = mv;
+                out->valid_volts++;
+            }
+            float f = 0.0f;
+            memcpy(&f, pm + 0x528u + (size_t)i * sizeof(float), sizeof f);
+            if (f > 0.0f && f < 150.0f) {
+                out->core_temp_mc[i] = (int)(f * 1000.0f + 0.5f);
+                out->valid_temps++;
+            }
+        }
+    } else {
+        if (l.pkg_off && pm_len >= l.pkg_off + sizeof(float))
+            out->pkg_mw = pm_read_w_mw(pm, l.pkg_off, 500.0f);
+        if (l.soc_w_off && pm_len >= l.soc_w_off + sizeof(float))
+            out->soc_mw = pm_read_w_mw(pm, l.soc_w_off, 200.0f);
+        if (l.soc_v_off && pm_len >= l.soc_v_off + sizeof(float))
+            out->soc_mv = pm_read_v_mv(pm, l.soc_v_off);
+        int cn = l.core_n > 16 ? 16 : l.core_n;
+        if (cn > 0) {
+            if (l.core_pwr_off &&
+                pm_len >= l.core_pwr_off + (size_t)cn * sizeof(float)) {
+                for (int i = 0; i < cn; i++) {
+                    int pw = pm_read_w_mw(pm, l.core_pwr_off + (size_t)i * sizeof(float), 100.0f);
+                    if (pw >= 0) {
+                        out->core_pwr_mw[i] = pw;
+                        out->valid_pwrs++;
+                    }
+                }
+            }
+            if (l.core_v_off &&
+                pm_len >= l.core_v_off + (size_t)cn * sizeof(float)) {
+                for (int i = 0; i < cn; i++) {
+                    int mv = pm_read_v_mv(pm, l.core_v_off + (size_t)i * sizeof(float));
+                    if (mv >= 0) {
+                        out->core_volt_mv[i] = mv;
+                        out->valid_volts++;
+                    }
+                }
+            }
+            if (l.core_t_off &&
+                pm_len >= l.core_t_off + (size_t)cn * sizeof(float)) {
+                for (int i = 0; i < cn; i++) {
+                    float f = 0.0f;
+                    memcpy(&f, pm + l.core_t_off + (size_t)i * sizeof(float), sizeof f);
+                    if (f > 0.0f && f < 150.0f) {
+                        out->core_temp_mc[i] = (int)(f * 1000.0f + 0.5f);
+                        out->valid_temps++;
+                    }
+                }
+            }
+        }
     }
 
-    for (int i = 0; i < 16; i++) {
-        int pw = pm_read_w_mw(pm, 0x4a8u + (size_t)i * sizeof(float), 100.0f);
-        if (pw >= 0) {
-            out->core_pwr_mw[i] = pw;
-            out->valid_pwrs++;
-        }
-        int mv = pm_read_v_mv(pm, 0x4e8u + (size_t)i * sizeof(float));
-        if (mv >= 0) {
-            out->core_volt_mv[i] = mv;
-            out->valid_volts++;
-        }
-        float f = 0.0f;
-        memcpy(&f, pm + 0x528u + (size_t)i * sizeof(float), sizeof f);
-        if (f > 0.0f && f < 150.0f) {
-            out->core_temp_mc[i] = (int)(f * 1000.0f + 0.5f);
-            out->valid_temps++;
-        }
-    }
+    /* Guard against all-zero / uninitialized PM tables (e.g. post-suspend
+     * before SMU completes its first DRAM transfer). */
+    if (out->spl_w < 0 && out->fppt_w < 0 && out->sppt_w < 0 &&
+        out->tctl_lim_c < 0 && out->valid_temps == 0 && out->valid_volts == 0 &&
+        out->pkg_mw <= 0 && out->cores_mw <= 0 && out->soc_mw <= 0)
+        return -1;
     return 0;
 }
 

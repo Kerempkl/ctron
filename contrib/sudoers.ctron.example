@@ -41,7 +41,7 @@ Cmnd_Alias CTRON_SYSFS = /usr/sbin/tee /sys/devices/platform/asus-nb-wmi/*, \
 # contrib/ctron-ppt — writes /sys/kernel/ryzen_smu_drv natively with no
 # ryzenadj dependency, falling back to ryzenadj only if ryzen_smu is absent).
 # Without the wrapper, allow either native ryzen_smu tee:
-#     /usr/sbin/tee /sys/kernel/ryzen_smu_drv/smu_args, /usr/sbin/tee /sys/kernel/ryzen_smu_drv/mp1_smu_cmd
+#     /usr/sbin/tee /sys/kernel/ryzen_smu_drv/smu_args, /usr/sbin/tee /sys/kernel/ryzen_smu_drv/mp1_smu_cmd, /usr/sbin/tee /sys/kernel/ryzen_smu_drv/rsmu_cmd
 # or /usr/bin/ryzenadj * (accepting that raw SMU / ryzenadj flags are wider — SECURITY.md 2.1).
 
 youruser ALL=(root) NOPASSWD: CTRON_SYSFS, /usr/local/bin/ctron-ppt

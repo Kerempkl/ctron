@@ -134,9 +134,17 @@ int ctrl_set_kbd(hw_state_t *hw, hw_kbd_t lvl);
 int ctrl_set_aura_ex(hw_state_t *hw, int effect_idx, const char *hex);
 int ctrl_set_aura(hw_state_t *hw, int effect_idx, int color_idx);
 int ctrl_set_aura_hex(hw_state_t *hw, const char *hex);
-/* 0 when the keyboard is KNOWN not to offer `effect_idx` (asusd publishes
- * the effect list), 1 when it does or ctron cannot tell. Pure. */
+/* 0 when the keyboard is KNOWN not to offer `effect_idx`, 1 when it does
+ * (via asusd SupportedBasicModes or direct TUF kbd_rgb_mode sysfs) or
+ * ctron cannot tell. Pure. */
 int ctrl_aura_supported(const hw_state_t *hw, int effect_idx);
+/* Pure: format the 6-integer payload for TUF kbd_rgb_mode sysfs:
+ *   "<cmd> <mode_num> <r> <g> <b> <speed>"
+ * where cmd is 0 (apply) or 1 (apply+save), mode_num is a valid TUF ACPI
+ * mode (0,1,2,10), hex is 6 hex digits, speed is 225/235/245 (<=0 -> 235).
+ * Returns 0 on success, -1 on invalid input. Unit-tested. */
+int ctrl_aura_tuf_sysfs_fmt(int cmd, int mode_num, const char *hex,
+                            int speed, char *out, size_t n);
 
 extern const char *const AURA_EFFECTS[];
 extern const int AURA_EFFECT_COUNT;

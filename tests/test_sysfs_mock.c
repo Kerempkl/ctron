@@ -2166,6 +2166,22 @@ static void check_mock_v0163_fixes(void)
           ut_read_int("/sys/class/hwmon/hwmon1/pwm2_enable") == 2 &&
           ut_read_int("/sys/class/hwmon/hwmon1/pwm1_auto_point1_temp") == 35,
           "v0163 B1: single-fan custom write succeeds (cpu=1, gpu=2)");
+    CHECK(ctrl_fan_set_enabled(&hw, false, false) == 0 &&
+          !hw.fan_cpu_on && !hw.fan_gpu_on &&
+          ut_read_int("/sys/class/hwmon/hwmon1/pwm1_enable") == 2 &&
+          ut_read_int("/sys/class/hwmon/hwmon1/pwm2_enable") == 2,
+          "v0170: ctrl_fan_set_enabled disables CPU+GPU together");
+    if (geteuid() != 0) {
+        char en1[640];
+        snprintf(en1, sizeof en1, "%s/sys/class/hwmon/hwmon1/pwm1_enable", root);
+        chmod(en1, 0444);
+        hw.fan_sysfs_dead = false;
+        CHECK(ctrl_fan_set_enabled(&hw, true, true) != 0 &&
+              !hw.fan_cpu_on && !hw.fan_gpu_on,
+              "v0170: ctrl_fan_set_enabled rolls back flags on write failure");
+        chmod(en1, 0644);
+        hw.fan_sysfs_dead = false;
+    }
 
     /* B2: prove profile_import writes fan curves strictly BEFORE PL/SMU */
     {
@@ -2253,6 +2269,232 @@ static void check_mock_v0163_fixes(void)
     mock_rm_rf(cfg);
 }
 
+/* v0.17.0 hermetic mock-sysfs regression suite:
+ *   1. Direct TUF kbd_rgb_mode RGB without asusd (and bypassing static-only)
+ *   2. Native ryzen_smu CPUID opcode resolution (unknown fork codename) +
+ *      >4 KiB Fire Range pm_table + Renoir/Rembrandt-R RSMU 0x31 fallback
+ *   3. asus-armoury PL3 ppt_fppt fallback + panel_overdrive + nv_dynamic_boost
+ *      / nv_temp_target dynamic bounds & ENODEV fallback to asus-nb-wmi */
+static void check_mock_v0170_independence(void)
+{
+    /* --- 1. Direct TUF RGB (kbd_rgb_mode) without asusd --- */
+    {
+        char tmpl[] = "/tmp/ctron-v0170-rgb-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "v0170 rgb: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming A16 FA608PP",
+                                    "AuthenticAMD", "AMD Ryzen 9 8940HX", 2);
+            mock_write_str(root, "/sys/class/leds/asus::kbd_backlight/brightness", "2\n");
+            mock_write_str(root, "/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode", "");
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+
+            hw_state_t hw;
+            hw_init(&hw);
+            CHECK(hw.has_kbd_led && hw.has_kbd_rgb_mode && hw.has_aura &&
+                  hw.aura_mode == -1 && hw.aura_rgb == -1 &&
+                  !hw_aura_static_only(&hw),
+                  "v0170 rgb: kbd_rgb_mode enables aura with zero asusd (honest --)");
+
+            char got[64] = {0};
+            int breathe = ctrl_aura_effect_idx("breathe");
+            int pulse = ctrl_aura_effect_idx("pulse");
+            int stars = ctrl_aura_effect_idx("stars");
+            CHECK(ctrl_set_aura_ex(&hw, breathe, "112233") == 0 &&
+                  hw.aura_mode == 1 && hw.aura_rgb == 0x112233 &&
+                  hw.aura_direct_active &&
+                  ut_read_file("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode",
+                               got, sizeof got) == 0 &&
+                  !strcmp(got, "1 1 17 34 51 235"),
+                  "v0170 rgb: breathe writes exact kbd_rgb_mode sysfs payload");
+
+            /* hw_refresh_live must not clobber direct-written session state */
+            hw_refresh_live(&hw);
+            CHECK(hw.aura_mode == 1 && hw.aura_rgb == 0x112233,
+                  "v0170 rgb: hw_refresh_live preserves direct kbd_rgb_mode state");
+
+            /* Unlisted-board asusd static-only still allows pulse (10) via kbd_rgb_mode */
+            hw.aura_mode_n = 1;
+            hw.aura_modes[0] = 0;
+            CHECK(ctrl_set_aura_ex(&hw, pulse, "ff00aa") == 0 &&
+                  hw.aura_mode == 10 &&
+                  ut_read_file("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode",
+                               got, sizeof got) == 0 &&
+                  !strcmp(got, "1 10 255 0 170 235"),
+                  "v0170 rgb: pulse (10) bypasses asusd static-only via kbd_rgb_mode");
+
+            /* Non-TUF mode (stars=4) is honestly rejected */
+            CHECK(ctrl_set_aura_ex(&hw, stars, "ff0000") != 0,
+                  "v0170 rgb: non-TUF mode rejected cleanly");
+
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+
+    /* --- 2. Native ryzen_smu CPUID + >4 KiB pm_table + RSMU 0x31 fallback --- */
+    {
+        char tmpl[] = "/tmp/ctron-v0170-smu-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "v0170 smu: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming A16 FireRange",
+                                    "AuthenticAMD", "AMD Ryzen 9 9955HX", 2);
+            mock_write_str(root, "/proc/cpuinfo",
+                           "processor\t: 0\n"
+                           "vendor_id\t: AuthenticAMD\n"
+                           "cpu family\t: 26\n"
+                           "model\t\t: 68\n"
+                           "model name\t: AMD Ryzen 9 9955HX\n");
+            /* Unknown fork codename (99) — must resolve via CPUID (26/68)! */
+            mock_write_str(root, "/sys/kernel/ryzen_smu_drv/codename", "99\n");
+            mock_write_str(root, "/sys/kernel/ryzen_smu_drv/mp1_if_version", "9\n");
+            mock_write_str(root, "/sys/kernel/ryzen_smu_drv/smu_args", "");
+            mock_write_str(root, "/sys/kernel/ryzen_smu_drv/mp1_smu_cmd", "");
+
+            /* 6832-byte (>4 KiB) Fire Range PM table 0x00620105 */
+            uint32_t ver = 0x00620105u;
+            mock_write_bin(root, "/sys/kernel/ryzen_smu_drv/pm_table_version",
+                           &ver, sizeof ver);
+            unsigned char *pm = calloc(1, 6832);
+            CHECK(pm != NULL, "v0170 smu: alloc 6832B pm_table");
+            if (pm) {
+                float spl = 70.0f, fppt = 105.0f, sppt = 90.0f, tctl = 88.0f;
+                memcpy(pm + 0x000, &spl, 4);
+                memcpy(pm + 0x008, &fppt, 4);
+                memcpy(pm + 0x010, &sppt, 4);
+                memcpy(pm + 0x028, &tctl, 4);
+                mock_write_bin(root, "/sys/kernel/ryzen_smu_drv/pm_table", pm, 6832);
+                free(pm);
+            }
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            CHECK(hw.cpu_family == 26 && hw.cpu_model == 68 &&
+                  hw.pl_mode == HW_PL_RYZEN_SMU && hw.pl_n == 3 &&
+                  ctrl_has_ryzen_smu_tctl(&hw) &&
+                  hw.ryzen_smu_pm_ver == 0x00620105u &&
+                  hw.pl1 == 70 && hw.pl2 == 90 && hw.pl3 == 105 &&
+                  hw.cpu_temp_lim == 88 && hw.pl_limits_live,
+                  "v0170 smu: Fire Range CPUID ops + 6832B pm_table live read");
+
+            /* Group A RSMU 0x31 STAPM fallback when MP1 0x14 returns non-OK */
+            if (geteuid() != 0) {
+                mock_write_str(root, "/proc/cpuinfo",
+                               "processor\t: 0\n"
+                               "vendor_id\t: AuthenticAMD\n"
+                               "cpu family\t: 25\n"
+                               "model\t\t: 68\n"
+                               "model name\t: AMD Ryzen 7 7435HS\n");
+                mock_write_str(root, "/sys/kernel/ryzen_smu_drv/rsmu_cmd", "");
+                /* Make rsmu_cmd write-only (0200) so read-back returns -1 (defer)
+                 * while mp1_smu_cmd stays 0644 (writing 0x14 reads back 0x14 != 1,
+                 * triggering the Group A RSMU 0x31 fallback!). */
+                char mp1p[640], rsmup[640];
+                snprintf(mp1p, sizeof mp1p, "%s/sys/kernel/ryzen_smu_drv/mp1_smu_cmd", root);
+                snprintf(rsmup, sizeof rsmup, "%s/sys/kernel/ryzen_smu_drv/rsmu_cmd", root);
+                chmod(mp1p, 0644);
+                chmod(rsmup, 0200);
+                hw_state_t rhw;
+                hw_init(&rhw);
+                CHECK(rhw.cpu_family == 25 && rhw.cpu_model == 68 &&
+                      rhw.pl_mode == HW_PL_RYZEN_SMU,
+                      "v0170 smu: Rembrandt-R (25/68) detected via CPUID");
+                /* ctrl_set_pl writes SPL via MP1 0x14 -> sees rsp=0x14 (!=1) ->
+                 * falls back to rsmu_cmd with 0x31; SPPT/FPPT also see mp1_smu_cmd
+                 * rsp != 1 so ctrl_set_pl stops after SPL, having written 0x31 to rsmu_cmd */
+                (void)ctrl_set_pl(&rhw, 45, 55, 65);
+                chmod(rsmup, 0644);
+                FILE *rf = fopen(rsmup, "rb");
+                uint32_t rcmd = 0;
+                size_t rn = rf ? fread(&rcmd, 1, sizeof rcmd, rf) : 0;
+                if (rf) fclose(rf);
+                CHECK(rn == 4 && rcmd == 0x31u,
+                      "v0170 smu: Group A MP1 0x14 rejection falls back to rsmu_cmd 0x31");
+            }
+
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+
+    /* --- 3. asus-armoury B6: ppt_fppt, panel_overdrive, nv_dynamic_boost/temp --- */
+    {
+        char tmpl[] = "/tmp/ctron-v0170-arm-XXXXXX";
+        char *root = mkdtemp(tmpl);
+        CHECK(root != NULL, "v0170 armoury: mkdtemp");
+        if (root) {
+            mock_write_common_stubs(root, "ASUS TUF Gaming A16",
+                                    "AuthenticAMD", "AMD Ryzen 9 Test", 2);
+            /* PL3 uses ppt_fppt (no ppt_pl3_fppt) */
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "55\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/min_value", "15\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/max_value", "100\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "70\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/min_value", "25\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/max_value", "120\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_fppt/current_value", "85\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_fppt/min_value", "25\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_fppt/max_value", "135\n");
+            /* panel_overdrive + nv_dynamic_boost (dynamic max=35) + nv_temp_target */
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/panel_overdrive/current_value", "1\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/nv_dynamic_boost/current_value", "15\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/nv_dynamic_boost/min_value", "5\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/nv_dynamic_boost/max_value", "35\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/nv_temp_target/current_value", "82\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/nv_temp_target/min_value", "75\n");
+            mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/nv_temp_target/max_value", "87\n");
+            /* Legacy nb-wmi has different values to prove armoury takes priority */
+            mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/panel_od", "0\n");
+            mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/nv_dynamic_boost", "10\n");
+            mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/nv_temp_target", "78\n");
+
+            setenv("CTRON_SYSFS_ROOT", root, 1);
+            hw_state_t hw;
+            hw_init(&hw);
+            int smin, smax, pmin, pmax, fmin, fmax;
+            CHECK(hw.pl_mode == HW_PL_ARMOURY && hw.pl_n == 3 &&
+                  hw.pl1 == 55 && hw.pl2 == 70 && hw.pl3 == 85 &&
+                  ctrl_pl_limits(&hw, &smin, &smax, &pmin, &pmax, &fmin, &fmax) &&
+                  fmin == 25 && fmax == 135,
+                  "v0170 B6: ppt_fppt fallback resolves 3-limit armoury & bounds");
+            CHECK(ctrl_set_pl(&hw, 60, 75, 95) == 0 &&
+                  hw.pl3 == 95 &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_fppt/current_value") == 95,
+                  "v0170 B6: PL3 write + verify lands on ppt_fppt");
+            CHECK(hw.panel_od == true && hw.nv_boost == 15 && hw.nv_temp == 82,
+                  "v0170 B6: armoury panel_overdrive & nv_* override nb-wmi");
+            CHECK(ctrl_set_panel_od(&hw, false) == 0 && !hw.panel_od &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/panel_overdrive/current_value") == 0,
+                  "v0170 B6: panel_overdrive write + verify lands on armoury");
+            CHECK(ctrl_set_nv_boost(&hw, 30) == 0 && hw.nv_boost == 30 &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/nv_dynamic_boost/current_value") == 30,
+                  "v0170 B6: nv_dynamic_boost honors dynamic armoury max_value (35 W)");
+            CHECK(ctrl_set_nv_temp(&hw, 85) == 0 && hw.nv_temp == 85 &&
+                  ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/nv_temp_target/current_value") == 85,
+                  "v0170 B6: nv_temp_target write + verify lands on armoury");
+
+            /* Unreadable armoury (simulating ENODEV like FA608PP nv_*) falls back to nb-wmi */
+            {
+                char p_nv[640];
+                snprintf(p_nv, sizeof p_nv,
+                         "%s/sys/class/firmware-attributes/asus-armoury/attributes/nv_dynamic_boost/current_value",
+                         root);
+                unlink(p_nv);
+                hw_refresh_live(&hw);
+                CHECK(hw.nv_boost == 10 &&
+                      ctrl_set_nv_boost(&hw, 20) == 0 &&
+                      ut_read_int("/sys/devices/platform/asus-nb-wmi/nv_dynamic_boost") == 20,
+                      "v0170 B6: missing/ENODEV armoury falls back cleanly to asus-nb-wmi");
+            }
+
+            unsetenv("CTRON_SYSFS_ROOT");
+            mock_rm_rf(root);
+        }
+    }
+}
+
 void test_sysfs_mock_run(void)
 {
     check_pl_order();
@@ -2266,4 +2508,5 @@ void test_sysfs_mock_run(void)
     check_mock_hybrid_profiles();
     check_mock_intel_phase_b();
     check_mock_v0163_fixes();
+    check_mock_v0170_independence();
 }

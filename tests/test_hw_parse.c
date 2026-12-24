@@ -1678,6 +1678,179 @@ static void check_step1_fixes_parse(void)
           "hw_sanitize_fan_rpm filters negative and >10400 RPM EC glitches");
 }
 
+static void check_v0170_smu_cpuid_and_pm(void)
+{
+    /* 1. /proc/cpuinfo family + model parser (must ignore "model name") */
+    int fam = -1, mod = -1;
+    static const char CI_DR[] =
+        "processor\t: 0\n"
+        "vendor_id\t: AuthenticAMD\n"
+        "model name\t: AMD Ryzen 9 8940HX\n"
+        "cpu family\t: 25\n"
+        "model\t\t: 97\n";
+    CHECK(hw_parse_cpu_fam_model(CI_DR, &fam, &mod) == 0 && fam == 25 && mod == 97,
+          "cpuinfo fam/model parses Dragon Range ignoring earlier model name");
+    static const char CI_FR[] = "cpu family : 26\nmodel : 68\n";
+    CHECK(hw_parse_cpu_fam_model(CI_FR, &fam, &mod) == 0 && fam == 26 && mod == 68,
+          "cpuinfo fam/model parses Fire Range (26/68)");
+    CHECK(hw_parse_cpu_fam_model("model name : 99\n", &fam, &mod) != 0 &&
+          fam == -1 && mod == -1 &&
+          hw_parse_cpu_fam_model(NULL, &fam, &mod) != 0,
+          "cpuinfo fam/model rejects missing fields and NULL");
+
+    /* 2. CPUID SMU opcode table across Zen 2..5 + RSMU STAPM fallback */
+    unsigned os = 0, op = 0, of = 0, ot = 0, rs = 0;
+    CHECK(hw_ryzen_smu_cpuid_ops(0x19, 0x61, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x4fu && op == 0x5fu && of == 0x3eu && ot == 0x3fu && rs == 0u,
+          "cpuid ops: Dragon Range (0x19/0x61) Group B");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x1a, 0x44, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x4fu && op == 0x5fu && of == 0x3eu && ot == 0x3fu && rs == 0u,
+          "cpuid ops: Fire Range (0x1A/0x44) Group B");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x17, 0x60, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x14u && op == 0x16u && of == 0x15u && ot == 0x19u && rs == 0x31u,
+          "cpuid ops: Renoir (0x17/0x60) Group A + RSMU 0x31");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x19, 0x44, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x14u && op == 0x16u && of == 0x15u && ot == 0x19u && rs == 0x31u,
+          "cpuid ops: Rembrandt-R (0x19/0x44) Group A + RSMU 0x31");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x19, 0x75, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x14u && rs == 0x31u,
+          "cpuid ops: Hawk Point (0x19/0x75) Group A");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x1a, 0x24, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x14u && rs == 0x31u,
+          "cpuid ops: Strix Point (0x1A/0x24) Group A");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x1a, 0x60, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x14u && rs == 0x31u,
+          "cpuid ops: Krackan Point (0x1A/0x60) Group A");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x1a, 0x70, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x14u && rs == 0x31u,
+          "cpuid ops: Strix Halo (0x1A/0x70) Group A");
+    CHECK(hw_ryzen_smu_cpuid_ops(0x17, 0x18, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x1au && op == 0x1cu && of == 0x1bu && ot == 0x1fu && rs == 0u,
+          "cpuid ops: Picasso (0x17/0x18) Group C");
+    CHECK(hw_ryzen_smu_cpuid_ops(6, 154, &os, &op, &of, &ot, &rs) == -1 &&
+          hw_ryzen_smu_cpuid_ops(0x19, 0x21, &os, &op, &of, &ot, &rs) == -1 &&
+          hw_ryzen_smu_cpuid_ops(-1, -1, &os, &op, &of, &ot, &rs) == -1,
+          "cpuid ops: rejects Intel, desktop Vermeer, and unknown silicon");
+
+    /* Combined resolver: CPUID overrides unknown codename, falls back to codename */
+    hw_state_t shw;
+    memset(&shw, 0, sizeof shw);
+    shw.cpu_family = 26;
+    shw.cpu_model = 68;
+    shw.smu_codename = 99;
+    shw.smu_mp1_ver = 99;
+    CHECK(hw_ryzen_smu_ops(&shw, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x4fu && ot == 0x3fu && rs == 0u,
+          "hw_ryzen_smu_ops: CPUID resolves Fire Range despite unknown fork codename");
+    shw.cpu_family = -1;
+    shw.cpu_model = -1;
+    shw.smu_codename = 11;
+    shw.smu_mp1_ver = 4;
+    CHECK(hw_ryzen_smu_ops(&shw, &os, &op, &of, &ot, &rs) == 0 &&
+          os == 0x14u && rs == 0x31u,
+          "hw_ryzen_smu_ops: falls back to codename/mp1_if_ver when CPUID absent");
+
+    /* SMU response code labels */
+    CHECK(!strcmp(hw_smu_rsp_name(0x01), "OK") &&
+          !strcmp(hw_smu_rsp_name(0xFC), "Busy") &&
+          !strcmp(hw_smu_rsp_name(0xFD), "RejectedPrereq") &&
+          !strcmp(hw_smu_rsp_name(0xFE), "UnknownCmd") &&
+          !strcmp(hw_smu_rsp_name(0xFB), "Timeout") &&
+          !strcmp(hw_smu_rsp_name(0xFF), "Failed"),
+          "hw_smu_rsp_name maps ryzen_smu response codes");
+
+    /* 3. Multi-family PM tables (>4 KiB safe + all-zero guard) */
+    unsigned char *pm = calloc(1, 6832);
+    CHECK(pm != NULL, "alloc 6832B PM_TABLE_MAX_SIZE test blob");
+    if (pm) {
+        hw_smu_pm_t out;
+        /* All-zero post-suspend table rejected cleanly */
+        CHECK(hw_parse_ryzen_smu_pm(0x00540208u, pm, 0x8d0, &out) != 0 &&
+              hw_parse_ryzen_smu_pm(0x00450005u, pm, 0xab0, &out) != 0 &&
+              hw_parse_ryzen_smu_pm(0x00620105u, pm, 0x900, &out) != 0,
+              "pm_table all-zero post-suspend guard rejects blank tables");
+
+        float f_spl = 65.0f, f_fppt = 95.0f, f_sppt = 80.0f, f_tctl = 88.0f;
+        /* Fire Range 0x0062xxxx: limits + Tctl @ 0x028 */
+        memcpy(pm + 0x000, &f_spl, 4);
+        memcpy(pm + 0x008, &f_fppt, 4);
+        memcpy(pm + 0x010, &f_sppt, 4);
+        memcpy(pm + 0x028, &f_tctl, 4);
+        CHECK(hw_ryzen_smu_ver_supported(0x00620105u) &&
+              hw_parse_ryzen_smu_pm(0x00620105u, pm, 6832, &out) == 0 &&
+              out.spl_w == 65 && out.sppt_w == 80 && out.fppt_w == 95 &&
+              out.tctl_lim_c == 88 && out.pkg_mw == -1 && out.valid_temps == 0,
+              "pm_table Fire Range (0x0062xxxx) limits + Tctl@0x028");
+
+        /* Rembrandt 0x00450005, Phoenix 0x004C0008, Krackan 0x00650005: Tctl @ 0x040 */
+        memset(pm, 0, 6832);
+        memcpy(pm + 0x000, &f_spl, 4);
+        memcpy(pm + 0x008, &f_fppt, 4);
+        memcpy(pm + 0x010, &f_sppt, 4);
+        memcpy(pm + 0x040, &f_tctl, 4);
+        CHECK(hw_parse_ryzen_smu_pm(0x00450005u, pm, 0xab0, &out) == 0 &&
+              out.spl_w == 65 && out.sppt_w == 80 && out.fppt_w == 95 &&
+              out.tctl_lim_c == 88 && out.valid_temps == 0,
+              "pm_table Rembrandt (0x00450005) limits + Tctl@0x040");
+        CHECK(hw_parse_ryzen_smu_pm(0x004c0008u, pm, 0xb00, &out) == 0 &&
+              out.tctl_lim_c == 88,
+              "pm_table Phoenix/HawkPoint (0x004C0008) limits + Tctl@0x040");
+        CHECK(hw_parse_ryzen_smu_pm(0x00650005u, pm, 0xb00, &out) == 0 &&
+              out.tctl_lim_c == 88,
+              "pm_table Krackan Point (0x00650005) limits + Tctl@0x040");
+
+        /* Strix Point 0x005D000B: pkg @ 0x0D0 + 12-core @ 0x9D8/0xA08/0xA38 */
+        float f_pkg = 42.5f, f_cp = 3.2f, f_cv = 1.05f, f_ct = 64.5f;
+        memcpy(pm + 0x0d0, &f_pkg, 4);
+        memcpy(pm + 0x9d8 + 4, &f_cp, 4);
+        memcpy(pm + 0xa08 + 4, &f_cv, 4);
+        memcpy(pm + 0xa38 + 4, &f_ct, 4);
+        CHECK(hw_parse_ryzen_smu_pm(0x005d000bu, pm, 0xd54, &out) == 0 &&
+              out.pkg_mw == 42500 && out.core_pwr_mw[1] == 3200 &&
+              out.core_volt_mv[1] == 1050 && out.core_temp_mc[1] == 64500 &&
+              out.valid_temps == 1,
+              "pm_table Strix Point (0x005D000B) socket power + 12-core");
+
+        /* Strix Halo 0x0064020C: Tctl @ 0x058 + 16-core @ 0xB90/0xBD0/0xC10 */
+        memset(pm, 0, 6832);
+        memcpy(pm + 0x000, &f_spl, 4);
+        memcpy(pm + 0x008, &f_fppt, 4);
+        memcpy(pm + 0x010, &f_sppt, 4);
+        memcpy(pm + 0x058, &f_tctl, 4);
+        memcpy(pm + 0xb90 + 15 * 4, &f_cp, 4);
+        memcpy(pm + 0xbd0 + 15 * 4, &f_cv, 4);
+        memcpy(pm + 0xc10 + 15 * 4, &f_ct, 4);
+        CHECK(hw_parse_ryzen_smu_pm(0x0064020cu, pm, 6832, &out) == 0 &&
+              out.tctl_lim_c == 88 && out.core_temp_mc[15] == 64500 &&
+              out.core_volt_mv[15] == 1050 && out.core_pwr_mw[15] == 3200,
+              "pm_table Strix Halo (0x0064020C) 6832B blob + 16-core");
+
+        /* Cezanne 0x00400005 & Renoir 0x00370005 */
+        memset(pm, 0, 6832);
+        memcpy(pm + 0x000, &f_spl, 4);
+        memcpy(pm + 0x008, &f_fppt, 4);
+        memcpy(pm + 0x010, &f_sppt, 4);
+        memcpy(pm + 0x040, &f_tctl, 4);
+        memcpy(pm + 0x098, &f_pkg, 4);
+        float f_socw = 8.2f, f_socv = 0.92f;
+        memcpy(pm + 0x1a4, &f_socw, 4);
+        memcpy(pm + 0x19c, &f_socv, 4);
+        memcpy(pm + 0x360, &f_ct, 4);
+        CHECK(hw_parse_ryzen_smu_pm(0x00400005u, pm, 0x944, &out) == 0 &&
+              out.pkg_mw == 42500 && out.soc_mw == 8200 && out.soc_mv == 920 &&
+              out.core_temp_mc[0] == 64500,
+              "pm_table Cezanne (0x00400005) rails + 8-core");
+        memcpy(pm + 0x1a0, &f_socw, 4);
+        memcpy(pm + 0x198, &f_socv, 4);
+        memcpy(pm + 0x35c, &f_ct, 4);
+        CHECK(hw_parse_ryzen_smu_pm(0x00370005u, pm, 0x8c8, &out) == 0 &&
+              out.soc_mw == 8200 && out.soc_mv == 920 &&
+              out.core_temp_mc[0] == 64500,
+              "pm_table Renoir v5 (0x00370005) rails + 8-core");
+        free(pm);
+    }
+}
+
 void test_hw_parse_run(void)
 {
     check_power_fmt();
@@ -1695,4 +1868,5 @@ void test_hw_parse_run(void)
     check_intel_and_hybrid_parse();
     check_intel_phase_b_parse();
     check_step1_fixes_parse();
+    check_v0170_smu_cpuid_and_pm();
 }

@@ -132,6 +132,7 @@ typedef struct ui_ctx {
     /* fan editor (VIEW_FANS) */
     int fe_gpu, fe_sel, fe_input; /* fe_input: 0 none, 1 temp, 2 pwm, 3 save name */
     bool fe_grid;                 /* 'i': value guides on the graph */
+    bool fe_all_mode;             /* 'v': drag/wheel/j/k shift all points together */
     tinput_t fe_x, fe_y, fe_save_name;
     char fe_loaded[FCURVE_NAME_MAX]; /* active saved curve label in editor */
     rect_t fe_graph;
@@ -360,6 +361,12 @@ void editor_daeboard_act(int id);
 void editor_fan_draw(struct ncplane *n, const rect_t *r);
 void editor_fan_key(uint32_t key);
 void editor_fan_act(int id, int mx, int my);
+void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn);
+void editor_fan_drag_move(int rx, int ry);
+void editor_fan_drag_end(void);
+bool editor_fan_dragging(uint32_t *btn_out);
+void editor_fan_scroll(int mx, int my, int dir, bool shift_all);
+void editor_fan_shift_all_step(int dtemp, int dpwm);
 void editor_fan_sync_bufs(void);
 void editor_fan_presets_open(void);
 void editor_fan_presets_draw(struct ncplane *n, const rect_t *r);

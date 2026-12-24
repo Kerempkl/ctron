@@ -154,13 +154,21 @@ void sys_sync_from_hw(void)
     /* the colour rows start from what the keyboard actually shows */
     g_ui.lt_eff = 0;
     g_ui.lt_col = 0;
-    if (hw->has_aura && hw->aura_mode == HW_AURA_MODE_STATIC && hw->aura_rgb >= 0) {
-        char hex[12];
-        snprintf(hex, sizeof(hex), "%06x", (unsigned)hw->aura_rgb);
-        tin_set(&g_ui.lt_hex, hex);
-        for (int i = 0; i < AURA_COLOR_COUNT; i++)
-            if (!strcmp(AURA_COLOR_HEX[i], hex))
-                g_ui.lt_col = i;
+    if (hw->has_aura) {
+        const char *nm = hw_aura_mode_name(hw->aura_mode);
+        if (nm) {
+            int ei = ctrl_aura_effect_idx(nm);
+            if (ei >= 0)
+                g_ui.lt_eff = ei;
+        }
+        if (hw->aura_rgb >= 0) {
+            char hex[12];
+            snprintf(hex, sizeof(hex), "%06x", (unsigned)hw->aura_rgb);
+            tin_set(&g_ui.lt_hex, hex);
+            for (int i = 0; i < AURA_COLOR_COUNT; i++)
+                if (!strcmp(AURA_COLOR_HEX[i], hex))
+                    g_ui.lt_col = i;
+        }
     }
     g_ui.sys_touched = 0;
     sys_recompute_dirty();
@@ -253,14 +261,22 @@ static void sys_nudge_row(int row, int dir)
         g_ui.sys_kbd_idx = (g_ui.sys_kbd_idx + (dir > 0 ? 1 : 3)) % 4;
         g_ui.sys_touched |= SYS_T_KBD;
         break;
-    case SYS_EFFECT:
+    case SYS_EFFECT: {
         if (hw_aura_static_only(hw)) {
             ut_log("aura: this keyboard only has the static effect");
             return;
         }
-        g_ui.lt_eff = (g_ui.lt_eff + (dir > 0 ? 1 : AURA_EFFECT_COUNT - 1)) % AURA_EFFECT_COUNT;
+        int step = dir > 0 ? 1 : AURA_EFFECT_COUNT - 1;
+        int next = g_ui.lt_eff;
+        for (int tries = 0; tries < AURA_EFFECT_COUNT; tries++) {
+            next = (next + step) % AURA_EFFECT_COUNT;
+            if (ctrl_aura_supported(hw, next))
+                break;
+        }
+        g_ui.lt_eff = next;
         g_ui.sys_touched |= SYS_T_AURA;
         break;
+    }
     case SYS_COLOR:
         g_ui.lt_col = (g_ui.lt_col + (dir > 0 ? 1 : AURA_COLOR_COUNT - 1)) % AURA_COLOR_COUNT;
         g_ui.sys_touched |= SYS_T_AURA;

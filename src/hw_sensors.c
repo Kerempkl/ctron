@@ -593,15 +593,27 @@ static ssize_t read_bin_file(const char *path, unsigned char *buf, size_t cap)
     return (ssize_t)got;
 }
 
-int hw_smu_mp1_rsp(void)
+static int smu_read_rsp_file(const char *path)
 {
     unsigned char rb[8];
-    if (read_bin_file("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd", rb, sizeof rb) < 4)
+    if (read_bin_file(path, rb, sizeof rb) < 4)
         return -1;
     uint32_t rsp = 0;
     memcpy(&rsp, rb, sizeof rsp);
     return (int)(rsp & 0x7fffffffu);
 }
+
+int hw_smu_mp1_rsp(void)
+{
+    return smu_read_rsp_file("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd");
+}
+
+int hw_smu_rsmu_rsp(void)
+{
+    return smu_read_rsp_file("/sys/kernel/ryzen_smu_drv/rsmu_cmd");
+}
+
+#define SMU_PM_READ_CAP 8192u
 
 int hw_smu_limits_read_live(int *spl_w, int *sppt_w, int *fppt_w,
                             int *tctl_c)
@@ -620,14 +632,17 @@ int hw_smu_limits_read_live(int *spl_w, int *sppt_w, int *fppt_w,
     if (!hw_ryzen_smu_ver_supported((unsigned)ver))
         return -1;
 
-    unsigned char pm[4096];
-    ssize_t n = read_bin_file("/sys/kernel/ryzen_smu_drv/pm_table",
-                              pm, sizeof pm);
-    if (n <= 0)
+    /* Heap-allocate 8 KiB (covers PM_TABLE_MAX_SIZE = 0x1AB0 = 6832 B) so
+     * stack frames stay strictly under -Wframe-larger-than=8192. */
+    unsigned char *pm = malloc(SMU_PM_READ_CAP);
+    if (!pm)
         return -1;
-
+    ssize_t n = read_bin_file("/sys/kernel/ryzen_smu_drv/pm_table",
+                              pm, SMU_PM_READ_CAP);
     hw_smu_pm_t parsed;
-    if (hw_parse_ryzen_smu_pm((unsigned)ver, pm, (size_t)n, &parsed) != 0)
+    int ok = (n > 0 && hw_parse_ryzen_smu_pm((unsigned)ver, pm, (size_t)n, &parsed) == 0);
+    free(pm);
+    if (!ok)
         return -1;
 
     if (spl_w)  *spl_w  = parsed.spl_w;
@@ -656,8 +671,6 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
         hw->core_pwr_mw[i] = -1;
         hw->core_volt_mv[i] = -1;
     }
-    if (hw->core_n <= 0)
-        return;
 
     if (c->smu_ver == 0) {
         long now = ut_mono_ms();
@@ -680,9 +693,11 @@ void hw_read_ryzen_smu_core_temps(hw_state_t *hw)
     if (!hw_ryzen_smu_ver_supported(c->smu_ver))
         return;
 
-    unsigned char pm[4096];
+    /* Reuse hw->cache.proc_buf (16 KiB) for the 8 KiB PM table read:
+     * zero poll-loop malloc, zero stack bloat, supports >4 KiB Zen 5 tables. */
+    unsigned char *pm = (unsigned char *)c->proc_buf;
     ssize_t n = read_bin_file("/sys/kernel/ryzen_smu_drv/pm_table",
-                              pm, sizeof pm);
+                              pm, SMU_PM_READ_CAP);
     if (n <= 0) {
         c->smu_ver = 0; /* module unloaded or gone: re-probe later */
         hw->ryzen_smu_pm_ver = 0;

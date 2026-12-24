@@ -8,7 +8,31 @@
 
 ---
 
-## Latest session — 2026-12-24 (Release `v0.16.3` — Hardware/EC Reliability Fixes & Live ASUS TUF A-series Verification)
+## Latest session — 2026-12-24 (Release `v0.17.0` — Dependency Independence: Direct TUF RGB, CPUID `ryzen_smu` & `asus-armoury` Migration)
+
+**Antigravity / ASUS TUF A-series** — implemented all three Step 2 pillars (`../ctron-refs/plan-fixes-and-deps.md`) so core ASUS TUF controls run directly on Linux sysfs with zero mandatory `asusd`/`asusctl`/`ryzenadj`, verified live on **ASUS TUF A16 FA608PP** and across the full offline hardened/sanitizer suite, cutting **`v0.17.0`**:
+
+- **Pillar 1 — Direct TUF RGB (`kbd_rgb_mode`) & complete `AuraModeNum` (`src/hw.{h,c}`, `src/hw_asusd.c`, `src/control.h`, `src/control_periph.c`, `src/profile.c`, `src/profile_meta.c`, `src/ui/panel_system.c`, `src/cli_status.c`):**
+  - Added exact `AuraModeNum` lookup (`0..8`, gap at `9`, `10=pulse`, `11=comet`, `12=flash`), updating `hw_aura_mode_label()`, `hw_aura_ron_parse()`, `ctrl_aura_supported()`, snapshot capture/diff, and `3 Display & Light` effect cycling.
+  - Added `/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode` probe (`hw->has_kbd_rgb_mode`) and direct sysfs write helper (`ctrl_aura_tuf_sysfs_fmt()` → `"1 <mode> <r> <g> <b> 235"`, `cmd=0` fallback), enabling TUF keyboard effects (`static`, `breathe`, `rainbow-cycle`, `pulse`) with zero `asusd` and bypassing `asusd`'s unlisted-board `static only` lockout.
+- **Pillar 2 — Native `ryzen_smu` upgrade (`src/hw.{h,c}`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/control_power.c`, `src/cli_status.c`, `contrib/ctron-ppt`):**
+  - Added `/proc/cpuinfo` `cpu family` + `model` parsing (`hw_parse_cpu_fam_model()`), `hw_ryzen_smu_cpuid_ops()` + combined `hw_ryzen_smu_ops()` covering Zen 2–5 mobile families (with `contrib/ctron-ppt` CPUID + `rsmu_cmd` parity).
+  - Upgraded `pm_table` reads to `8192` B (reusing `hw->cache.proc_buf` in poll loops and heap in `hw_smu_limits_read_live()` to stay strictly `<8 KiB` stack), removed the redundant `core_n <= 0` early return in `hw_read_ryzen_smu_core_temps()`, added verified multi-family PM tables (`0x0062xxxx` Fire Range, Rembrandt, Phoenix/Hawk Point, Krackan, Renoir, Cezanne, Strix Point, Strix Halo) + all-zero post-suspend guard, plus `hw_smu_rsmu_rsp()` / `hw_smu_rsp_name()`, `SMU_Return_Busy` (`0xFC`) 10 ms × 3 retry, and Group A `rsmu_cmd 0x31` STAPM fallback.
+- **Pillar 3 — `asus-armoury` migration (`B6`) & least-privilege `contrib/` (`src/hw.{h,c}`, `src/control_power.c`, `contrib/ctron.tmpfiles.conf`, `contrib/sudoers.ctron.example`):**
+  - Added `hw_armoury_pl3_attr()` (`ppt_pl3_fppt` → `ppt_fppt`), `hw_armoury_panel_od_attr()` (`panel_overdrive` → `panel_od` → `asus-nb-wmi/panel_od`), and `ENODEV`-safe armoury-first `nv_dynamic_boost` / `nv_temp_target` with dynamic `min_value`/`max_value` bounds (keeping `nv_base_tgp` strictly read-only) and matching `ctron.tmpfiles.conf` `z` rules (keeping raw `ryzen_smu_drv/*` out of default tmpfiles per `SECURITY.md §4.3`).
+- **Interactive mouse fan-curve editing & coupled ASUS EC custom-fan toggle (`src/fan.{h,c}`, `src/control_periph.c`, `src/ui/editor_fan.c`, `src/ui/ui.c`, `src/ui/ui_internal.h`, `HARDWARE.md`):**
+  - Enabled `NCMICE_BUTTON_EVENT | NCMICE_DRAG_EVENT` + `NCTYPE_RELEASE` tracking: left-drag moves any graph point smoothly, scroll wheel nudges hovered/selected point ±5 PWM (~2%), and 2D (`°C` + `PWM%`) whole-curve shifting (`fan_shift_from()` / `fan_shift_all()`, strictly clamped inside `0..255` PWM and strictly increasing `20..105 °C` even when endpoints sit at `20°C`/`105°C`) works across Konsole/Kitty/Wayland (where terminals intercept `Shift+mouse` for text selection/scrollback) via clickable **`All: ON/OFF (v)`** mode (plain 2D left-drag / scroll / `h`/`j`/`k`/`l`/arrows), **Right/Middle-drag (2D)**, `Alt`/`Ctrl`/`Shift` + drag/scroll, horizontal wheel (`Button6`/`Button7`, `±1°C`), and keyboard `Shift+arrows` / `PgUp`/`PgDn`.
+  - Probed live on **ASUS TUF A16 FA608PP** (`kernel 7.3.8`): ASUS EC couples CPU + GPU custom mode into one global switch (`pwm1_enable=2, pwm2_enable=1` forces both fans to factory auto while `pwm2_enable` still reads `1`; `pwm1_enable=1, pwm2_enable=2` still applies custom curves to both). `2 Fans` now toggles CPU + GPU together (`o` / `Custom ON/OFF`), stages both ON when editing either curve, flags externally split states honestly, and rolls back `ctrl_fan_set_enabled()` flags on failure.
+- **Verification:**
+  - Offline: GCC `HARDEN=1 LTO=1 -Werror -Wframe-larger-than=8192` + `make test` (`1577 + 19 = 1596` checks) + `HARDEN=1 make check-security` (`48 checks, elf=1`), Clang `HARDEN=1 -Werror -Wframe-larger-than=8192` + `HARDEN=1 make check-security` (`48 checks, elf=1`), `clang --analyze -Xclang -analyzer-werror` (0 findings), UBSan+LSan `make all test` (0 UB, 0 leaks), `make check-version` (`0.17.0`), `make check-help`, `groff -man -Tutf8 -z -ww man/ctron.1`, `LANG=C.UTF-8 make comptest`, `LANG=C.UTF-8 make tuitest-offline` (19/19 flows, 103 checks incl. `All: ON (v)` 2D drag/scroll/`'l'`, right-drag, `Shift+Up`/`Shift+Right`, coupled `o` toggle): ALL PASS.
+  - Live on **ASUS TUF A16 FA608PP**: `./build/ctron --doctor` & `--status` now report `Panel OD : on` (from `asus-armoury/panel_overdrive`), `NV boost/temp : 5 W / 75 °C` (`ENODEV` fallback to `asus-nb-wmi`), `aura : single-zone TUF keyboard (kbd_rgb_mode + asusd) · static #ff0000`, `aura effects : static + 3`; live `./build/ctron --aura breathe ff0000` succeeded directly via `kbd_rgb_mode` with zero sudo (bypassing `asusd`'s `static only`), then restored `--aura static ff0000` cleanly.
+- **Next:** commit/tag/push `v0.17.0`; then proceed to Step 3 — cutting the planned lean AMD-only, non-telemetry core `ctron` branch (`REVIEW.md §4`) for focused two-machine physical field verification.
+
+Signed: **Antigravity** — `v0.17.0` live-verified and offline-hardened.
+
+---
+
+## Previous session — 2026-12-24 (Release `v0.16.3` — Hardware/EC Reliability Fixes & Live ASUS TUF A-series Verification)
 
 **Antigravity / ASUS TUF A-series** — executed live hardware verification probes (Step 0) and landed all Step 1 P0/P1 reliability fixes from clean-room reference notes (`../ctron-refs/plan-fixes-and-deps.md`), cutting **`v0.16.3`**:
 

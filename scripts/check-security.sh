@@ -168,7 +168,7 @@ expect_rc2 tctl -f
 expect_rc2 '45000;id' 55000 55000
 expect_rc2 '45000' "\$(id)" '55000'
 
-# 5b. contrib/ctron-ppt binary SMU packet + symlink guard on a scratch copy
+# 5b. contrib/ctron-ppt binary SMU packet + CPUID fallback + symlink guard
 tmpd=$(mktemp -d "${TMPDIR:-/tmp}/ctron-sec-XXXXXX")
 trap 'rm -rf "$tmpd"' EXIT
 mkdir -p "$tmpd/smu"
@@ -176,7 +176,9 @@ printf '20\n' > "$tmpd/smu/codename"
 printf '2\n'  > "$tmpd/smu/mp1_if_version"
 : > "$tmpd/smu/smu_args"
 : > "$tmpd/smu/mp1_smu_cmd"
+printf 'cpu family\t: 26\nmodel\t\t: 68\n' > "$tmpd/cpuinfo"
 sed -e "s|^SMU_DIR=.*|SMU_DIR=$tmpd/smu|" \
+    -e "s|^CPUINFO=.*|CPUINFO=$tmpd/cpuinfo|" \
     -e "s|^RYZENADJ=.*|RYZENADJ=$tmpd/no-ryzenadj|" \
     contrib/ctron-ppt > "$tmpd/ctron-ppt-test"
 
@@ -207,6 +209,22 @@ if sh "$tmpd/ctron-ppt-test" 45000 55000 65000; then
     fi
 else
     fail "ctron-ppt 45000 55000 65000 failed on mock SMU_DIR"
+fi
+
+# Unknown codename falls back to CPUID (Fire Range 26/68 -> Group B op=0x3f)
+printf '99\n' > "$tmpd/smu/codename"
+if sh "$tmpd/ctron-ppt-test" tctl 82; then
+    got_args=$(od -An -tx1 -v "$tmpd/smu/smu_args" | tr -d ' \n')
+    got_cmd=$(od -An -tx1 -v "$tmpd/smu/mp1_smu_cmd" | tr -d ' \n')
+    want_args="520000000000000000000000000000000000000000000000"
+    want_cmd="3f000000"
+    if [ "$got_args" = "$want_args" ] && [ "$got_cmd" = "$want_cmd" ]; then
+        ok
+    else
+        fail "ctron-ppt CPUID fallback payload mismatch (args=$got_args cmd=$got_cmd)"
+    fi
+else
+    fail "ctron-ppt CPUID fallback failed on unknown codename"
 fi
 
 # Symlinked smu_args must be refused (falls through to missing RYZENADJ -> exit 3)

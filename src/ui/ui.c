@@ -408,6 +408,7 @@ void ui_set_view(ui_view_t v)
     g_ui.sys_bat_typing = false;
     g_ui.lt_hex_active = 0;
     g_ui.fe_input = 0;
+    editor_fan_drag_end();
     g_ui.prof_input = 0;
     g_ui.prof_del_arm = -1;
     g_ui.prof_upd_arm = -1;
@@ -515,6 +516,7 @@ static void draw_help_overlay(struct ncplane *n, const rect_t *r)
         "",
         "FANS (2)",
         "  c / g        CPU / GPU curve · < > select point · h/l/j/k nudge (J/K ±5%)",
+        "  mouse        drag/scroll point · v (All) / Right-drag / Shift+arrows: whole curve",
         "  e / p        exact Temp / PWM (or %) · + / - add/remove · i guides · m presets",
         "  o / w / r    toggle custom on/off · write to EC · revert · s save curve",
         "",
@@ -895,7 +897,8 @@ static void draw_footer(struct ncplane *n, unsigned dimy, unsigned dimx)
     } else if (g_ui.view == VIEW_FANS) {
         const ui_hint_t h[] = {
             { "1-5/Tab", "view", false }, { "c/g", "cpu·gpu", false },
-            { "</>", "pt", false },       { "hjkl", "nudge", false },
+            { "drag/wheel", "curve", false },
+            { "v/R-drag", g_ui.fe_all_mode ? "ALL ON" : "all", g_ui.fe_all_mode },
             { "e/p", "T/P", false },      { "m", "presets", false },
             { "s", "save", false },       { "r", "revert", false },
             { "o", "on/off", false },     { "w", "write", dirty_here },
@@ -978,8 +981,14 @@ static void draw_footer(struct ncplane *n, unsigned dimy, unsigned dimx)
 
 static void handle_mouse(struct ncplane *stdn, const struct ncinput *ni, uint32_t key)
 {
-    if (atomic_load(&g_ui.apply_busy))
+    if (atomic_load(&g_ui.apply_busy)) {
+        editor_fan_drag_end();
         return;
+    }
+    if (ni->evtype == NCTYPE_RELEASE) {
+        editor_fan_drag_end();
+        return;
+    }
     int mx = ni->x, my = ni->y;
     unsigned dimy = 0, dimx = 0, cdy = 0, cdx = 0;
     ncplane_dim_yx(stdn, &dimy, &dimx);
@@ -990,6 +999,59 @@ static void handle_mouse(struct ncplane *stdn, const struct ncinput *ni, uint32_
         return;
     if (dimx > 0 && mx >= (int)dimx) mx = (int)dimx - 1;
     if (dimy > 0 && my >= (int)dimy) my = (int)dimy - 1;
+
+    bool all_mod = g_ui.fe_all_mode ||
+                   ncinput_shift_p(ni) ||
+                   ncinput_alt_p(ni) ||
+                   ncinput_ctrl_p(ni);
+    bool no_overlay = !g_ui.help_overlay && !g_ui.log_overlay &&
+                      !g_ui.db_overlay && !g_ui.fe_presets_overlay &&
+                      !g_ui.settings_overlay;
+
+    /* Active fan-graph drag captures continuation events even if the pointer
+     * leaves s_graph slightly (clamped to [0..w-1, 0..h-1] so dragging to
+     * 0%/100% ceiling/floor is effortless). */
+    if (g_ui.view == VIEW_FANS && no_overlay) {
+        uint32_t dbtn = 0;
+        if (editor_fan_dragging(&dbtn)) {
+            if (key == dbtn || key == NCKEY_MOTION) {
+                const rect_t *g = editor_fan_graph();
+                if (g->w > 0 && g->h > 0)
+                    editor_fan_drag_move(mx - g->x, my - g->y);
+                return;
+            }
+            editor_fan_drag_end();
+        }
+        /* Scroll wheel in 2 Fans workspace: vertical wheel adjusts PWM
+         * (selected/hovered point, or all in All mode / Shift/Alt/Ctrl);
+         * horizontal wheel (BUTTON6/BUTTON7, tilt wheel / 2-finger swipe)
+         * shifts the whole curve left/right by ±1°C. */
+        if ((key == NCKEY_SCROLL_UP || key == NCKEY_SCROLL_DOWN) &&
+            g_ui.fe_input == 0 &&
+            mx >= g_ui.rc_ws.x && mx < g_ui.rc_ws.x + g_ui.rc_ws.w &&
+            my >= g_ui.rc_ws.y && my < g_ui.rc_ws.y + g_ui.rc_ws.h) {
+            editor_fan_scroll(mx, my, key == NCKEY_SCROLL_UP ? +1 : -1, all_mod);
+            return;
+        }
+        if ((key == NCKEY_BUTTON6 || key == NCKEY_BUTTON7) &&
+            g_ui.fe_input == 0 &&
+            mx >= g_ui.rc_ws.x && mx < g_ui.rc_ws.x + g_ui.rc_ws.w &&
+            my >= g_ui.rc_ws.y && my < g_ui.rc_ws.y + g_ui.rc_ws.h) {
+            editor_fan_shift_all_step(key == NCKEY_BUTTON6 ? -1 : +1, 0);
+            return;
+        }
+        /* Right-drag or middle-drag inside fan graph shifts all points
+         * (zero-conflict on Konsole/Kitty/Alacritty where Shift+Left-drag is
+         * intercepted by the terminal for native text selection). */
+        if (key == NCKEY_BUTTON3 || key == NCKEY_BUTTON2) {
+            const rect_t *g = editor_fan_graph();
+            if (g->w > 0 && mx >= g->x && mx < g->x + g->w &&
+                my >= g->y && my < g->y + g->h) {
+                editor_fan_graph_press(mx - g->x, my - g->y, true, key);
+                return;
+            }
+        }
+    }
 
     if (key != NCKEY_BUTTON1)
         return;
@@ -1030,7 +1092,7 @@ static void handle_mouse(struct ncplane *stdn, const struct ncinput *ni, uint32_
     if (g_ui.view == VIEW_FANS) {
         const rect_t *g = editor_fan_graph();
         if (g->w > 0 && mx >= g->x && mx < g->x + g->w && my >= g->y && my < g->y + g->h) {
-            editor_fan_act(0, mx - g->x, my - g->y);
+            editor_fan_graph_press(mx - g->x, my - g->y, all_mod, NCKEY_BUTTON1);
             return;
         }
     }
@@ -1505,6 +1567,25 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
     }
 
     /* 5. Delegate to the active view */
+    if (g_ui.view == VIEW_FANS && g_ui.fe_input == 0 &&
+        (ncinput_shift_p(ni) || ncinput_alt_p(ni) || ncinput_ctrl_p(ni))) {
+        if (key == NCKEY_UP) {
+            editor_fan_shift_all_step(0, 5);
+            return;
+        }
+        if (key == NCKEY_DOWN) {
+            editor_fan_shift_all_step(0, -5);
+            return;
+        }
+        if (key == NCKEY_LEFT) {
+            editor_fan_shift_all_step(-1, 0);
+            return;
+        }
+        if (key == NCKEY_RIGHT) {
+            editor_fan_shift_all_step(1, 0);
+            return;
+        }
+    }
     switch (g_ui.view) {
     case VIEW_POWER:
     case VIEW_FANS:
@@ -1571,12 +1652,13 @@ int ui_run(hw_state_t *hw)
         fprintf(stderr, "ctron: failed to initialize notcurses\n");
         return -1;
     }
-    notcurses_mice_enable(nc, NCMICE_BUTTON_EVENT);
+    notcurses_mice_enable(nc, NCMICE_BUTTON_EVENT | NCMICE_DRAG_EVENT);
     struct ncplane *stdn = notcurses_stdplane(nc);
     s_nc = nc;
     s_stdn = stdn;
 
     memset(&g_ui, 0, sizeof(g_ui));
+    editor_fan_drag_end();
     s_last_refresh_ms = 0;
     s_in_modal = false;
     atomic_init(&g_ui.apply_busy, false);
@@ -1730,9 +1812,9 @@ int ui_run(hw_state_t *hw)
             } else if ((key != '[' && key != ']') || ui_text_input_active()) {
                 any = true;
                 if (nckey_mouse_p(key)) {
-                    if (ni.evtype != NCTYPE_RELEASE)
-                        handle_mouse(stdn, &ni, key);
+                    handle_mouse(stdn, &ni, key);
                 } else if (ni.evtype != NCTYPE_RELEASE) {
+                    editor_fan_drag_end();
                     dispatch_key(key, &ni);
                 }
             }

@@ -9,12 +9,60 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- TUF AURA keyboard (asusd) ---------------------------------------- */
+/* ---- TUF AURA keyboard (kbd_rgb_mode sysfs + asusd) ------------------- */
 
 #define AURA_BUS   "xyz.ljones.Asusd"
 #define AURA_OBJ   "/xyz/ljones/aura/tuf"
 #define AURA_IFACE "xyz.ljones.Aura"
 #define AURA_RON   "/etc/asusd/aura_tuf.ron"
+
+/* Exact ASUS AuraModeNum lookup table (index 9 is unused in the protocol). */
+static const struct {
+    int id;
+    const char *cli; /* ctron / asusctl CLI token */
+    const char *ron; /* asusd RON PascalCase token */
+    const char *alt; /* optional RON alias */
+} AURA_MODE_MAP[] = {
+    {  0, "static",        "Static",       NULL },
+    {  1, "breathe",       "Breathe",      NULL },
+    {  2, "rainbow-cycle", "RainbowCycle", NULL },
+    {  3, "rainbow-wave",  "RainbowWave",  NULL },
+    {  4, "stars",         "Stars",        "Star" },
+    {  5, "rain",          "Rain",         NULL },
+    {  6, "highlight",     "Highlight",    NULL },
+    {  7, "laser",         "Laser",        NULL },
+    {  8, "ripple",        "Ripple",       NULL },
+    { 10, "pulse",         "Pulse",        NULL },
+    { 11, "comet",         "Comet",        NULL },
+    { 12, "flash",         "Flash",        NULL },
+};
+
+const char *hw_aura_mode_name(int mode)
+{
+    for (size_t i = 0; i < sizeof(AURA_MODE_MAP) / sizeof(AURA_MODE_MAP[0]); i++) {
+        if (AURA_MODE_MAP[i].id == mode)
+            return AURA_MODE_MAP[i].cli;
+    }
+    return NULL;
+}
+
+int hw_aura_mode_num(const char *name)
+{
+    if (!name || !name[0])
+        return -1;
+    for (size_t i = 0; i < sizeof(AURA_MODE_MAP) / sizeof(AURA_MODE_MAP[0]); i++) {
+        if (ut_ascii_ieq(name, AURA_MODE_MAP[i].cli) ||
+            ut_ascii_ieq(name, AURA_MODE_MAP[i].ron) ||
+            (AURA_MODE_MAP[i].alt && ut_ascii_ieq(name, AURA_MODE_MAP[i].alt)))
+            return AURA_MODE_MAP[i].id;
+    }
+    return -1;
+}
+
+bool hw_aura_tuf_direct_mode(int mode)
+{
+    return mode == 0 || mode == 1 || mode == 2 || mode == 10;
+}
 
 /* ASCII-only helper: mode names in asusd's file are always ASCII, while
  * isalnum() follows the TUI's locale */
@@ -118,17 +166,7 @@ int hw_aura_ron_parse(const char *text, int *mode, int *rgb)
     memcpy(name, p, n);
     name[n] = '\0';
 
-    static const char *const KNOWN[] = {
-        "Static", "Breathe", "RainbowCycle", "RainbowWave", "Pulse",
-        "Stars", "Rain", "Highlight", "Laser", "Ripple", "Comet", "Flash"
-    };
-    int kind = -1;
-    for (size_t i = 0; i < sizeof(KNOWN) / sizeof(KNOWN[0]); i++) {
-        if (ut_ascii_ieq(name, KNOWN[i])) {
-            kind = (i == 0) ? HW_AURA_MODE_STATIC : 1;
-            break;
-        }
-    }
+    int kind = hw_aura_mode_num(name);
     if (kind < 0)
         return -1;
     if (mode)
@@ -174,8 +212,9 @@ int hw_aura_ron_parse(const char *text, int *mode, int *rgb)
 
 const char *hw_aura_mode_label(int mode, char *out, size_t n)
 {
-    if (mode == HW_AURA_MODE_STATIC)
-        snprintf(out, n, "static");
+    const char *nm = hw_aura_mode_name(mode);
+    if (nm)
+        snprintf(out, n, "%s", nm);
     else if (mode == HW_AURA_MODE_NONSTATIC)
         snprintf(out, n, "non-static");
     else if (mode >= 0)
@@ -187,20 +226,36 @@ const char *hw_aura_mode_label(int mode, char *out, size_t n)
 
 bool hw_aura_static_only(const hw_state_t *hw)
 {
-    return hw && hw->has_aura && hw->aura_mode_n == 1 &&
+    return hw && hw->has_aura && !hw->has_kbd_rgb_mode &&
+           hw->aura_mode_n == 1 &&
            hw->aura_modes[0] == HW_AURA_MODE_STATIC;
 }
 
 const char *hw_aura_effects_label(const hw_state_t *hw, char *out, size_t n)
 {
-    if (!hw || hw->aura_mode_n <= 0) {
+    if (!hw || (!hw->has_kbd_rgb_mode && hw->aura_mode_n <= 0)) {
         snprintf(out, n, "--");
     } else if (hw_aura_static_only(hw)) {
         snprintf(out, n, "static only");
     } else {
-        int others = hw->aura_mode_n;
-        for (int i = 0; i < hw->aura_mode_n; i++)
-            if (hw->aura_modes[i] == HW_AURA_MODE_STATIC)
+        int seen[16];
+        int nseen = 0;
+        if (hw->has_kbd_rgb_mode) {
+            static const int TUF_DIRECT[] = { 0, 1, 2, 10 };
+            for (size_t i = 0; i < sizeof(TUF_DIRECT) / sizeof(TUF_DIRECT[0]); i++)
+                seen[nseen++] = TUF_DIRECT[i];
+        }
+        for (int i = 0; i < hw->aura_mode_n; i++) {
+            int id = hw->aura_modes[i];
+            bool dup = false;
+            for (int j = 0; j < nseen; j++)
+                if (seen[j] == id) { dup = true; break; }
+            if (!dup && nseen < 16)
+                seen[nseen++] = id;
+        }
+        int others = nseen;
+        for (int i = 0; i < nseen; i++)
+            if (seen[i] == HW_AURA_MODE_STATIC)
                 others--;
         snprintf(out, n, "static + %d", others);
     }
@@ -225,10 +280,14 @@ int hw_aura_read_live(int *mode, int *rgb)
 
 void hw_aura_probe_modes(hw_state_t *hw)
 {
-    /* TUF aura: the supported effects are a fixed property of the
-     * keyboard, read once; the live mode/colour follow in hw_refresh_live */
+    /* TUF aura: direct kernel kbd_rgb_mode sysfs makes the keyboard usable
+     * with zero asusd/asusctl; asusd SupportedBasicModes is also read once
+     * when available so ROG/extra modes are known too. */
     hw->aura_mode = -1;
     hw->aura_rgb = -1;
+    hw->aura_direct_active = false;
+    if (hw->has_kbd_rgb_mode)
+        hw->has_aura = true;
     if (hw->has_asusctl) {
         char out[256] = {0};
         const char *av[] = {
@@ -250,6 +309,15 @@ void hw_aura_read(hw_state_t *hw)
          * asusd remembers is not what the LEDs show */
         hw->aura_mode = -1;
         hw->aura_rgb = -1;
+        hw->aura_direct_active = false;
+        return;
+    }
+    if (hw->has_kbd_rgb_mode)
+        hw->has_aura = true;
+    if (hw->aura_direct_active) {
+        /* Last write went straight to write-only kbd_rgb_mode sysfs, so asusd
+         * D-Bus / aura_tuf.ron would reflect stale pre-write state. Keep the
+         * session-written mode/rgb until an asusctl write takes over again. */
         return;
     }
     if (hw_aura_read_live(&mode, &rgb) == 0) {
@@ -259,8 +327,6 @@ void hw_aura_read(hw_state_t *hw)
         if (ut_read_file_all(AURA_RON, buf, 8192) == 0) {
             hw->has_aura = true;
             hw_aura_ron_parse(buf, &mode, &rgb);
-            if (mode == 1)
-                mode = HW_AURA_MODE_NONSTATIC;
         }
     }
     hw->aura_mode = mode;

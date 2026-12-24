@@ -32,6 +32,13 @@ int fan_add_point(fan_curve_t *fc, int temp, int pwm);
 int fan_del_point(fan_curve_t *fc, int idx);
 int fan_nudge_point(fan_curve_t *fc, int idx, int dtemp, int dpwm);
 int fan_set_point(fan_curve_t *fc, int idx, int temp, int pwm);
+/* Shift every point in `src` by (dtemp, dpwm) into `dst`, clamping strictly
+ * within [FAN_TMIN, FAN_TMAX] (preserving inter-point spacing) and [0, 255]
+ * (preserving monotonic non-decreasing PWM). Returns true when at least one
+ * point changed. Pure, unit-tested. */
+bool fan_shift_from(fan_curve_t *dst, const fan_curve_t *src,
+                    int dtemp, int dpwm);
+bool fan_shift_all(fan_curve_t *fc, int dtemp, int dpwm);
 
 /* Expand/normalize any 1..8 point curve into a full 8-point hardware
  * table (asusd CurveData and asus_custom_fan_curve both require 8 points

@@ -420,6 +420,86 @@ static void check_fcurves_and_fan_fixes(void)
     rmdir(tmp);
 }
 
+static void check_fan_shift(void)
+{
+    fan_curve_t base, cur;
+    fan_from_csv(&base, "40,54,61,67,71,75,80,90", "22,75,80,98,125,160,190,210");
+
+    /* Uniform +20 PWM shift inside bounds */
+    cur = base;
+    CHECK(fan_shift_all(&cur, 0, 20) &&
+              cur.pwm[0] == 42 && cur.pwm[7] == 230 &&
+              cur.temp_c[0] == 40 && cur.temp_c[7] == 90,
+          "fan_shift_all: uniform +20 PWM preserves temps");
+
+    /* Ceiling clamp at 255: lower points still rise, high points cap at 255 */
+    CHECK(fan_shift_from(&cur, &base, 0, 60) &&
+              cur.pwm[0] == 82 && cur.pwm[6] == 250 && cur.pwm[7] == 255,
+          "fan_shift_from: +60 PWM caps at 255 ceiling");
+
+    /* Drag-back from ceiling restores exact base curve (no flattening) */
+    CHECK(fan_shift_from(&cur, &base, 0, 0) == false &&
+              fan_curves_equal(&cur, &base),
+          "fan_shift_from: returning to delta 0 restores exact base curve");
+
+    /* Floor clamp at 0: low points cap at 0, upper points still drop */
+    CHECK(fan_shift_from(&cur, &base, 0, -50) &&
+              cur.pwm[0] == 0 && cur.pwm[1] == 25 && cur.pwm[7] == 160,
+          "fan_shift_from: -50 PWM caps at 0 floor");
+
+    /* Already pinned at all-255 or all-0 -> returns false (no-op) */
+    fan_from_csv(&cur, "30,50,70", "255,255,255");
+    CHECK(!fan_shift_all(&cur, 0, 5) && cur.pwm[0] == 255 && cur.pwm[2] == 255,
+          "fan_shift_all: all-255 ceiling returns false");
+    fan_from_csv(&cur, "30,50,70", "0,0,0");
+    CHECK(!fan_shift_all(&cur, 0, -5) && cur.pwm[0] == 0 && cur.pwm[2] == 0,
+          "fan_shift_all: all-0 floor returns false");
+
+    /* Performance curve (top already 255): +10 still raises points below 255 */
+    fan_from_csv(&cur, "38,62,71,79,83,89,96,105", "47,105,135,163,205,230,255,255");
+    CHECK(fan_shift_all(&cur, 0, 10) &&
+              cur.pwm[0] == 57 && cur.pwm[5] == 240 &&
+              cur.pwm[6] == 255 && cur.pwm[7] == 255,
+          "fan_shift_all: raises sub-ceiling points while keeping 255 capped");
+
+    /* Temperature translation stays strictly inside [FAN_TMIN, FAN_TMAX],
+     * strictly increasing, and still moves sub-limit points even when an
+     * endpoint sits at 20°C or 105°C */
+    CHECK(fan_shift_from(&cur, &base, 10, 0) &&
+              cur.temp_c[0] == 50 && cur.temp_c[7] == 100 &&
+              cur.temp_c[1] - cur.temp_c[0] == 14,
+          "fan_shift_from: uniform +10°C shift preserves spacing");
+    CHECK(fan_shift_from(&cur, &base, 50, 0) &&
+              cur.temp_c[7] == FAN_TMAX && cur.temp_c[6] == FAN_TMAX - 1 &&
+              cur.temp_c[0] == 90,
+          "fan_shift_from: +50°C clamps cleanly at upper temp ceiling");
+    CHECK(fan_shift_from(&cur, &base, 0, 0) == false &&
+              fan_curves_equal(&cur, &base),
+          "fan_shift_from: drag-back from upper temp wall restores exact base");
+    CHECK(fan_shift_from(&cur, &base, -50, 0) &&
+              cur.temp_c[0] == FAN_TMIN && cur.temp_c[1] == FAN_TMIN + 1 &&
+              cur.temp_c[7] == 40,
+          "fan_shift_from: -50°C clamps cleanly at lower temp floor");
+    /* Real ASUS curve with endpoints pinned at 20°C and 105°C still shifts middle points */
+    fan_from_csv(&cur, "20,53,59,64,66,70,74,105", "0,0,0,0,0,0,0,0");
+    CHECK(fan_shift_all(&cur, 2, 0) &&
+              cur.temp_c[0] == 22 && cur.temp_c[1] == 55 &&
+              cur.temp_c[6] == 76 && cur.temp_c[7] == 105,
+          "fan_shift_all: +2°C moves sub-ceiling points when last point is 105°C");
+    fan_from_csv(&cur, "20,53,59,64,66,70,74,105", "0,0,0,0,0,0,0,0");
+    CHECK(fan_shift_all(&cur, -2, 0) &&
+              cur.temp_c[0] == 20 && cur.temp_c[1] == 51 &&
+              cur.temp_c[6] == 72 && cur.temp_c[7] == 103,
+          "fan_shift_all: -2°C moves above-floor points when first point is 20°C");
+    /* Already packed at upper/lower temp limits -> returns false */
+    fan_from_csv(&cur, "98,99,100,101,102,103,104,105", "10,20,30,40,50,60,70,80");
+    CHECK(!fan_shift_all(&cur, 1, 0) && cur.temp_c[0] == 98 && cur.temp_c[7] == 105,
+          "fan_shift_all: upper packed temp limit returns false");
+    fan_from_csv(&cur, "20,21,22,23,24,25,26,27", "10,20,30,40,50,60,70,80");
+    CHECK(!fan_shift_all(&cur, -1, 0) && cur.temp_c[0] == 20 && cur.temp_c[7] == 27,
+          "fan_shift_all: lower packed temp limit returns false");
+}
+
 void test_fan_run(void)
 {
     check_fan_csv();
@@ -428,4 +508,5 @@ void test_fan_run(void)
     check_fan_write_verdict();
     check_fan_presets();
     check_fcurves_and_fan_fixes();
+    check_fan_shift();
 }

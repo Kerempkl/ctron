@@ -243,6 +243,36 @@ int fan_set_point(fan_curve_t *fc, int idx, int temp, int pwm)
     return fan_normalize(fc, idx);
 }
 
+bool fan_shift_from(fan_curve_t *dst, const fan_curve_t *src,
+                    int dtemp, int dpwm)
+{
+    if (!dst || !src || src->n < 1)
+        return false;
+    fan_curve_t tmp = *src;
+    if (tmp.n > FAN_POINTS)
+        tmp.n = FAN_POINTS;
+    fan_normalize(&tmp, -1);
+
+    for (int i = 0; i < tmp.n; i++) {
+        int lo = FAN_TMIN + i;
+        int hi = FAN_TMAX - (tmp.n - 1 - i);
+        tmp.temp_c[i] = ut_clamp_i(tmp.temp_c[i] + dtemp, lo, hi);
+        tmp.pwm[i] = ut_clamp_i(tmp.pwm[i] + dpwm, 0, 255);
+    }
+    fan_enforce_from(&tmp, 0);
+    bool changed = !fan_curves_equal(src, &tmp);
+    *dst = tmp;
+    return changed;
+}
+
+bool fan_shift_all(fan_curve_t *fc, int dtemp, int dpwm)
+{
+    if (!fc)
+        return false;
+    fan_curve_t base = *fc;
+    return fan_shift_from(fc, &base, dtemp, dpwm);
+}
+
 void fan_to_hw8(const fan_curve_t *src, fan_curve_t *out)
 {
     if (!out)

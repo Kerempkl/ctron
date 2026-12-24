@@ -388,6 +388,18 @@ class Session:
         time.sleep(0.05)
         self._send(f"\x1b[<0;{col};{row}m".encode())
 
+    def drag(self, c1, r1, c2, r2, btn=0, shift=False):
+        b = btn | (4 if shift else 0)
+        self._send(f"\x1b[<{b};{c1};{r1}M".encode())
+        time.sleep(0.05)
+        self._send(f"\x1b[<{b | 32};{c2};{r2}M".encode())
+        time.sleep(0.05)
+        self._send(f"\x1b[<{b};{c2};{r2}m".encode())
+
+    def scroll(self, col, row, up=True, shift=False):
+        b = (64 if up else 65) | (4 if shift else 0)
+        self._send(f"\x1b[<{b};{col};{row}M".encode())
+
     def resize(self, rows, cols):
         """Resize the pty and deliver SIGWINCH the way the kernel does to a
         terminal's foreground process group. This child was started with
@@ -801,7 +813,132 @@ def flow_fan_clicks():
                     fail("fan_clicks", f"click on {name} switched views")
                     return
             ok("fan_clicks", "control-row clicks stay in Fans view")
-            s.key(b"r")            # revert staged add/del before Write
+            s.key(b"r")            # revert staged add/del before mouse graph tests
+            time.sleep(0.2)
+            # Graph drag (1-based s_graph: col 30..157, row 5..42)
+            m = s.mark()
+            s.drag(70, 25, 70, 15, btn=0, shift=False)
+            if s.wait_for(b"staged", since=m, timeout=2.0):
+                ok("fan_clicks", "mouse drag moves fan point")
+            else:
+                fail("fan_clicks", "mouse drag did not stage fan point")
+                return
+            # Mouse scroll wheel (single point)
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.scroll(70, 20, up=True, shift=False)
+            if s.wait_for(b"staged", since=m, timeout=2.0):
+                ok("fan_clicks", "mouse scroll nudges fan point")
+            else:
+                fail("fan_clicks", "mouse scroll did not stage fan point")
+                return
+            # Shift+Scroll (all points)
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.scroll(70, 20, up=True, shift=True)
+            if s.wait_for(b"all pts", since=m, timeout=2.0):
+                ok("fan_clicks", "Shift+scroll shifts all fan points")
+            else:
+                fail("fan_clicks", "Shift+scroll did not shift all points")
+                return
+            # Shift+Drag (all points)
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.drag(70, 25, 70, 18, btn=0, shift=True)
+            if s.wait_for(b"all pts", since=m, timeout=2.0):
+                ok("fan_clicks", "Shift+drag shifts all fan points")
+            else:
+                fail("fan_clicks", "Shift+drag did not shift all points")
+                return
+            # All-points toggle 'v': plain drag & plain scroll shift all points (Konsole-safe)
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.key(b"v")
+            if not s.wait_for(b"All: ON", since=m, timeout=2.0):
+                fail("fan_clicks", "'v' did not enable All: ON mode")
+                return
+            m = s.mark()
+            s.drag(70, 25, 70, 18, btn=0, shift=False)
+            if s.wait_for(b"all pts", since=m, timeout=2.0):
+                ok("fan_clicks", "All-mode plain drag shifts all fan points")
+            else:
+                fail("fan_clicks", "All-mode plain drag did not shift all points")
+                return
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.scroll(70, 20, up=True, shift=False)
+            if s.wait_for(b"all pts", since=m, timeout=2.0):
+                ok("fan_clicks", "All-mode plain scroll shifts all fan points")
+            else:
+                fail("fan_clicks", "All-mode plain scroll did not shift all points")
+                return
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.key(b"l")
+            if s.wait_for(b"+1\xc2\xb0C", since=m, timeout=2.0):
+                ok("fan_clicks", "All-mode 'l' shifts whole curve right +1°C")
+            else:
+                fail("fan_clicks", "All-mode 'l' did not shift whole curve right")
+                return
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.drag(70, 20, 80, 20, btn=0, shift=False)
+            if s.wait_for(b"\xc2\xb0C", since=m, timeout=2.0):
+                ok("fan_clicks", "All-mode horizontal drag shifts whole curve in °C")
+            else:
+                fail("fan_clicks", "All-mode horizontal drag did not shift curve in °C")
+                return
+            s.key(b"v")            # back to single-point mode
+            time.sleep(0.2)
+            # Right-drag (all points without Shift)
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.drag(70, 25, 70, 18, btn=2, shift=False)
+            if s.wait_for(b"all pts", since=m, timeout=2.0):
+                ok("fan_clicks", "right-drag shifts all fan points")
+            else:
+                fail("fan_clicks", "right-drag did not shift all points")
+                return
+            # Keyboard Shift+Up and Shift+Right (all points without mouse Shift)
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.key(b"\x1b[1;2A")
+            if s.wait_for(b"all pts", since=m, timeout=2.0):
+                ok("fan_clicks", "Shift+Up shifts all fan points")
+            else:
+                fail("fan_clicks", "Shift+Up did not shift all points")
+                return
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.key(b"\x1b[1;2C")
+            if s.wait_for(b"+1\xc2\xb0C", since=m, timeout=2.0):
+                ok("fan_clicks", "Shift+Right shifts whole curve right +1°C")
+            else:
+                fail("fan_clicks", "Shift+Right did not shift whole curve right")
+                return
+            # Coupled EC Custom ON/OFF toggle ('o') updates CPU+GPU together
+            s.key(b"r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.key(b"o")
+            if s.wait_for(b"CPU+GPU", since=m, timeout=4.0):
+                ok("fan_clicks", "'o' toggles custom fan mode for CPU+GPU together")
+            else:
+                fail("fan_clicks", "'o' did not report coupled CPU+GPU toggle")
+                return
+            s.key(b"o")            # restore original enabled state
+            time.sleep(0.3)
+            s.key(b"r")            # revert staged edits before Write
             time.sleep(0.2)
             m = s.mark()
             s.click(47, row)       # Write

@@ -503,16 +503,24 @@ bool profile_aura_differs(const hw_state_t *hw, const char *aura)
     char eff[32], hex[8];
     if (profile_aura_split(aura, eff, sizeof(eff), hex, sizeof(hex)) != 0)
         return false;
-    bool want_static = (strcmp(eff, "static") == 0);
-    bool live_static = (hw->aura_mode == HW_AURA_MODE_STATIC);
-    /* a non-static live mode with no index is all the file tells */
-    bool live_other = hw->aura_mode > 0 || hw->aura_mode == HW_AURA_MODE_NONSTATIC;
-    /* two different non-static effects cannot be told apart, so only a
-     * proven mode change or the colour counts as a diff */
-    if (want_static != live_static && (live_static || live_other))
-        return true;
-    return (!want_static || live_static) && hw->aura_rgb >= 0 &&
-           (int)strtol(hex, NULL, 16) != hw->aura_rgb;
+    int want_num = hw_aura_mode_num(eff);
+    if (want_num < 0)
+        return false;
+    /* rainbow-cycle (2), rainbow-wave (3), rain (5) ignore colour1 */
+    bool uses_colour = want_num != 2 && want_num != 3 && want_num != 5;
+    if (hw->aura_mode >= 0) {
+        if (hw->aura_mode != want_num)
+            return true;
+        return uses_colour && hw->aura_rgb >= 0 &&
+               (int)strtol(hex, NULL, 16) != hw->aura_rgb;
+    }
+    if (hw->aura_mode == HW_AURA_MODE_NONSTATIC) {
+        if (want_num == HW_AURA_MODE_STATIC)
+            return true;
+        return uses_colour && hw->aura_rgb >= 0 &&
+               (int)strtol(hex, NULL, 16) != hw->aura_rgb;
+    }
+    return false;
 }
 
 static int curve_differs(const char *t, const char *p, const fan_curve_t *live)

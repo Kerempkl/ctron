@@ -231,10 +231,22 @@ int ctrl_set_kbd(hw_state_t *hw, hw_kbd_t lvl)
 
 int ctrl_aura_supported(const hw_state_t *hw, int effect_idx)
 {
-    /* Only "static" has a proven mode number (see hw.h), so only a
-     * static-only keyboard can be judged; anything else is left to the
-     * write + read-back */
-    if (hw_aura_static_only(hw) && effect_idx != ctrl_aura_effect_idx("static"))
+    if (effect_idx < 0 || effect_idx >= AURA_EFFECT_COUNT)
+        return 0;
+    if (!hw || !hw->has_aura)
+        return 1;
+    int num = hw_aura_mode_num(AURA_EFFECTS[effect_idx]);
+    if (num < 0)
+        return 0;
+    if (hw->has_kbd_rgb_mode && hw_aura_tuf_direct_mode(num))
+        return 1;
+    if (hw->aura_mode_n > 0) {
+        for (int i = 0; i < hw->aura_mode_n; i++)
+            if (hw->aura_modes[i] == num)
+                return 1;
+        return 0;
+    }
+    if (hw->has_kbd_rgb_mode)
         return 0;
     return 1;
 }
@@ -245,16 +257,74 @@ static bool aura_hex_ok(const char *hex)
            strspn(hex, "0123456789abcdefABCDEF") == 6;
 }
 
+int ctrl_aura_tuf_sysfs_fmt(int cmd, int mode_num, const char *hex,
+                            int speed, char *out, size_t n)
+{
+    if (!out || n == 0 || (cmd != 0 && cmd != 1) ||
+        !hw_aura_tuf_direct_mode(mode_num) || !aura_hex_ok(hex))
+        return -1;
+    if (speed <= 0)
+        speed = 235; /* 0xEB = Med */
+    if (speed != 225 && speed != 235 && speed != 245)
+        return -1;
+    unsigned v = (unsigned)strtoul(hex, NULL, 16);
+    unsigned r = (v >> 16) & 0xFFu;
+    unsigned g = (v >> 8) & 0xFFu;
+    unsigned b = v & 0xFFu;
+    int w = snprintf(out, n, "%d %d %u %u %u %d", cmd, mode_num, r, g, b, speed);
+    return (w > 0 && (size_t)w < n) ? 0 : -1;
+}
+
+static bool aura_asusd_lists_mode(const hw_state_t *hw, int mode_num)
+{
+    if (!hw || hw->aura_mode_n <= 0)
+        return true; /* unknown list: let asusctl try */
+    for (int i = 0; i < hw->aura_mode_n; i++)
+        if (hw->aura_modes[i] == mode_num)
+            return true;
+    return false;
+}
+
+static int aura_write_tuf_sysfs(hw_state_t *hw, const char *effect,
+                                int mode_num, const char *hex)
+{
+    if (!hw->has_kbd_rgb_mode || !hw_aura_tuf_direct_mode(mode_num))
+        return -1;
+    char payload[48];
+    if (ctrl_aura_tuf_sysfs_fmt(1, mode_num, hex, 235,
+                                payload, sizeof(payload)) != 0)
+        return -1;
+    const char *path = "/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode";
+    int rc = ut_priv_write(path, payload);
+    if (rc != 0) {
+        /* Some TUF firmwares reject cmd=1 (save); retry transient cmd=0 */
+        if (ctrl_aura_tuf_sysfs_fmt(0, mode_num, hex, 235,
+                                    payload, sizeof(payload)) == 0)
+            rc = ut_priv_write(path, payload);
+    }
+    if (rc == 0) {
+        hw->has_aura = true;
+        hw->aura_mode = mode_num;
+        hw->aura_rgb = (int)strtol(hex, NULL, 16);
+        hw->aura_direct_active = true;
+        ut_log("aura: %s #%s via kbd_rgb_mode (write-only sysfs)", effect, hex);
+        return 0;
+    }
+    ut_log("aura: %s #%s FAILED (kbd_rgb_mode sysfs)", effect, hex);
+    return -1;
+}
+
 int ctrl_set_aura_ex(hw_state_t *hw, int effect_idx, const char *hex)
 {
     if (effect_idx < 0 || effect_idx >= AURA_EFFECT_COUNT || !aura_hex_ok(hex))
         return -1;
 
     const char *effect = AURA_EFFECTS[effect_idx];
-    bool is_static = (effect_idx == ctrl_aura_effect_idx("static"));
+    int mode_num = hw_aura_mode_num(effect);
+    bool is_static = (mode_num == HW_AURA_MODE_STATIC);
 
     if (!ctrl_aura_supported(hw, effect_idx)) {
-        ut_log("aura: FAILED — this keyboard only has the static effect");
+        ut_log("aura: FAILED — %s is not supported on this keyboard", effect);
         return -1;
     }
 
@@ -271,10 +341,19 @@ int ctrl_set_aura_ex(hw_state_t *hw, int effect_idx, const char *hex)
         return -1;
     }
 
-    if (!hw->has_asusctl) {
-        ut_log("aura: asusctl not available");
-        return -1;
+    bool can_tuf_direct = hw->has_kbd_rgb_mode && hw_aura_tuf_direct_mode(mode_num);
+    bool try_asusctl = hw->has_asusctl && ctrl_use_asusctl_first() &&
+                       (aura_asusd_lists_mode(hw, mode_num) || !can_tuf_direct);
+
+    if (!try_asusctl) {
+        if (can_tuf_direct)
+            return aura_write_tuf_sysfs(hw, effect, mode_num, hex);
+        if (!hw->has_asusctl) {
+            ut_log("aura: no kbd_rgb_mode sysfs and asusctl not available");
+            return -1;
+        }
     }
+
     const char *av[12];
     int n = 0;
     av[n++] = "asusctl";
@@ -320,6 +399,8 @@ int ctrl_set_aura_ex(hw_state_t *hw, int effect_idx, const char *hex)
 
     int rc = ctrl_asusctl_exec_ok(av);
     if (rc != 0) {
+        if (can_tuf_direct)
+            return aura_write_tuf_sysfs(hw, effect, mode_num, hex);
         ut_log("aura: %s #%s FAILED", effect, hex);
         return -1;
     }
@@ -340,17 +421,20 @@ int ctrl_set_aura_ex(hw_state_t *hw, int effect_idx, const char *hex)
         if (try)
             usleep(60 * 1000);
         read_ok = hw_aura_read_live(&mode, &rgb) == 0;
-        applied = read_ok && (is_static ? mode == HW_AURA_MODE_STATIC : mode > 0) &&
-                   (!uses_colour || rgb == want);
+        applied = read_ok && mode == mode_num &&
+                  (!uses_colour || rgb == want);
     }
     if (read_ok) {
         hw->aura_mode = mode;
         hw->aura_rgb = rgb;
+        hw->aura_direct_active = false;
     }
     if (applied) {
         ut_log("aura: %s #%s verified", effect, hex);
         return 0;
     }
+    if (!read_ok && can_tuf_direct)
+        return aura_write_tuf_sysfs(hw, effect, mode_num, hex);
     if (read_ok) {
         char lab[24];
         ut_log("aura: %s #%s FAILED — LEDs did not change (live: %s #%06x)",
@@ -672,6 +756,10 @@ int ctrl_fan_write(hw_state_t *hw)
         ut_log("fan curves written (cpu %s, gpu %s) · verified %d/%d + %d/%d pts, enable ok",
                hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off",
                vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS);
+        if (!hw->fan_cpu_on && hw->fan_gpu_on)
+            ut_log("note: CPU custom off with GPU on — ASUS EC keeps both on auto until both are enabled");
+        else if (hw->fan_cpu_on && !hw->fan_gpu_on)
+            ut_log("note: GPU custom off with CPU on — ASUS EC applies custom mode to both fans together");
         break;
     case FAN_W_VERIFY_FAIL:
         /* read-back mismatch: keep staging so retry 'w' is not clobbered */
@@ -687,6 +775,10 @@ int ctrl_fan_write(hw_state_t *hw)
             hw->fan_gpu = gpu8;
         hw->fan_staged = false;
         ut_log("fan curves applied via asusctl/asusd (no fan hwmon; unverified)");
+        if (!hw->fan_cpu_on && hw->fan_gpu_on)
+            ut_log("note: CPU custom off with GPU on — ASUS EC keeps both on auto until both are enabled");
+        else if (hw->fan_cpu_on && !hw->fan_gpu_on)
+            ut_log("note: GPU custom off with CPU on — ASUS EC applies custom mode to both fans together");
         rc = 0;
         break;
     case FAN_W_FAILED:
@@ -712,9 +804,16 @@ int ctrl_fan_write(hw_state_t *hw)
 
 int ctrl_fan_set_enabled(hw_state_t *hw, bool cpu_on, bool gpu_on)
 {
+    bool prev_cpu = hw->fan_cpu_on;
+    bool prev_gpu = hw->fan_gpu_on;
     hw->fan_cpu_on = cpu_on;
     hw->fan_gpu_on = gpu_on;
-    return ctrl_fan_write(hw);
+    int rc = ctrl_fan_write(hw);
+    if (rc != 0) {
+        hw->fan_cpu_on = prev_cpu;
+        hw->fan_gpu_on = prev_gpu;
+    }
+    return rc;
 }
 
 int ctrl_fan_preset(hw_state_t *hw, int preset)

@@ -85,6 +85,20 @@ Notes:
   the OEM factory curve. The pre-existing `fan_curves.ron` (seeded
   from the EC at asusd's first init) is the better factory reference;
   do not reset it expecting factory behaviour.
+- **ASUS EC couples CPU + GPU custom fan mode globally (ASUS TUF A16
+  `FA608PP`, kernel `7.3.8`, live-probed 2026-12-24)**: Linux `asus-wmi`
+  exposes `pwm1_enable` and `pwm2_enable` separately, but the ASUS EC has
+  only one global custom-fan mode switch. Writing `pwm1_enable = 2` (CPU
+  auto) re-writes `throttle_thermal_policy` and puts **both** fans back on
+  factory auto — even if `pwm2_enable` still reads `1` (verified live:
+  with `pwm1_enable=2, pwm2_enable=1` and GPU at `78%` or `0%`, `fan2`
+  stayed at `2400–2500 RPM` factory auto). Conversely, `pwm1_enable = 1,
+  pwm2_enable = 2` still runs the EC's custom table on `fan2` (`0 RPM` at
+  `0%`, `5100 RPM` at `78%`). The `2 Fans` TUI therefore toggles CPU + GPU
+  custom mode together (`o` / `Custom ON/OFF`) and flags any externally
+  created mixed state honestly; to keep CPU on a stock curve while running
+  a custom GPU curve, keep Custom ON for both and load the profile's
+  Factory Ref onto CPU only via `m` Presets.
 - **KDE M4 / Armoury Crate key (ASUS TUF A-series, verified 2026-10-03)**: the key
   emits scancode `0x26` → `KEY_PROG3` → XKB keysym `XF86Launch3`, so the
   KDE shortcut picker shows it as **"Launch (3)"**. Bind it to ctron via
@@ -98,26 +112,40 @@ Notes:
   (`make install` puts it in `~/.local/bin`) as the command: a desktop
   shortcut only spawns, so a bare `konsole -e ctron` opened a new
   window per key press; the toggle closes the running ctron instead.
-- **CPU PPT watt & Tctl limits (ASUS TUF A-series, updated 2026-11-28)**: the legacy nb-wmi
+- **CPU PPT watt & Tctl limits (ASUS TUF A-series, updated 2026-12-24)**: the legacy nb-wmi
   `ppt_*` nodes accept writes (readback echoes them) but the SMU
   ignores them under load, and `asus-armoury` reports `ENODEV`. When the
   `ryzen_smu` DKMS module is loaded (`/sys/kernel/ryzen_smu_drv/`), ctron
   writes SPL, SPPT, FPPT and `--cpu-temp` (`THM_LIMIT_CORE`, 60–95 °C)
   **natively** through the kernel's `amd_smu_mutex`-protected MP1 mailbox
-  (`smu_args` + `mp1_smu_cmd`, codename-gated for Raphael/Dragon Range `20/2`
-  and Rembrandt/Cezanne/Phoenix/HawkPoint) and verifies every write by reading
-  back `/sys/kernel/ryzen_smu_drv/pm_table` (`0x000`/`0x010`/`0x008`/`0x028`)
-  — no `ryzenadj` binary or `/dev/mem` access required. `ryzenadj` is kept
-  only as an optional fallback when `ryzen_smu` is not loaded. SMU limits are
-  still volatile across reboot, suspend and platform-profile transitions
-  (`1 Power` and `.ctr` applies write platform profiles → fan curves first
-  and wait ≥ 3000 ms on `ryzen_smu`/`ryzenadj` [1000 ms on armoury/RAPL]
-  after a profile transition — measured live on Dragon Range where the EC
-  flushes its stock profile power table at ~0.6 s and again around ~1.5 s
-  after a `platform_profile` write — before writing PL/SMU limits).
-  Optional least-privilege hardening: install `contrib/ctron-ppt` at
+  (`smu_args` + `mp1_smu_cmd`, plus `rsmu_cmd 0x31` STAPM fallback on
+  monolithic Zen 2–5 and `0xFC` busy retry), resolved by hardware-fixed
+  CPUID `family`/`model` (with `codename`/`mp1_if_version` fallback), and
+  verifies every write by reading back `/sys/kernel/ryzen_smu_drv/pm_table`
+  (8 KiB buffer covering Dragon Range `0x00540208`, Fire Range `0x0062xxxx`,
+  Rembrandt, Phoenix/Hawk Point, Krackan, Renoir, Cezanne, Strix Point, and
+  Strix Halo) — no `ryzenadj` binary or `/dev/mem` access required. `ryzenadj`
+  is kept only as an optional fallback when `ryzen_smu` is not loaded. SMU
+  limits are still volatile across reboot, suspend and platform-profile
+  transitions (`1 Power` and `.ctr` applies write platform profiles → fan
+  curves first and wait ≥ 3000 ms on `ryzen_smu`/`ryzenadj` [1000 ms on
+  armoury/RAPL] after a profile transition — measured live on Dragon Range
+  where the EC flushes its stock profile power table at ~0.6 s and again
+  around ~1.5 s after a `platform_profile` write — before writing PL/SMU
+  limits). Optional least-privilege hardening: install `contrib/ctron-ppt` at
   `/usr/local/bin/ctron-ppt` + sudoers `NOPASSWD: /usr/local/bin/ctron-ppt`
   (see `SECURITY.md §4.3`).
+- **Direct TUF keyboard RGB & `asus-armoury` `panel_overdrive` (ASUS TUF A16 FA608PP, live-verified 2026-12-24)**:
+  on newer TUF boards unlisted in `asusd`'s `aura_support.ron`, `asusd`
+  artificially clamps `SupportedBasicModes` to `static only`; ctron writes
+  universal TUF modes (`static`, `breathe`, `rainbow-cycle`, `pulse`)
+  directly to `/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode` (kernel
+  default mode `0222`, zero sudo, zero `asusd`). Panel overdrive also
+  migrated from `asus-nb-wmi/panel_od` to
+  `asus-armoury/attributes/panel_overdrive/current_value` on kernel 7.x;
+  ctron probes armoury first (`panel_overdrive` / `panel_od`,
+  `nv_dynamic_boost`, `nv_temp_target`, `ppt_pl3_fppt` / `ppt_fppt`) and
+  falls back to `asus-nb-wmi` on `ENODEV`.
 - **GPU clock lock (ASUS TUF A-series, updated 2026-12-24)**: laptop GPU power
   limits are locked (`power.limit` reads `[N/A]`) and the nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` rows apply without any
@@ -357,6 +385,21 @@ Notlar:
   eğrisini değil. Önceden var olan `fan_curves.ron` (asusd ilk açılışta
   EC'den aldığı değerler) daha iyi fabrika referansı; fabrika davranışı
   bekleyerek sıfırlamayın.
+- **ASUS EC özel fan modunu CPU + GPU için tek anahtarda birleştirir
+  (ASUS TUF A16 `FA608PP`, kernel `7.3.8`, 2026-12-24 canlı ölçüldü)**:
+  Linux `asus-wmi` `pwm1_enable` ve `pwm2_enable` düğümlerini ayrı
+  gösterse de ASUS EC'de yalnızca tek bir genel özel-fan anahtarı vardır.
+  `pwm1_enable = 2` (CPU auto) yazımı `throttle_thermal_policy` üzerinden
+  **iki fanı birden** fabrika otomatik moduna döndürür — `pwm2_enable`
+  hâlâ `1` okusa bile (canlı doğrulandı: `pwm1_enable=2, pwm2_enable=1`
+  durumunda GPU `%78` veya `%0` iken `fan2` `2400–2500 RPM` fabrika
+  hızında kaldı). Tersine `pwm1_enable = 1, pwm2_enable = 2` iken EC
+  `fan2` için de özel tabloyu çalıştırır (`%0`'da `0 RPM`, `%78`'de
+  `5100 RPM`). Bu yüzden `2 Fans` ekranı `o` / `Custom ON/OFF` ile CPU +
+  GPU'yu birlikte değiştirir ve dışarıdan oluşmuş ayrık durumu dürüstçe
+  uyarır; CPU fabrika eğrisinde kalırken GPU'ya özel eğri vermek için
+  Custom ON açık tutup `m` Presets içinden yalnız CPU'ya Factory Ref
+  yükleyip `w` ile yazın.
 - **KDE M4 / Armoury Crate tuşu (ASUS TUF A-series, 2026-10-03'te doğrulandı)**:
   tuş `0x26` tarama kodu → `KEY_PROG3` → XKB `XF86Launch3` yollar; KDE
   kısayol seçicisinde **"Launch (3)"** olarak görünür. ctron'a
@@ -371,23 +414,37 @@ Notlar:
   `~/.local/bin`'e koyar): masaüstü kısayolu yalnızca süreç başlatır,
   çıplak `konsole -e ctron` her basışta yeni pencere açıyordu; toggle
   ayaktaki ctron'u kapatır.
-- **CPU PPT watt ve Tctl limitleri (ASUS TUF A-series, 2026-11-28 güncellendi)**: eski
+- **CPU PPT watt ve Tctl limitleri (ASUS TUF A-series, 2026-12-24 güncellendi)**: eski
   nb-wmi `ppt_*` düğümleri yazımı kabul ediyor ama SMU yük altında yok sayıyor;
   `asus-armoury` ise `ENODEV` dönüyor. `ryzen_smu` DKMS modülü yüklüyken
   (`/sys/kernel/ryzen_smu_drv/`), ctron SPL, SPPT, FPPT ve `--cpu-temp`
   (`THM_LIMIT_CORE`, 60–95 °C) değerlerini çekirdeğin `amd_smu_mutex` korumalı
-  MP1 posta kutusu üzerinden (`smu_args` + `mp1_smu_cmd`, Raphael/Dragon Range
-  `20/2` ve Rembrandt/Cezanne/Phoenix/HawkPoint için codename-kapılı)
-  **doğrudan** yazar ve `/sys/kernel/ryzen_smu_drv/pm_table` (`0x000`/`0x010`/
-  `0x008`/`0x028`) üzerinden canlı geri okumayla doğrular — harici `ryzenadj`
-  ikilisine veya `/dev/mem` erişimine gerek kalmaz. `ryzenadj` yalnızca
-  `ryzen_smu` yüklü değilken isteğe bağlı yedek olarak tutulur. SMU limitleri
-  reboot, suspend ve profil geçişlerinde yine uçucudur (`1 Power` ve `.ctr`
-  uygulamaları önce platform profili → fan eğrilerini yazar ve Dragon Range'de
-  EC'nin profil güç tablosunu `platform_profile` yazımından ~0,6 sn ve ~1,5 sn
-  sonra iki kez yenilediği canlı ölçüldüğü için `ryzen_smu`/`ryzenadj`'de
-  en az 3000 ms [armoury/RAPL'da 1000 ms] bekleyip PL/SMU limitlerini yazar). İsteğe bağlı en-az-yetki sarmalayıcısı
-  için bkz. `contrib/ctron-ppt` ve `SECURITY.md §4.3`.
+  MP1 posta kutusu üzerinden (`smu_args` + `mp1_smu_cmd`, monolitik Zen 2–5'te
+  `rsmu_cmd 0x31` STAPM yedeği ve `0xFC` busy retry ile) donanım-sabit CPUID
+  `family`/`model` tablosuyla (`codename`/`mp1_if_version` yedekli)
+  **doğrudan** yazar ve `/sys/kernel/ryzen_smu_drv/pm_table` (8 KiB tampon:
+  Dragon Range `0x00540208`, Fire Range `0x0062xxxx`, Rembrandt, Phoenix/Hawk
+  Point, Krackan, Renoir, Cezanne, Strix Point, Strix Halo) üzerinden canlı
+  geri okumayla doğrular — harici `ryzenadj` ikilisine veya `/dev/mem`
+  erişimine gerek kalmaz. `ryzenadj` yalnızca `ryzen_smu` yüklü değilken
+  isteğe bağlı yedek olarak tutulur. SMU limitleri reboot, suspend ve profil
+  geçişlerinde yine uçucudur (`1 Power` ve `.ctr` uygulamaları önce platform
+  profili → fan eğrilerini yazar ve Dragon Range'de EC'nin profil güç
+  tablosunu `platform_profile` yazımından ~0,6 sn ve ~1,5 sn sonra iki kez
+  yenilediği canlı ölçüldüğü için `ryzen_smu`/`ryzenadj`'de en az 3000 ms
+  [armoury/RAPL'da 1000 ms] bekleyip PL/SMU limitlerini yazar). İsteğe bağlı
+  en-az-yetki sarmalayıcısı için bkz. `contrib/ctron-ppt` ve `SECURITY.md §4.3`.
+- **Doğrudan TUF klavye RGB ve `asus-armoury` `panel_overdrive` (ASUS TUF A16 FA608PP, 2026-12-24 canlı doğrulandı)**:
+  `asusd`'nin `aura_support.ron` listesinde olmayan yeni TUF anakartlarda
+  `asusd` `SupportedBasicModes`'ı yapay olarak `static only`'ye kısıtlar;
+  ctron evrensel TUF modlarını (`static`, `breathe`, `rainbow-cycle`, `pulse`)
+  doğrudan `/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode` düğümüne yazar
+  (çekirdek varsayılanı `0222`, sıfır sudo, sıfır `asusd`). Panel overdrive
+  da 7.x çekirdeklerde `asus-nb-wmi/panel_od`'den
+  `asus-armoury/attributes/panel_overdrive/current_value`'ya taşındı; ctron
+  önce `asus-armoury`'yi (`panel_overdrive`/`panel_od`, `nv_dynamic_boost`,
+  `nv_temp_target`, `ppt_pl3_fppt`/`ppt_fppt`) dener, `ENODEV` durumunda
+  `asus-nb-wmi`'ye düşer.
 - **GPU saat kilidi (ASUS TUF A-series, 2026-12-24 güncellendi)**: laptop GPU
   watt limitleri kilitlidir (`power.limit` = `[N/A]`) ve nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` satırları bu makinede

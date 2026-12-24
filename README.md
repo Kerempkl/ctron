@@ -7,7 +7,7 @@
 *One C11 binary · One dependency ([notcurses](https://github.com/dankamongmen/notcurses)) · No background daemon · Fullscreen TUI & headless CLI*
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-v0.16.3-0072c6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.17.0-0072c6?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-0072c6?style=flat-square">
   <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
   <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">
@@ -555,7 +555,7 @@ scripts/            live & offline PTY TUI smoke harness, completion/security/co
 ```bash
 make                  # zero-warning build (-Wall -Wextra)
 make test             # 6 unit & end-to-end mock-sysfs test suites (no hardware needed)
-make tuitest-offline  # hermetic offline TUI PTY smoke test (19 flows / 91 checks, mock sysfs)
+make tuitest-offline  # hermetic offline TUI PTY smoke test (19 flows / 95 checks, mock sysfs)
 make tuitest          # live-machine TUI PTY smoke test
 make comptest         # bash, zsh & fish completion regression suite
 make check-version            # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG

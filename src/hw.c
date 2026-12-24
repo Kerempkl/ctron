@@ -66,6 +66,39 @@ int hw_armoury_read(const char *attr, char *out, size_t n)
     return -1;
 }
 
+int hw_armoury_read_int(const char *attr, int *out)
+{
+    char buf[32] = {0};
+    int v = 0;
+    if (hw_armoury_read(attr, buf, sizeof buf) != 0)
+        return -1;
+    if (ut_parse_int_exact(buf, &v) != 0)
+        return -1;
+    if (out)
+        *out = v;
+    return 0;
+}
+
+const char *hw_armoury_pl3_attr(void)
+{
+    char buf[32];
+    if (hw_armoury_read("ppt_pl3_fppt", buf, sizeof buf) == 0)
+        return "ppt_pl3_fppt";
+    if (hw_armoury_read("ppt_fppt", buf, sizeof buf) == 0)
+        return "ppt_fppt";
+    return "ppt_pl3_fppt";
+}
+
+const char *hw_armoury_panel_od_attr(void)
+{
+    int v = -1;
+    if (hw_armoury_read_int("panel_overdrive", &v) == 0 && (v == 0 || v == 1))
+        return "panel_overdrive";
+    if (hw_armoury_read_int("panel_od", &v) == 0 && (v == 0 || v == 1))
+        return "panel_od";
+    return NULL;
+}
+
 /* Find the best power_supply of a type. For "Battery", skip peripheral
  * device batteries (scope == "Device", e.g. Bluetooth mice/headsets) and
  * prefer laptop batteries exposing charge_control_end_threshold, then BAT*. */
@@ -231,11 +264,38 @@ static int ppt_from_node(const char *attr)
 
 static int pl_from_armoury(const char *attr)
 {
-    char buf[32] = {0};
-    if (hw_armoury_read(attr, buf, sizeof buf) != 0)
+    int v = -1;
+    if (hw_armoury_read_int(attr, &v) != 0)
         return -1;
-    int v = atoi(buf);
     return v > 5 ? v : -1;
+}
+
+static int read_nv_boost(void)
+{
+    int v = -1;
+    if (hw_armoury_read_int("nv_dynamic_boost", &v) == 0 && v >= 5 && v <= 90)
+        return v;
+    v = nbwmi_read("nv_dynamic_boost");
+    return (v >= 5 && v <= 90) ? v : -1;
+}
+
+static int read_nv_temp(void)
+{
+    int v = -1;
+    if (hw_armoury_read_int("nv_temp_target", &v) == 0 && v >= 70 && v <= 95)
+        return v;
+    v = nbwmi_read("nv_temp_target");
+    return (v >= 70 && v <= 95) ? v : -1;
+}
+
+static int read_panel_od(void)
+{
+    int v = -1;
+    const char *attr = hw_armoury_panel_od_attr();
+    if (attr && hw_armoury_read_int(attr, &v) == 0 && (v == 0 || v == 1))
+        return v;
+    v = nbwmi_read("panel_od");
+    return (v == 0 || v == 1) ? v : -1;
 }
 
 static int rapl_scan_pkg(const char *base, int *pl1_idx, int *pl2_idx)
@@ -426,7 +486,7 @@ static void hw_read_sysfs_pl(hw_state_t *hw)
     if (hw->pl_mode == HW_PL_ARMOURY) {
         int a1 = pl_from_armoury("ppt_pl1_spl");
         int a2 = pl_from_armoury("ppt_pl2_sppt");
-        int a3 = hw->pl_n >= 3 ? pl_from_armoury("ppt_pl3_fppt") : -1;
+        int a3 = hw->pl_n >= 3 ? pl_from_armoury(hw_armoury_pl3_attr()) : -1;
         if (hw_pl_vals_valid(hw->pl_n, a1, a2, a3)) {
             hw->pl1 = a1;
             hw->pl2 = a2;
@@ -833,6 +893,8 @@ void hw_init(hw_state_t *hw)
     hw->cpu_temp_lim = -1;
     hw->smu_codename = -1;
     hw->smu_mp1_ver = -1;
+    hw->cpu_family = -1;
+    hw->cpu_model = -1;
     hw->asusd_ac = -2;   /* unknown until asusd.ron is parsed */
     hw->asusd_bat = -2;
     hw->load1 = hw->load5 = hw->load15 = -1;
@@ -896,7 +958,7 @@ void hw_init(hw_state_t *hw)
     FILE *f = cp ? fopen(cp, "r") : NULL;
     if (f) {
         char line[256];
-        bool got_v = false, got_m = false;
+        bool got_v = false, got_m = false, got_fam = false, got_mod = false;
         while (fgets(line, sizeof(line), f)) {
             if (!got_v && strncmp(line, "vendor_id", 9) == 0) {
                 hw->cpu_vendor = hw_parse_cpu_vendor(line);
@@ -911,8 +973,32 @@ void hw_init(hw_state_t *hw)
                     snprintf(hw->cpu, sizeof(hw->cpu), "%s", colon);
                 }
                 got_m = true;
+            } else if (!got_fam && strncmp(line, "cpu family", 10) == 0) {
+                char *colon = strchr(line, ':');
+                int v = -1;
+                if (colon && sscanf(colon + 1, " %d", &v) == 1 && v >= 0) {
+                    hw->cpu_family = v;
+                    got_fam = true;
+                }
+            } else if (!got_mod && strncmp(line, "model", 5) == 0 &&
+                       (line[5] == ' ' || line[5] == '\t' || line[5] == ':')) {
+                char *colon = strchr(line + 5, ':');
+                if (colon) {
+                    bool only_ws = true;
+                    for (const char *q = line + 5; q < colon; q++) {
+                        if (*q != ' ' && *q != '\t') {
+                            only_ws = false;
+                            break;
+                        }
+                    }
+                    int v = -1;
+                    if (only_ws && sscanf(colon + 1, " %d", &v) == 1 && v >= 0) {
+                        hw->cpu_model = v;
+                        got_mod = true;
+                    }
+                }
             }
-            if (got_v && got_m)
+            if (got_v && got_m && got_fam && got_mod)
                 break;
         }
         fclose(f);
@@ -924,7 +1010,8 @@ void hw_init(hw_state_t *hw)
     hw->has_asusctl    = !mock_sys && ut_have_cmd("asusctl");
     hw->has_armoury    = ut_path_exists("/sys/class/firmware-attributes/asus-armoury");
     hw->has_nvidia_smi = !mock_sys && ut_have_cmd("nvidia-smi");
-    hw->has_kbd_led    = ut_path_exists("/sys/class/leds/asus::kbd_backlight/brightness");
+    hw->has_kbd_led      = ut_path_exists("/sys/class/leds/asus::kbd_backlight/brightness");
+    hw->has_kbd_rgb_mode = ut_path_exists("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode");
 
     /* Power-limit write interface (probe, no sudo): official armoury attribute
      * first; next native ryzen_smu MP1 mailbox on supported AMD silicon;
@@ -943,14 +1030,13 @@ void hw_init(hw_state_t *hw)
             hw_armoury_read("ppt_pl2_sppt", probe2, sizeof(probe2)) == 0 &&
             probe2[0]) {
             hw->pl_mode = HW_PL_ARMOURY;
-            hw->pl_n = (hw_armoury_read("ppt_pl3_fppt", probe3, sizeof(probe3)) == 0 &&
+            hw->pl_n = (hw_armoury_read(hw_armoury_pl3_attr(), probe3, sizeof(probe3)) == 0 &&
                         probe3[0]) ? 3 : 2;
         } else if (hw->cpu_vendor != HW_CPU_INTEL &&
                    ut_path_exists("/sys/kernel/ryzen_smu_drv/mp1_smu_cmd") &&
                    ut_path_exists("/sys/kernel/ryzen_smu_drv/smu_args") &&
-                   hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
-                                        &op_spl, &op_sppt, &op_fppt,
-                                        &op_tctl) == 0) {
+                   hw_ryzen_smu_ops(hw, &op_spl, &op_sppt, &op_fppt,
+                                    &op_tctl, NULL) == 0) {
             hw->pl_mode = HW_PL_RYZEN_SMU;
             hw->pl_n = 3;
         } else if (hw->cpu_vendor != HW_CPU_INTEL &&
@@ -995,11 +1081,9 @@ void hw_init(hw_state_t *hw)
 
     hw_read_sysfs_pl(hw);
     hw_read_tcc_live(hw);
-    int v = nbwmi_read("nv_dynamic_boost");
-    hw->nv_boost = (v >= 5 && v <= 90) ? v : -1;
-    v = nbwmi_read("nv_temp_target");
-    hw->nv_temp = (v >= 70 && v <= 95) ? v : -1;
-    hw->panel_od = (nbwmi_read("panel_od") == 1);
+    hw->nv_boost = read_nv_boost();
+    hw->nv_temp = read_nv_temp();
+    hw->panel_od = (read_panel_od() == 1);
     hw->cpu_boost = hw_cpu_boost_read_live(hw, NULL);
 
     /* Fixed GPU properties (clock ceilings, TGP limits, PCIe max, driver,
@@ -1069,13 +1153,13 @@ void hw_refresh_live(hw_state_t *hw)
 
     hw_read_sysfs_pl(hw);
     hw_read_tcc_live(hw);
-    int v = nbwmi_read("nv_dynamic_boost");
+    int v = read_nv_boost();
     if (v >= 5 && v <= 90)
         hw->nv_boost = v;
-    v = nbwmi_read("nv_temp_target");
+    v = read_nv_temp();
     if (v >= 70 && v <= 95)
         hw->nv_temp = v;
-    v = nbwmi_read("panel_od");
+    v = read_panel_od();
     if (v >= 0)
         hw->panel_od = (v == 1);
     {

@@ -19,6 +19,9 @@ typedef enum {
 } hw_cpu_vendor_t;
 const char *hw_cpu_vendor_name(hw_cpu_vendor_t v); /* "amd" | "intel" | "unknown" */
 hw_cpu_vendor_t hw_parse_cpu_vendor(const char *cpuinfo);
+/* Parse "cpu family : <N>" and "model : <N>" from /proc/cpuinfo (ignoring
+ * "model name"). Returns 0 when both parsed, -1 otherwise. Pure, unit-tested. */
+int hw_parse_cpu_fam_model(const char *cpuinfo, int *family, int *model);
 
 typedef enum {
     HW_TEMP_NONE = 0,
@@ -221,9 +224,22 @@ bool hw_ryzen_smu_ver_supported(unsigned ver);
 int hw_ryzen_smu_mp1_ops(int codename, int mp1_if_ver,
                          unsigned *op_spl, unsigned *op_sppt,
                          unsigned *op_fppt, unsigned *op_tctl);
-/* Read /sys/kernel/ryzen_smu_drv/mp1_smu_cmd 4-byte response (0x01 == OK),
- * or -1 on read error. */
+/* Resolve AMD mobile SMU mailbox command IDs directly from hardware-fixed
+ * CPUID (cpu family + model from /proc/cpuinfo), immune to ryzen_smu fork
+ * codename enum drift. *rsmu_spl (optional) receives 0x31 for monolithic
+ * families that accept PSMU/RSMU STAPM fallback when MP1 0x14 is rejected.
+ * Returns 0 on verified silicon, -1 when unknown. Pure, unit-tested. */
+int hw_ryzen_smu_cpuid_ops(int family, int model,
+                           unsigned *op_spl, unsigned *op_sppt,
+                           unsigned *op_fppt, unsigned *op_tctl,
+                           unsigned *rsmu_spl);
+/* Human-readable name for ryzen_smu 32-bit response code (0x01=OK,
+ * 0xFC=Busy, 0xFD=RejectedPrereq, 0xFE=UnknownCmd, ...). Pure. */
+const char *hw_smu_rsp_name(int rsp);
+/* Read /sys/kernel/ryzen_smu_drv/{mp1_smu_cmd,rsmu_cmd} 4-byte response
+ * (0x01 == OK), or -1 on read error. */
 int hw_smu_mp1_rsp(void);
+int hw_smu_rsmu_rsp(void);
 /* Unconditional live read of SMU limits from /sys/kernel/ryzen_smu_drv/pm_table
  * (any output pointer may be NULL). Returns 0 on supported PM table read. */
 int hw_smu_limits_read_live(int *spl_w, int *sppt_w, int *fppt_w,
@@ -381,14 +397,23 @@ typedef enum { HW_KBD_OFF = 0, HW_KBD_LOW, HW_KBD_MED, HW_KBD_HIGH, HW_KBD_COUNT
 const char *hw_kbd_name(hw_kbd_t k);                /* off/low/med/high */
 int hw_kbd_from_name(const char *s);
 
-/* ---- TUF single-zone AURA keyboard (asusd) ----------------------------- */
+/* ---- TUF single-zone AURA keyboard (kbd_rgb_mode sysfs + asusd) -------- */
 
 #define AURA_MODES_MAX 12
-/* asusd's mode index of the one effect whose number is proven (the
- * daemon's file names it while the bus reports 0) */
+/* Exact ASUS AuraModeNum values (note: index 9 is unused in the protocol):
+ *   0=static, 1=breathe, 2=rainbow-cycle, 3=rainbow-wave, 4=stars, 5=rain,
+ *   6=highlight, 7=laser, 8=ripple, 10=pulse, 11=comet, 12=flash. */
 #define HW_AURA_MODE_STATIC 0
-/* aura_tuf.ron names a non-static mode but carries no index */
+/* Legacy sentinel for an unnumbered non-static mode */
 #define HW_AURA_MODE_NONSTATIC -2
+
+/* Pure AuraModeNum lookup & TUF direct-sysfs helpers (unit-tested):
+ *   hw_aura_mode_name       : AuraModeNum -> ctron effect name (NULL unknown)
+ *   hw_aura_mode_num        : ctron or asusd RON name -> AuraModeNum (-1)
+ *   hw_aura_tuf_direct_mode : true for universal TUF kbd_rgb_mode IDs (0,1,2,10) */
+const char *hw_aura_mode_name(int mode);
+int hw_aura_mode_num(const char *name);
+bool hw_aura_tuf_direct_mode(int mode);
 
 /* Pure parsers for asusd's TUF aura interface, unit-tested. */
 /* `busctl get-property` LedModeData output, e.g.
@@ -398,12 +423,11 @@ int hw_aura_dbus_parse(const char *out, int *mode, int *zone, int *rgb);
 /* SupportedBasicModes output ("au 2 0 1"): the mode indices into
  * ids[0..max). Returns the count, -1 when unparseable. */
 int hw_aura_modes_parse(const char *out, int *ids, int max);
-/* /etc/asusd/aura_tuf.ron body: the configured mode and its colour.
- * The file stores the mode by NAME, so *mode is 0 (Static) or 1 for any
- * other named mode (its index is not in the file); -1 when unreadable. */
+/* /etc/asusd/aura_tuf.ron body: the configured AuraModeNum and its colour.
+ * Returns 0 on success, -1 when unreadable or unknown mode name. */
 int hw_aura_ron_parse(const char *text, int *mode, int *rgb);
-/* Mode index as ctron can honestly name it: "static" for 0, "mode N"
- * otherwise (asusd's numbers for the other effects are not documented). */
+/* Canonical mode label: effect name when known, "non-static" for legacy
+ * sentinel, "mode N" for unmapped >=0 IDs (e.g. 9), "--" when unknown. */
 const char *hw_aura_mode_label(int mode, char *out, size_t n);
 
 /* ---- state ----------------------------------------------------------- */
@@ -415,6 +439,8 @@ typedef struct hw_state {
     char model[64];
     char cpu[128];
     hw_cpu_vendor_t cpu_vendor;
+    int cpu_family;        /* /proc/cpuinfo "cpu family", -1 unknown */
+    int cpu_model;         /* /proc/cpuinfo "model", -1 unknown */
     bool is_asus;
 
     /* capability probes (resolved once at init) */
@@ -424,6 +450,7 @@ typedef struct hw_state {
     bool has_fan_rpm;      /* hwmon asus (fan*_input) */
     bool has_nvidia_smi;
     bool has_kbd_led;
+    bool has_kbd_rgb_mode; /* /sys/class/leds/asus::kbd_backlight/kbd_rgb_mode */
     bool has_epp;          /* cpufreq/energy_performance_preference present */
 
     /* live values */
@@ -609,13 +636,14 @@ typedef struct hw_state {
     bool cpu_boost;
     hw_kbd_t kbd;
 
-    /* TUF single-zone AURA keyboard through asusd (xyz.ljones.Aura on
-     * /xyz/ljones/aura/tuf), read by hw_refresh_live. While the daeboard
-     * daemon is up it owns the keyboard and nothing here is read. */
-    bool has_aura;                     /* asusd answered the TUF interface */
-    int aura_mode;                     /* live mode index, -1 unknown */
+    /* TUF single-zone AURA keyboard via direct kbd_rgb_mode sysfs and/or
+     * asusd (xyz.ljones.Aura on /xyz/ljones/aura/tuf), read by hw_refresh_live.
+     * While daeboard is up it owns the keyboard and nothing here is read. */
+    bool has_aura;                     /* kbd_rgb_mode sysfs or asusd TUF iface */
+    bool aura_direct_active;           /* last write went straight to kbd_rgb_mode */
+    int aura_mode;                     /* live AuraModeNum, -1 unknown */
     int aura_rgb;                      /* live colour 0xRRGGBB, -1 unknown */
-    int aura_modes[AURA_MODES_MAX];    /* SupportedBasicModes indices */
+    int aura_modes[AURA_MODES_MAX];    /* asusd SupportedBasicModes indices */
     int aura_mode_n;                   /* 0 = unknown */
 
     /* GPU core-clock lock (nvidia-smi -lgc), session-tracked: the
@@ -824,8 +852,12 @@ int hw_topology_group(const int *ids, const char *const *sib,
 /* Read topology sysfs (once, at init) into the hw->core_* fields. */
 void hw_topology_build(hw_state_t *hw);
 
-/* asus-armoury firmware attribute raw read ("attr/current_value"). */
+/* asus-armoury firmware attribute raw read ("attr/current_value") and
+ * strict integer read / attribute name resolvers (ENODEV-safe). */
 int hw_armoury_read(const char *attr, char *out, size_t n);
+int hw_armoury_read_int(const char *attr, int *out);
+const char *hw_armoury_pl3_attr(void);      /* "ppt_pl3_fppt" or "ppt_fppt" */
+const char *hw_armoury_panel_od_attr(void); /* "panel_overdrive"|"panel_od"|NULL */
 
 /* hwmon path lookup by name (e.g. "k10temp"). 0 on success. */
 int hw_hwmon_path(const char *name, char *out, size_t n);
@@ -840,6 +872,13 @@ int hw_core_pwr_sum_mw(const int *core_pwr_mw, int core_n);
  * yellow_carp/Raphael SMU reports CurrentSocketPower in a uint16_t mW field
  * that wraps modulo 65,536 mW (hard-capping at 65.535 W). Pure, unit-tested. */
 int hw_apu_ppt_mw(const hw_state_t *hw);
+
+/* Resolve AMD SMU mailbox opcodes from hw (CPUID family/model first, then
+ * ryzen_smu codename + mp1_if_version fallback). Returns 0 when supported. */
+int hw_ryzen_smu_ops(const hw_state_t *hw,
+                     unsigned *op_spl, unsigned *op_sppt,
+                     unsigned *op_fppt, unsigned *op_tctl,
+                     unsigned *rsmu_spl);
 
 /* "dis 31.6W", "chg 12.0W", "0.0W", or "--" when unknown. */
 void hw_fmt_power(char *out, size_t n, bool known, int mw);

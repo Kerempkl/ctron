@@ -26,6 +26,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 SMU_DIR=/sys/kernel/ryzen_smu_drv
+CPUINFO=/proc/cpuinfo
 RYZENADJ=/usr/bin/ryzenadj
 
 MW_MIN=15000
@@ -57,40 +58,83 @@ le32_oct() {
         "$(( (v >> 16) & 255 ))" "$(( (v >> 24) & 255 ))"
 }
 
-smu_mp1_send() {
-    op=$1
-    arg0=$2
-    [ ! -L "$SMU_DIR/smu_args" ] && [ ! -L "$SMU_DIR/mp1_smu_cmd" ] || return 1
+smu_cmd_send() {
+    node=$1
+    op=$2
+    arg0=$3
+    [ ! -L "$SMU_DIR/smu_args" ] && [ ! -L "$SMU_DIR/$node" ] || return 1
+    [ -w "$SMU_DIR/smu_args" ] && [ -w "$SMU_DIR/$node" ] || return 1
     a_oct=$(le32_oct "$arg0")
     c_oct=$(le32_oct "$op")
-    # smu_args expects 6 * u32 = 24 bytes in one write; mp1_smu_cmd expects 4 bytes
+    # smu_args expects 6 * u32 = 24 bytes in one write; cmd node expects 4 bytes
     # shellcheck disable=SC2059
     printf "${a_oct}\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000" \
         > "$SMU_DIR/smu_args" || return 1
     # shellcheck disable=SC2059
-    printf "${c_oct}" > "$SMU_DIR/mp1_smu_cmd" || return 1
+    printf "${c_oct}" > "$SMU_DIR/$node" || return 1
     return 0
+}
+
+smu_mp1_send() {
+    smu_cmd_send mp1_smu_cmd "$1" "$2"
+}
+
+resolve_smu_cpuid() {
+    [ -r "$CPUINFO" ] && [ ! -L "$CPUINFO" ] || return 1
+    fam=""
+    mod=""
+    while IFS=: read -r k v; do
+        k=$(printf '%s' "$k" | tr -d ' \t')
+        v=$(printf '%s' "$v" | tr -d ' \t\r')
+        case "$k" in
+            cpufamily) [ -z "$fam" ] && fam=$v ;;
+            model)     [ -z "$mod" ] && mod=$v ;;
+        esac
+        [ -n "$fam" ] && [ -n "$mod" ] && break
+    done < "$CPUINFO"
+    is_uint "$fam" && is_uint "$mod" || return 1
+    RSMU_SPL=""
+    case "$fam:$mod" in
+        25:97|26:68)
+            OP_SPL=79; OP_SPPT=95; OP_FPPT=62; OP_TCTL=63
+            return 0
+            ;;
+        23:96|23:104|23:144|23:145|23:160|\
+        25:64|25:68|25:80|25:116|25:117|25:120|25:124|\
+        26:32|26:36|26:96|26:104|26:112)
+            OP_SPL=20; OP_SPPT=22; OP_FPPT=21; OP_TCTL=25; RSMU_SPL=49
+            return 0
+            ;;
+        23:17|23:24|23:32)
+            OP_SPL=26; OP_SPPT=28; OP_FPPT=27; OP_TCTL=31
+            return 0
+            ;;
+    esac
+    return 1
 }
 
 resolve_smu_ops() {
     [ -d "$SMU_DIR" ] && [ ! -L "$SMU_DIR" ] || return 1
     [ -w "$SMU_DIR/smu_args" ] && [ -w "$SMU_DIR/mp1_smu_cmd" ] || return 1
-    [ -r "$SMU_DIR/codename" ] && [ -r "$SMU_DIR/mp1_if_version" ] || return 1
-    read -r cn < "$SMU_DIR/codename" || return 1
-    read -r mv < "$SMU_DIR/mp1_if_version" || return 1
-    is_uint "$cn" && is_uint "$mv" || return 1
-    cn=${cn#"${cn%%[!0]*}"}; [ -n "$cn" ] || cn=0
-    mv=${mv#"${mv%%[!0]*}"}; [ -n "$mv" ] || mv=0
-    if [ "$cn" -eq 20 ] && [ "$mv" -eq 2 ]; then
-        OP_SPL=79; OP_SPPT=95; OP_FPPT=62; OP_TCTL=63
-        return 0
+    RSMU_SPL=""
+    if [ -r "$SMU_DIR/codename" ] && [ -r "$SMU_DIR/mp1_if_version" ]; then
+        if read -r cn < "$SMU_DIR/codename" && read -r mv < "$SMU_DIR/mp1_if_version"; then
+            if is_uint "$cn" && is_uint "$mv"; then
+                cn=${cn#"${cn%%[!0]*}"}; [ -n "$cn" ] || cn=0
+                mv=${mv#"${mv%%[!0]*}"}; [ -n "$mv" ] || mv=0
+                if [ "$cn" -eq 20 ] && [ "$mv" -eq 2 ]; then
+                    OP_SPL=79; OP_SPPT=95; OP_FPPT=62; OP_TCTL=63
+                    return 0
+                fi
+                if { [ "$cn" -eq 14 ] && [ "$mv" -eq 3 ]; } || \
+                   { { [ "$cn" -eq 11 ] || [ "$cn" -eq 21 ] || [ "$cn" -eq 24 ]; } && [ "$mv" -eq 4 ]; }; then
+                    OP_SPL=20; OP_SPPT=22; OP_FPPT=21; OP_TCTL=25; RSMU_SPL=49
+                    return 0
+                fi
+            fi
+        fi
     fi
-    if { [ "$cn" -eq 14 ] && [ "$mv" -eq 3 ]; } || \
-       { { [ "$cn" -eq 11 ] || [ "$cn" -eq 21 ] || [ "$cn" -eq 24 ]; } && [ "$mv" -eq 4 ]; }; then
-        OP_SPL=20; OP_SPPT=22; OP_FPPT=21; OP_TCTL=25
-        return 0
-    fi
-    return 1
+    resolve_smu_cpuid
 }
 
 if [ "$#" -eq 2 ] && [ "$1" = "tctl" ]; then
@@ -110,11 +154,18 @@ for mw in "$1" "$2" "$3"; do
 done
 [ "$1" -le "$2" ] && [ "$2" -le "$3" ] || exit 2
 
-if resolve_smu_ops && \
-   smu_mp1_send "$OP_SPL" "$1" && \
-   smu_mp1_send "$OP_SPPT" "$2" && \
-   smu_mp1_send "$OP_FPPT" "$3"; then
-    exit 0
+if resolve_smu_ops; then
+    spl_ok=0
+    if smu_mp1_send "$OP_SPL" "$1"; then
+        spl_ok=1
+    elif [ -n "$RSMU_SPL" ] && smu_cmd_send rsmu_cmd "$RSMU_SPL" "$1"; then
+        spl_ok=1
+    fi
+    if [ "$spl_ok" -eq 1 ] && \
+       smu_mp1_send "$OP_SPPT" "$2" && \
+       smu_mp1_send "$OP_FPPT" "$3"; then
+        exit 0
+    fi
 fi
 [ -f "$RYZENADJ" ] && [ -x "$RYZENADJ" ] || exit 3
 exec "$RYZENADJ" -a "$1" -c "$2" -b "$3"

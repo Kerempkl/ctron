@@ -472,9 +472,9 @@ void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m)
     m->hz = hw->hz_cur > 0 ? hw->hz_cur : 0;
     m->bat = hw->bat_limit > 0 ? hw->bat_limit : 80;
     snprintf(m->kbd, sizeof(m->kbd), "%s", hw_kbd_name(hw->kbd));
-    /* only the static effect has a mode number ctron can write back */
-    if (hw->has_aura && hw->aura_mode == HW_AURA_MODE_STATIC && hw->aura_rgb >= 0)
-        snprintf(m->aura, sizeof(m->aura), "static %06x", hw->aura_rgb);
+    const char *anm = hw_aura_mode_name(hw->aura_mode);
+    if (hw->has_aura && anm && hw->aura_rgb >= 0)
+        snprintf(m->aura, sizeof(m->aura), "%s %06x", anm, hw->aura_rgb);
     m->asusd_ac = hw->asusd_ac;
     m->asusd_bat = hw->asusd_bat;
     m->fan_cpu_on = hw->fan_cpu_on ? 1 : 0;

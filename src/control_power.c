@@ -89,27 +89,55 @@ void ctrl_tctl_wrapper_argv(const char *path, int celsius,
 
 #define RYZEN_SMU_ARGS "/sys/kernel/ryzen_smu_drv/smu_args"
 #define RYZEN_SMU_MP1  "/sys/kernel/ryzen_smu_drv/mp1_smu_cmd"
+#define RYZEN_SMU_RSMU "/sys/kernel/ryzen_smu_drv/rsmu_cmd"
 
-static int smu_mp1_check_rsp(void)
+#define SMU_RSP_OK   0x01
+#define SMU_RSP_BUSY 0xFC
+
+static int smu_read_rsp(bool is_rsmu)
 {
-    int rsp = hw_smu_mp1_rsp();
-    /* rsp == 1 is SMU_Return_OK; < 0 means unreadable (defer to pm_table) */
-    return (rsp < 0 || rsp == 1) ? 0 : -1;
+    return is_rsmu ? hw_smu_rsmu_rsp() : hw_smu_mp1_rsp();
+}
+
+/* Direct binary write to ryzen_smu_drv/{smu_args,mp1_smu_cmd|rsmu_cmd}.
+ * Retries up to 3x on SMU_Return_Busy (0xFC) with a 10 ms pause.
+ * Sets *rsp_out to the SMU response code (-1 when unreadable or write error). */
+static int smu_cmd_send_direct(const char *cmd_path, bool is_rsmu,
+                               unsigned op, unsigned arg0, int *rsp_out)
+{
+    if (rsp_out) *rsp_out = -1;
+    unsigned char args_buf[24], cmd_buf[4];
+    ctrl_smu_mp1_pack(op, arg0, args_buf, cmd_buf);
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (ut_write_bin(RYZEN_SMU_ARGS, args_buf, sizeof args_buf) != 0)
+            return -1;
+        if (ut_write_bin(cmd_path, cmd_buf, sizeof cmd_buf) != 0)
+            return -1;
+        int rsp = smu_read_rsp(is_rsmu);
+        if (rsp_out) *rsp_out = rsp;
+        if (rsp < 0 || rsp == SMU_RSP_OK)
+            return 0;
+        if (rsp == SMU_RSP_BUSY && attempt < 2) {
+            if (!ut_sys_root())
+                usleep(10 * 1000);
+            continue;
+        }
+        ut_log("ryzen_smu: %s op 0x%02x returned 0x%02x (%s)",
+               is_rsmu ? "rsmu" : "mp1", op, rsp, hw_smu_rsp_name(rsp));
+        return -1;
+    }
+    return -1;
 }
 
 static int smu_mp1_send_direct(unsigned op, unsigned arg0)
 {
-    unsigned char args_buf[24], cmd_buf[4];
-    ctrl_smu_mp1_pack(op, arg0, args_buf, cmd_buf);
-    if (ut_write_bin(RYZEN_SMU_ARGS, args_buf, sizeof args_buf) != 0)
-        return -1;
-    if (ut_write_bin(RYZEN_SMU_MP1, cmd_buf, sizeof cmd_buf) != 0)
-        return -1;
-    return smu_mp1_check_rsp();
+    return smu_cmd_send_direct(RYZEN_SMU_MP1, false, op, arg0, NULL);
 }
 
-static int smu_mp1_send_tee(hw_state_t *hw, unsigned op, unsigned arg0)
+static int smu_cmd_send_tee(hw_state_t *hw, const char *cmd_path, bool is_rsmu,
+                            unsigned op, unsigned arg0, int *rsp_out)
 {
+    if (rsp_out) *rsp_out = -1;
     if (hw && hw->cache.smu_tee_dead)
         return -1;
     unsigned char args_buf[24], cmd_buf[4];
@@ -118,19 +146,38 @@ static int smu_mp1_send_tee(hw_state_t *hw, unsigned op, unsigned arg0)
         "timeout", "-k1", "3", "sudo", "-n", "tee", RYZEN_SMU_ARGS, NULL
     };
     const char *av_cmd[] = {
-        "timeout", "-k1", "3", "sudo", "-n", "tee", RYZEN_SMU_MP1, NULL
+        "timeout", "-k1", "3", "sudo", "-n", "tee", cmd_path, NULL
     };
-    if (ut_write_bytes_via_argv(av_args, args_buf, sizeof args_buf) != 0) {
-        if (hw)
-            hw->cache.smu_tee_dead = true;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        if (ut_write_bytes_via_argv(av_args, args_buf, sizeof args_buf) != 0) {
+            if (hw)
+                hw->cache.smu_tee_dead = true;
+            return -1;
+        }
+        if (ut_write_bytes_via_argv(av_cmd, cmd_buf, sizeof cmd_buf) != 0) {
+            if (hw)
+                hw->cache.smu_tee_dead = true;
+            return -1;
+        }
+        int rsp = smu_read_rsp(is_rsmu);
+        if (rsp_out) *rsp_out = rsp;
+        if (rsp < 0 || rsp == SMU_RSP_OK)
+            return 0;
+        if (rsp == SMU_RSP_BUSY && attempt < 2) {
+            if (!ut_sys_root())
+                usleep(10 * 1000);
+            continue;
+        }
+        ut_log("ryzen_smu: %s op 0x%02x returned 0x%02x (%s)",
+               is_rsmu ? "rsmu" : "mp1", op, rsp, hw_smu_rsp_name(rsp));
         return -1;
     }
-    if (ut_write_bytes_via_argv(av_cmd, cmd_buf, sizeof cmd_buf) != 0) {
-        if (hw)
-            hw->cache.smu_tee_dead = true;
-        return -1;
-    }
-    return smu_mp1_check_rsp();
+    return -1;
+}
+
+static int smu_mp1_send_tee(hw_state_t *hw, unsigned op, unsigned arg0)
+{
+    return smu_cmd_send_tee(hw, RYZEN_SMU_MP1, false, op, arg0, NULL);
 }
 
 static bool ppt_wrapper_available(void)
@@ -312,7 +359,9 @@ static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
     int n = (hw->pl_n == 2) ? 2 : 3;
     switch (hw->pl_mode) {
     case HW_PL_ARMOURY: {
-        const char *attrs[3] = { "ppt_pl1_spl", "ppt_pl2_sppt", "ppt_pl3_fppt" };
+        const char *attrs[3] = {
+            "ppt_pl1_spl", "ppt_pl2_sppt", hw_armoury_pl3_attr()
+        };
         int vals[3];
         int rc = 0;
         vals[0] = pl1; vals[1] = pl2; vals[2] = pl3;
@@ -327,12 +376,20 @@ static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
         return rc;
     }
     case HW_PL_RYZEN_SMU: {
-        unsigned op_spl, op_sppt, op_fppt;
-        if (hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
-                                 &op_spl, &op_sppt, &op_fppt, NULL) != 0)
+        unsigned op_spl, op_sppt, op_fppt, rsmu_spl = 0;
+        if (hw_ryzen_smu_ops(hw, &op_spl, &op_sppt, &op_fppt,
+                             NULL, &rsmu_spl) != 0)
             return -1;
-        /* 1. Direct group-writable sysfs (ctron.tmpfiles.conf: 0 forks) */
-        if (smu_mp1_send_direct(op_spl,  (unsigned)(pl1 * 1000)) == 0 &&
+        /* 1. Direct group-writable sysfs (0 forks); if monolithic MP1 0x14 is
+         * rejected by firmware, fall back to RSMU 0x31 for STAPM (SPL). */
+        int rsp = -1;
+        int spl_ok = smu_cmd_send_direct(RYZEN_SMU_MP1, false,
+                                         op_spl, (unsigned)(pl1 * 1000), &rsp);
+        if (spl_ok != 0 && rsp > 0 && rsmu_spl != 0 &&
+            ut_path_exists(RYZEN_SMU_RSMU))
+            spl_ok = smu_cmd_send_direct(RYZEN_SMU_RSMU, true,
+                                         rsmu_spl, (unsigned)(pl1 * 1000), NULL);
+        if (spl_ok == 0 &&
             smu_mp1_send_direct(op_sppt, (unsigned)(pl2 * 1000)) == 0 &&
             smu_mp1_send_direct(op_fppt, (unsigned)(pl3 * 1000)) == 0)
             return 0;
@@ -350,7 +407,14 @@ static int pl_write(hw_state_t *hw, int pl1, int pl2, int pl3)
                 return 0;
         }
         /* 3. Binary-safe sudo -n tee to ryzen_smu_drv/{smu_args,mp1_smu_cmd} */
-        if (smu_mp1_send_tee(hw, op_spl,  (unsigned)(pl1 * 1000)) == 0 &&
+        rsp = -1;
+        spl_ok = smu_cmd_send_tee(hw, RYZEN_SMU_MP1, false,
+                                  op_spl, (unsigned)(pl1 * 1000), &rsp);
+        if (spl_ok != 0 && rsp > 0 && rsmu_spl != 0 &&
+            ut_path_exists(RYZEN_SMU_RSMU))
+            spl_ok = smu_cmd_send_tee(hw, RYZEN_SMU_RSMU, true,
+                                      rsmu_spl, (unsigned)(pl1 * 1000), NULL);
+        if (spl_ok == 0 &&
             smu_mp1_send_tee(hw, op_sppt, (unsigned)(pl2 * 1000)) == 0 &&
             smu_mp1_send_tee(hw, op_fppt, (unsigned)(pl3 * 1000)) == 0)
             return 0;
@@ -423,7 +487,7 @@ static int armoury_verify_pl(int n, int pl1, int pl2, int pl3,
 {
     int l1 = armoury_read_w("ppt_pl1_spl");
     int l2 = armoury_read_w("ppt_pl2_sppt");
-    int l3 = (n >= 3) ? armoury_read_w("ppt_pl3_fppt") : -1;
+    int l3 = (n >= 3) ? armoury_read_w(hw_armoury_pl3_attr()) : -1;
     if (l1_out) *l1_out = l1;
     if (l2_out) *l2_out = l2;
     if (l3_out) *l3_out = l3;
@@ -495,12 +559,23 @@ bool ctrl_pl_limits(const hw_state_t *hw,
         return both;
     }
 
-    /* Try firmware-attributes limits first; generic fallback maxima cover
+    /* Try firmware-attributes limits first (PL3 may be named ppt_pl3_fppt or
+     * ppt_fppt depending on kernel version); generic fallback maxima cover
      * Dragon Range stock Performance limits (100/115/135 W on ASUS TUF A-series). */
+    const char *pl3_attr = hw_armoury_pl3_attr();
+    {
+        char p3[384], b3[32];
+        snprintf(p3, sizeof p3, "%s/%s/max_value", ARMOURY_ATTR, pl3_attr);
+        if (ut_read_file(p3, b3, sizeof b3) != 0) {
+            snprintf(p3, sizeof p3, "%s/ppt_fppt/max_value", ARMOURY_ATTR);
+            if (ut_read_file(p3, b3, sizeof b3) == 0)
+                pl3_attr = "ppt_fppt";
+        }
+    }
     struct { const char *attr; int *min, *max; int dmin, dmax; } req[] = {
         { "ppt_pl1_spl",  pl1_min, pl1_max, 15, 120 },
         { "ppt_pl2_sppt", pl2_min, pl2_max, 35, 135 },
-        { "ppt_pl3_fppt", pl3_min, pl3_max, 35, 150 },
+        { pl3_attr,       pl3_min, pl3_max, 35, 150 },
     };
     int need = (hw && hw->pl_n == 2) ? 2 : 3;
     int fw_max_n = 0;
@@ -633,8 +708,7 @@ bool ctrl_has_ryzen_smu_tctl(const hw_state_t *hw)
         return false;
     return ut_path_exists(RYZEN_SMU_MP1) &&
            ut_path_exists(RYZEN_SMU_ARGS) &&
-           hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
-                                NULL, NULL, NULL, &op_tctl) == 0;
+           hw_ryzen_smu_ops(hw, NULL, NULL, NULL, &op_tctl, NULL) == 0;
 }
 
 static int tctl_write(hw_state_t *hw, int celsius)
@@ -643,8 +717,7 @@ static int tctl_write(hw_state_t *hw, int celsius)
         return -1;
     unsigned op_tctl = 0;
     bool have_smu = ctrl_has_ryzen_smu_tctl(hw) &&
-                    hw_ryzen_smu_mp1_ops(hw->smu_codename, hw->smu_mp1_ver,
-                                         NULL, NULL, NULL, &op_tctl) == 0;
+                    hw_ryzen_smu_ops(hw, NULL, NULL, NULL, &op_tctl, NULL) == 0;
     if (have_smu && smu_mp1_send_direct(op_tctl, (unsigned)celsius) == 0)
         return 0;
 
@@ -869,23 +942,64 @@ int ctrl_pl_restore(hw_state_t *hw)
     return rc;
 }
 
+static void armoury_attr_bounds(const char *attr, int dmin, int dmax,
+                                int *lo_out, int *hi_out)
+{
+    char path[384], buf[32];
+    int lo = dmin, hi = dmax, v = 0;
+    snprintf(path, sizeof path, "%s/%s/min_value", ARMOURY_ATTR, attr);
+    if (ut_read_file(path, buf, sizeof buf) == 0 &&
+        ut_parse_int_exact(buf, &v) == 0 && v >= 0)
+        lo = v;
+    snprintf(path, sizeof path, "%s/%s/max_value", ARMOURY_ATTR, attr);
+    if (ut_read_file(path, buf, sizeof buf) == 0 &&
+        ut_parse_int_exact(buf, &v) == 0 && v > lo)
+        hi = v;
+    if (hi < lo) {
+        lo = dmin;
+        hi = dmax;
+    }
+    if (lo_out) *lo_out = lo;
+    if (hi_out) *hi_out = hi;
+}
+
+static int armoury_write_int(const char *attr, int val)
+{
+    char path[384], vbuf[16];
+    snprintf(path, sizeof path, "%s/%s/current_value", ARMOURY_ATTR, attr);
+    snprintf(vbuf, sizeof vbuf, "%d", val);
+    return ut_priv_write(path, vbuf);
+}
+
 int ctrl_set_nv_boost(hw_state_t *hw, int watts)
 {
-    watts = ut_clamp_i(watts, 5, 25);
-    int rc = ctrl_nbwmi_write("nv_dynamic_boost", watts);
+    int cur = -1;
+    bool use_armoury = (hw_armoury_read_int("nv_dynamic_boost", &cur) == 0);
+    int lo = 5, hi = 25;
+    if (use_armoury)
+        armoury_attr_bounds("nv_dynamic_boost", 5, 25, &lo, &hi);
+    watts = ut_clamp_i(watts, lo, hi);
+
+    int rc = use_armoury ? armoury_write_int("nv_dynamic_boost", watts)
+                         : ctrl_nbwmi_write("nv_dynamic_boost", watts);
     if (rc == 0) {
         /* rule 4: read the node back. The WMI layer may report stale
          * values right after a write, and on laptops the platform can
          * own the effective limit — a mismatch is reported, not faked. */
-        int back = ut_read_int(NB_WMI "/nv_dynamic_boost");
+        int back = -1;
+        if (use_armoury)
+            (void)hw_armoury_read_int("nv_dynamic_boost", &back);
+        else
+            back = ut_read_int(NB_WMI "/nv_dynamic_boost");
+        hw->nv_boost = watts;
         if (back == watts) {
-            hw->nv_boost = watts;
-            ut_log("nv dynamic boost: %d W (verified)", watts);
+            ut_log("nv dynamic boost: %d W%s (verified)",
+                   watts, use_armoury ? " via armoury" : "");
         } else {
-            hw->nv_boost = watts;
-            ut_log("nv dynamic boost: %d W written (read-back %s — may be "
+            ut_log("nv dynamic boost: %d W written%s (read-back %s — may be "
                    "stale or platform-owned)",
-                   watts, back >= 0 ? "mismatch" : "unreadable");
+                   watts, use_armoury ? " via armoury" : "",
+                   back >= 0 ? "mismatch" : "unreadable");
         }
     } else {
         ut_log("nv dynamic boost: FAILED");
@@ -895,18 +1009,30 @@ int ctrl_set_nv_boost(hw_state_t *hw, int watts)
 
 int ctrl_set_nv_temp(hw_state_t *hw, int celsius)
 {
-    celsius = ut_clamp_i(celsius, 75, 87);
-    int rc = ctrl_nbwmi_write("nv_temp_target", celsius);
+    int cur = -1;
+    bool use_armoury = (hw_armoury_read_int("nv_temp_target", &cur) == 0);
+    int lo = 75, hi = 87;
+    if (use_armoury)
+        armoury_attr_bounds("nv_temp_target", 75, 87, &lo, &hi);
+    celsius = ut_clamp_i(celsius, lo, hi);
+
+    int rc = use_armoury ? armoury_write_int("nv_temp_target", celsius)
+                         : ctrl_nbwmi_write("nv_temp_target", celsius);
     if (rc == 0) {
-        int back = ut_read_int(NB_WMI "/nv_temp_target");
+        int back = -1;
+        if (use_armoury)
+            (void)hw_armoury_read_int("nv_temp_target", &back);
+        else
+            back = ut_read_int(NB_WMI "/nv_temp_target");
+        hw->nv_temp = celsius;
         if (back == celsius) {
-            hw->nv_temp = celsius;
-            ut_log("nv temp target: %d°C (verified)", celsius);
+            ut_log("nv temp target: %d°C%s (verified)",
+                   celsius, use_armoury ? " via armoury" : "");
         } else {
-            hw->nv_temp = celsius;
-            ut_log("nv temp target: %d°C written (read-back %s — may be "
+            ut_log("nv temp target: %d°C written%s (read-back %s — may be "
                    "stale or platform-owned)",
-                   celsius, back >= 0 ? "mismatch" : "unreadable");
+                   celsius, use_armoury ? " via armoury" : "",
+                   back >= 0 ? "mismatch" : "unreadable");
         }
     } else {
         ut_log("nv temp target: FAILED");
@@ -916,10 +1042,25 @@ int ctrl_set_nv_temp(hw_state_t *hw, int celsius)
 
 int ctrl_set_panel_od(hw_state_t *hw, bool on)
 {
-    int rc = ctrl_nbwmi_write("panel_od", on ? 1 : 0);
+    const char *attr = hw_armoury_panel_od_attr();
+    int want = on ? 1 : 0;
+    int rc = attr ? armoury_write_int(attr, want)
+                  : ctrl_nbwmi_write("panel_od", want);
     if (rc == 0) {
+        int back = -1;
+        if (attr)
+            (void)hw_armoury_read_int(attr, &back);
+        else
+            back = ut_read_int(NB_WMI "/panel_od");
         hw->panel_od = on;
-        ut_log("panel overdrive: %s", on ? "on" : "off");
+        if (back == want) {
+            ut_log("panel overdrive: %s%s (verified)",
+                   on ? "on" : "off", attr ? " via armoury" : "");
+        } else {
+            ut_log("panel overdrive: %s%s (read-back %s)",
+                   on ? "on" : "off", attr ? " via armoury" : "",
+                   back >= 0 ? "mismatch" : "unreadable");
+        }
     } else {
         ut_log("panel overdrive: FAILED");
     }

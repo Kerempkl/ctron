@@ -16,11 +16,11 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.16.3`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.17.0`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
-Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.16.2`: Intel Faz A+B, güvenlik sertleştirmesi, CI, modüler bölünme ve `<8 KiB` stack / sıfır-`hw_init` CLI / `-MMD -MP` mimari hijyeni) [CHANGELOG.md](CHANGELOG.md) içindedir; teknik değerlendirme ve kalan saha/dal kararları için bkz. [REVIEW.md](REVIEW.md). Kod tarafındaki tüm P0 ve P1 bulgular kapandı; bir sonraki sürüm adımı (`v0.17.0` veya çekirdek dal) aşağıdaki kararlar ve saha doğrulamalarıyla belirlenecek.
+Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.17.0`: Intel Faz A+B, güvenlik sertleştirmesi, CI, modüler bölünme, `<8 KiB` stack / sıfır-`hw_init` CLI / `-MMD -MP`, donanım/EC güvenilirlik düzeltmeleri ve `asusd`'siz/`ryzenadj`'siz bağımlılık bağımsızlığı) [CHANGELOG.md](CHANGELOG.md) içindedir; teknik değerlendirme ve kalan saha/dal kararları için bkz. [REVIEW.md](REVIEW.md). Sıradaki ana adım planlanan yalın AMD-only / telemetrisiz çekirdek dalın kesilmesi ve iki fiziksel TUF makinede saha doğrulamalarıdır.
 
 ## Planlanan çekirdek dal (branch): AMD-only & telemetrisiz temel `ctron`
 
@@ -95,11 +95,8 @@ Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.16.2`: Intel Faz A+B, güvenl
 - UI dil tablosu (EN/TR)
 - Polkit helper (`SECURITY.md` Phase 3 — koşul: çok-kullanıcılı kurulum ihtiyacı)
 - Per-key klavye rengi (bu klavye tek bölgeli)
-- Snapshot'ta static DIŞI AURA efektlerini yeniden oynatma (asusd mod
-  numaralarını belgelemiyor; yalnız `static = 0` kanıtlı — bugün yalnız renk
-  ve static yazılıyor; ASUS TUF A-series'te zaten tek efekt var)
 - AURA güç durumları (açılış/uyku/kapanış LED animasyonları —
-  `asusctl aura power-tuf`)
+  `asusctl aura power-tuf` / `kbd_rgb_state`)
 - `daeboard` daemon-taraflı işler (soket efekt komutları, NixOS unit, AUR) —
   daemon repo'sunda yaşar, ctron'da değil
 
