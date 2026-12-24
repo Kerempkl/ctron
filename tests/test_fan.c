@@ -500,6 +500,142 @@ static void check_fan_shift(void)
           "fan_shift_all: lower packed temp limit returns false");
 }
 
+static void check_fan_safety_floor(void)
+{
+    /* <= 70 C has zero floor; > 70 C follows (T - 70) * 1.2% */
+    CHECK(fan_safe_min_pwm(30) == 0 && fan_safe_min_pwm(70) == 0,
+          "safety floor is 0 at or below 70 C");
+    CHECK(fan_safe_min_pwm(75) == fan_pct_to_pwm(6),  "safety floor at 75 C = 6%");
+    CHECK(fan_safe_min_pwm(80) == fan_pct_to_pwm(12), "safety floor at 80 C = 12%");
+    CHECK(fan_safe_min_pwm(90) == fan_pct_to_pwm(24), "safety floor at 90 C = 24%");
+    CHECK(fan_safe_min_pwm(100) == fan_pct_to_pwm(36), "safety floor at 100 C = 36%");
+    CHECK(fan_safe_min_pwm(105) == fan_pct_to_pwm(42), "safety floor at 105 C = 42%");
+
+    /* Curve already above floor -> no-op */
+    fan_curve_t safe = {0};
+    fan_from_csv(&safe, "40,54,61,67,71,75,80,90", "22,75,80,98,125,160,190,210");
+    fan_curve_t before = safe;
+    CHECK(!fan_apply_safety_floor(&safe) && fan_curves_equal(&safe, &before),
+          "safety floor is no-op on already safe curve");
+
+    /* Dangerous 0%-at-high-temp curve gets lifted above 70 C only */
+    fan_curve_t danger = {0};
+    fan_from_csv(&danger, "40,60,70,75,85,95", "0,0,0,0,0,10");
+    CHECK(fan_apply_safety_floor(&danger), "safety floor lifts unsafe high-temp points");
+    CHECK(danger.pwm[0] == 0 && danger.pwm[1] == 0 && danger.pwm[2] == 0,
+          "safety floor preserves 0% at <= 70 C");
+    CHECK(danger.pwm[3] == fan_safe_min_pwm(75) &&
+          danger.pwm[4] == fan_safe_min_pwm(85) &&
+          danger.pwm[5] == fan_safe_min_pwm(95),
+          "safety floor lifts 75/85/95 C points to exact thermal floor");
+    for (int i = 1; i < danger.n; i++)
+        CHECK(danger.pwm[i] >= danger.pwm[i - 1], "safety floor keeps PWM monotonic");
+}
+
+static void check_fan_mid_unit(void)
+{
+    /* Builtin MID curves for Quiet / Balanced / Performance */
+    fan_curve_t mq = {0}, mb = {0}, mp = {0};
+    CHECK(fan_preset_builtin_mid(FAN_PRESET_QUIET, &mq) == 0 && mq.n == 8 &&
+              mq.temp_c[0] < mq.temp_c[7] && mq.pwm[0] <= mq.pwm[7],
+          "mid builtin quiet valid 8pt");
+    CHECK(fan_preset_builtin_mid(FAN_PRESET_BALANCED, &mb) == 0 && mb.n == 8 &&
+              mb.temp_c[0] < mb.temp_c[7] && mb.pwm[0] <= mb.pwm[7],
+          "mid builtin balanced valid 8pt");
+    CHECK(fan_preset_builtin_mid(FAN_PRESET_PERF, &mp) == 0 && mp.n == 8 &&
+              mp.temp_c[0] < mp.temp_c[7] && mp.pwm[7] == 255,
+          "mid builtin performance valid 8pt");
+    CHECK(fan_preset_builtin_mid(FAN_PRESET_ACTIVE, &mq) == -1,
+          "mid builtin rejects active");
+
+    /* 3-fan RON parsing (fan: CPU, fan: GPU, fan: MID) */
+    static const char *RON_3FAN =
+        "(\n"
+        "    profiles: (\n"
+        "        balanced: [\n"
+        "            (\n"
+        "                fan: CPU,\n"
+        "                pwm: (20, 40, 60, 80, 100, 120, 140, 160),\n"
+        "                temp: (30, 40, 50, 60, 70, 80, 90, 100),\n"
+        "                enabled: true,\n"
+        "            ),\n"
+        "            (\n"
+        "                fan: GPU,\n"
+        "                pwm: (15, 30, 45, 60, 75, 90, 105, 120),\n"
+        "                temp: (35, 45, 55, 65, 75, 85, 95, 105),\n"
+        "                enabled: true,\n"
+        "            ),\n"
+        "            (\n"
+        "                fan: MID,\n"
+        "                pwm: (10, 25, 40, 55, 70, 85, 100, 115),\n"
+        "                temp: (32, 42, 52, 62, 72, 82, 92, 102),\n"
+        "                enabled: false,\n"
+        "            ),\n"
+        "        ],\n"
+        "    ),\n"
+        ")\n";
+    fan_curve_t rc = {0}, rg = {0}, rm = {0};
+    bool cen = false, gen = false, men = true;
+    CHECK(fan_ron_parse_ex(RON_3FAN, FAN_PRESET_BALANCED,
+                           &rc, &rg, &rm, &cen, &gen, &men) == 0,
+          "fan_ron_parse_ex parses 3-fan RON");
+    CHECK(rm.n == 8 && rm.temp_c[0] == 32 && rm.pwm[0] == 10 &&
+              rm.temp_c[7] == 102 && rm.pwm[7] == 115 &&
+              cen && gen && !men,
+          "fan_ron_parse_ex extracts MID curve and enabled:false");
+
+    /* fan_write_verdict_ex: 3-fan vs 2-fan verification */
+    CHECK(fan_write_verdict_ex(0, 8, 8, 8, true, -1) == FAN_W_VERIFIED,
+          "verdict_ex: 3-fan all 8/8 verified");
+    CHECK(fan_write_verdict_ex(0, 8, 8, 5, true, -1) == FAN_W_VERIFY_FAIL,
+          "verdict_ex: 3-fan MID mismatch fails verify");
+    CHECK(fan_write_verdict_ex(0, 8, 8, -1, false, -1) == FAN_W_VERIFIED,
+          "verdict_ex: 2-fan ignores mid=-1");
+
+    /* 3-fan .fc saved fan curve round-trip, summary, diff & 2-fan tolerance */
+    char tmp[] = "/tmp/ctron-test-fc3-XXXXXX";
+    CHECK(mkdtemp(tmp) != NULL, "mkdtemp 3fan fc");
+    setenv("CTRON_CONFIG", tmp, 1);
+
+    hw_state_t hw3;
+    memset(&hw3, 0, sizeof(hw3));
+    hw3.has_fan_curve = true;
+    hw3.has_fan_mid = true;
+    hw3.fan_cpu_on = true;
+    hw3.fan_gpu_on = true;
+    hw3.fan_mid_on = true;
+    fan_from_csv(&hw3.fan_cpu, "35,50,60,70,78,85,92,100",
+                 "30,60,90,120,160,195,225,255");
+    fan_from_csv(&hw3.fan_gpu, "40,55,65,72,80,88,95,102",
+                 "35,70,105,140,175,210,235,255");
+    fan_from_csv(&hw3.fan_mid, "38,48,58,68,76,84,92,100",
+                 "25,50,80,110,145,180,215,255");
+
+    CHECK(fcurve_export("tri-fan", &hw3) == 0, "fcurve_export 3-fan");
+    fcurve_meta_t fm;
+    CHECK(fcurve_parse("tri-fan", &fm) == 0 && fm.has_mid && fm.mid_on == 1 &&
+              fan_curves_equal(&fm.mid, &hw3.fan_mid),
+          "fcurve_parse round-trips MID curve");
+    char sum[160] = "", diff[128] = "";
+    fcurve_summary(&fm, sum, sizeof(sum));
+    CHECK(strstr(sum, "mid 38-100°") != NULL, "fcurve_summary includes mid");
+    CHECK(fcurve_diff_count(&hw3, &fm) == 0, "3-fan fcurve matches live");
+    hw3.fan_mid.pwm[2] = 95;
+    fcurve_diff(&hw3, &fm, diff, sizeof(diff));
+    CHECK(fcurve_diff_count(&hw3, &fm) == 1 && strstr(diff, "curve-mid") != NULL,
+          "3-fan fcurve_diff detects curve-mid");
+    /* On a 2-fan host, a 3-fan .fc reports 0 diff for the absent MID fan */
+    hw3.has_fan_mid = false;
+    CHECK(fcurve_diff_count(&hw3, &fm) == 0,
+          "2-fan host ignores MID in 3-fan .fc diff");
+
+    CHECK(fcurve_delete("tri-fan") == 0, "fcurve_delete tri-fan");
+    char fdir[PATH_MAX];
+    snprintf(fdir, sizeof(fdir), "%s/fan_curves", tmp);
+    rmdir(fdir);
+    rmdir(tmp);
+}
+
 void test_fan_run(void)
 {
     check_fan_csv();
@@ -509,4 +645,6 @@ void test_fan_run(void)
     check_fan_presets();
     check_fcurves_and_fan_fixes();
     check_fan_shift();
+    check_fan_safety_floor();
+    check_fan_mid_unit();
 }

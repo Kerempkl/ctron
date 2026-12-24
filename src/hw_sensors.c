@@ -1473,36 +1473,45 @@ void hw_refresh_fast(hw_state_t *hw)
         else
             hw->paths.mains[0] = '\0';
     }
+    if (hw->charge_mode >= 0 || hw->has_armoury)
+        hw->charge_mode = hw_read_charge_mode();
 
     if (hw_cached_hwmon(hw->paths.fan_rpm, "asus", p, sizeof(p)) == 0) {
         hw->has_fan_rpm = true;
-        int r1 = -1, r2 = -1;
+        int r1 = -1, r2 = -1, r3 = -1;
         if (ut_path_join(q, sizeof(q), p, "fan1_input") == 0)
             r1 = ut_read_int(q);
         if (ut_path_join(q, sizeof(q), p, "fan2_input") == 0)
             r2 = ut_read_int(q);
+        if (ut_path_join(q, sizeof(q), p, "fan3_input") == 0) {
+            if (ut_path_exists(q)) {
+                hw->has_fan_mid_rpm = true;
+                r3 = ut_read_int(q);
+            } else {
+                hw->has_fan_mid_rpm = false;
+            }
+        }
         hw->rpm_cpu = hw_sanitize_fan_rpm(r1);
         hw->rpm_gpu = hw_sanitize_fan_rpm(r2);
-        if (r1 < 0 && r2 < 0)
+        hw->rpm_mid = hw->has_fan_mid_rpm ? hw_sanitize_fan_rpm(r3) : -1;
+        if (r1 < 0 && r2 < 0 && r3 < 0)
             hw->paths.fan_rpm[0] = '\0';
     } else {
         hw->has_fan_rpm = false;
+        hw->has_fan_mid_rpm = false;
         hw->rpm_cpu = -1;
         hw->rpm_gpu = -1;
+        hw->rpm_mid = -1;
     }
 
     /* Keep platform_profile and custom-fan enable state current on fast
      * polls (pure sysfs reads, zero forks) so external Fn+F5 / asusd
      * transitions never leave hw->profile or Custom ON/OFF stale. */
     {
-        char pbuf[32] = {0};
         hw_profile_t prev = hw->profile;
-        if (ut_read_file("/sys/firmware/acpi/platform_profile",
-                         pbuf, sizeof(pbuf)) == 0) {
-            int p = hw_profile_from_acpi(pbuf);
-            if (p >= 0)
-                hw->profile = (hw_profile_t)p;
-        }
+        int p = hw_read_platform_profile();
+        if (p >= 0)
+            hw->profile = (hw_profile_t)p;
         if (!hw->fan_staged && hw->paths.fan_curve[0]) {
             if (hw->profile != prev) {
                 hw_fan_hwmon_read(hw);
@@ -1513,6 +1522,10 @@ void hw_refresh_fast(hw_state_t *hw)
                 if (ut_path_join(q, sizeof(q), hw->paths.fan_curve,
                                  "pwm2_enable") == 0)
                     hw->fan_gpu_on = fan_raw_is_on(ut_read_int(q));
+                if (hw->has_fan_mid &&
+                    ut_path_join(q, sizeof(q), hw->paths.fan_curve,
+                                 "pwm3_enable") == 0)
+                    hw->fan_mid_on = fan_raw_is_on(ut_read_int(q));
             }
         }
     }

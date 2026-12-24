@@ -515,10 +515,10 @@ static void draw_help_overlay(struct ncplane *n, const rect_t *r)
         "  c / b        focus inline Core Limits (Power) · daeboard (Display & Light)",
         "",
         "FANS (2)",
-        "  c / g        CPU / GPU curve · < > select point · h/l/j/k nudge (J/K ±5%)",
+        "  c / g (/ d)  CPU / GPU (/ MID 3-fan) · < > select point · h/l/j/k nudge (J/K ±5%)",
         "  mouse        drag/scroll point · v (All) / Right-drag / Shift+arrows: whole curve",
-        "  e / p        exact Temp / PWM (or %) · + / - add/remove · i guides · m presets",
-        "  o / w / r    toggle custom on/off · write to EC · revert · s save curve",
+        "  e / p        exact Temp / PWM (or %) · f safe floor · + / - · i guides · m presets",
+        "  b / o / w    read BIOS EC curve · toggle custom on/off · write · r revert · s save",
         "",
         "SNAPSHOTS & FAN CURVES (4)",
         "  f            switch left list between Snapshots (top) & Fan Curves (bottom)",
@@ -758,7 +758,13 @@ static void draw_rail(struct ncplane *n, const rect_t *r)
             char r1[16], r2[16];
             fmt_opt_i(r1, sizeof(r1), "%d", hw->rpm_cpu);
             fmt_opt_i(r2, sizeof(r2), "%d", hw->rpm_gpu);
-            snprintf(v, sizeof(v), "%s/%s", r1, r2);
+            if (hw->has_fan_mid_rpm || hw->rpm_mid >= 0) {
+                char r3[16];
+                fmt_opt_i(r3, sizeof(r3), "%d", hw->rpm_mid);
+                snprintf(v, sizeof(v), "%s/%s/%s", r1, r2, r3);
+            } else {
+                snprintf(v, sizeof(v), "%s/%s", r1, r2);
+            }
             rail_kv(n, x, y++, w, "Fan", v, pal->text);
         }
         if (y < r->y + r->h) {
@@ -896,10 +902,16 @@ static void draw_footer(struct ncplane *n, unsigned dimy, unsigned dimx)
         ui_keybar(n, 1, ky, W - 2, h, (int)(sizeof(h) / sizeof(h[0])));
     } else if (g_ui.view == VIEW_FANS) {
         const ui_hint_t h[] = {
-            { "1-5/Tab", "view", false }, { "c/g", "cpu·gpu", false },
+            { "1-5/Tab", "view", false },
+            { g_ui.hw->has_fan_mid ? "c/g/d" : "c/g",
+              g_ui.hw->has_fan_mid ? "cpu·gpu·mid" : "cpu·gpu", false },
             { "drag/wheel", "curve", false },
             { "v/R-drag", g_ui.fe_all_mode ? "ALL ON" : "all", g_ui.fe_all_mode },
+            { "f", g_prefs.fan_safety_floor ? "safe ON" : "safe off", g_prefs.fan_safety_floor },
             { "e/p", "T/P", false },      { "m", "presets", false },
+            { "b", "EC", !g_ui.hw->fan_cpu_on &&
+                         (unsigned)g_ui.hw->profile < HW_PROF_COUNT &&
+                         !g_ui.hw->fan_factory_valid[g_ui.hw->profile] },
             { "s", "save", false },       { "r", "revert", false },
             { "o", "on/off", false },     { "w", "write", dirty_here },
             { "L", "log", false },        { "q", "quit", false },

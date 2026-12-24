@@ -35,7 +35,7 @@ ACTION=="remove", GOTO="ctron_end"
 # device. These files exist when the device is announced (the driver
 # registers all of its attribute groups at once), so this runs at once.
 SUBSYSTEM=="hwmon", KERNELS=="asus-nb-wmi", ATTR{name}=="asus_custom_fan_curve", \
-  RUN+="/usr/bin/find /sys$devpath -maxdepth 1 ( -name 'pwm[12]_enable' -o -name 'pwm[12]_auto_point[1-8]_temp' -o -name 'pwm[12]_auto_point[1-8]_pwm' ) -exec /usr/bin/chgrp $env{CTRON_GROUP} {} + -exec /usr/bin/chmod g+w {} +"
+  RUN+="/usr/bin/find /sys$devpath -maxdepth 1 ( -name 'pwm[123]_enable' -o -name 'pwm[123]_auto_point[1-8]_temp' -o -name 'pwm[123]_auto_point[1-8]_pwm' ) -exec /usr/bin/chgrp $env{CTRON_GROUP} {} + -exec /usr/bin/chmod g+w {} +"
 
 # The other asus-nb-wmi nodes are listed in ctron.tmpfiles.conf. Run that
 # file again once the driver has finished probing: the platform attributes

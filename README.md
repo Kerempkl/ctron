@@ -7,7 +7,7 @@
 *One C11 binary · One dependency ([notcurses](https://github.com/dankamongmen/notcurses)) · No background daemon · Fullscreen TUI & headless CLI*
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-v0.17.0-0072c6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.18.0-0072c6?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-0072c6?style=flat-square">
   <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
   <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">
@@ -57,10 +57,10 @@ Most laptop control centers run a persistent GUI/daemon stack or wrap shell pipe
 
 | Area | Capabilities |
 | --- | --- |
-| **Power & Clocks** | Platform profiles (`quiet` / `balanced` / `performance`), `asusd` AC & battery auto-profile takeover, CPU EPP (with automatic `amd-pstate-epp` / `intel_pstate` governor unlock), CPU power limits (`--pl Q45` / `B60` / `P80` or custom `PL1,PL2[,PL3]`) via `asus-armoury`, native `ryzen_smu` MP1 mailbox (with live `pm_table` read-back), `ryzenadj` fallback, or Intel `intel-rapl` powercap (MSR + MMIO dual-domain read-back & `thermald` check); CPU thermal ceiling (`--cpu-temp`: AMD `60–95 °C` `Tctl` or Intel mainline `TCC Offset` over `[max(50, TjMax - max_state)..TjMax]`); global & per-CPU boost (including `intel_pstate/no_turbo` and stale kernel `processor_thermal` `FREQ_QOS_MAX` latch recovery); all-thread, per-group (`CCD` / `P`·`E`·`LP-E` / `Zen`·`Zen-c`), and per-physical-core (`+SMT`) frequency ceilings; NVIDIA core-clock lock (`--gpu-clock`), dynamic boost (`--nv-boost`), and temp target (`--nv-temp`). |
-| **Fans** | Interactive dual 8-point CPU/GPU fan curve graph (`%` and raw `0–255` PWM), live temperature indicator, automatic monotonic curve normalization, uncorrupted OEM Quiet / Balanced / Performance presets, reusable saved fan curves (`fan_curves/*.fc`), per-fan custom on/off toggle, EC write with full `hwmon` read-back verification. |
-| **Display & Battery** | Compositor refresh-rate switching (`KDE Plasma Wayland` & `Hyprland`, read-back verified), panel overdrive (`panel_od`), battery charge limit (`20–100%`), one-shot charge-to-100% (`--battery-oneshot`). |
-| **Lighting** | Keyboard backlight (`off` / `low` / `med` / `high`), single-zone AURA effects, preset colors and custom 6-digit hex codes (strictly filtered to effects the keyboard actually advertises via `asusd`), optional `daeboard` LED daemon start/stop/reload and interactive key-binds editor (`b`). |
+| **Power & Clocks** | Platform profiles (`quiet` / `balanced` / `performance`), `asusd` AC & battery auto-profile takeover + `asusd.ron` EPP/PPT hook conflict diagnostics (`--doctor`), adapter type detection (`AC barrel` vs `USB-C PD`), CPU EPP (with automatic `amd-pstate-epp` / `intel_pstate` governor unlock), coupled `PL1 ≤ PL2 ≤ PL3` CPU power limits (`--pl Q45` / `B60` / `P80` or custom `PL1,PL2[,PL3]`) via `asus-armoury`, native `ryzen_smu` MP1 mailbox (with live `pm_table` read-back & `⚠drift` alerts when EC/BIOS resets a limit), `ryzenadj` fallback, or Intel `intel-rapl` powercap (MSR + MMIO dual-domain read-back & `thermald` check); CPU thermal ceiling (`--cpu-temp`: AMD `60–95 °C` `Tctl` or Intel mainline `TCC Offset` over `[max(50, TjMax - max_state)..TjMax]`); global & per-CPU boost (including `intel_pstate/no_turbo` and stale kernel `processor_thermal` `FREQ_QOS_MAX` latch recovery); all-thread, per-group (`CCD` / `P`·`E`·`LP-E` / `Zen`·`Zen-c`), and per-physical-core (`+SMT`) frequency ceilings; NVIDIA core-clock lock (`--gpu-clock`), dynamic boost (`--nv-boost`), and temp target (`--nv-temp`). |
+| **Fans** | Interactive mouse + keyboard dual 8-point CPU/GPU fan curve graph (`%` and raw `0–255` PWM), live temperature indicator, 2D whole-curve shifting (`All: ON/OFF (v)` / right-drag / `Shift+arrows`), toggleable thermal safety floor (`Safe: ON/OFF (f)`, `(T − 70) × 1.2%` above 70 °C), automatic monotonic curve normalization, uncorrupted OEM presets + real BIOS/EC factory curve fetch (`pwmN_enable = 3`), reusable saved fan curves (`fan_curves/*.fc`), coupled EC custom on/off toggle, and EC write with full `hwmon` read-back verification. |
+| **Display & Battery** | Compositor refresh-rate switching (`KDE Plasma Wayland` & `Hyprland`, read-back verified), panel overdrive (`panel_overdrive` / `panel_od`), battery charge limit (`20–100%`), one-shot charge-to-100% (`--battery-oneshot`), AC barrel vs USB-C PD charger detection (`charge_mode`). |
+| **Lighting** | Keyboard backlight (`off` / `low` / `med` / `high`), direct TUF `kbd_rgb_mode` + `asusd` single-zone AURA effects, preset colors and custom 6-digit hex codes, TUF keyboard boot/awake/sleep LED power states (`--aura-power` / `kbd_rgb_state`), optional `daeboard` LED daemon start/stop/reload and interactive key-binds editor (`b`). |
 | **Snapshots & Modes** | Hardware snapshots (`profiles/*.ctr`), saved fan curves (`fan_curves/*.fc`), and shortcut bundles (`modes.ini`). Supports `group/name` folders, `# note:` annotations, `# topo:` CPU topology fingerprints, partial/selective fields (`— (skip)`), live diff badges (`≡ live` / `Δ N`), strict pre-apply validation before touching hardware, `--dry-run` preview, and an optional **Boot snapshot** (`--apply-startup`). |
 | **Telemetry** | Read-only 8-section live dashboard (CPU, GPU, iGPU, RAM, Storage, Network, Thermal, Power) with zone coloring, per-section detail pages (`now / min / avg / max` over rolling 60 s or since-reset, per-physical-core live util% & clock grid, PSI stalls, VRAM/pstate/throttle info, NVMe & RAM module temps, Wi-Fi signal, USB-C PD draw), plus headless `--status [--json]`, `--watch`, `--csv`, and `--doctor [--json]`. |
 | **Terminal UX** | Responsive layout with a slim 22-col left navigation + live summary rail (auto-collapsing to inline top tabs below 96 columns), 5 themes (`Native` preserving terminal transparency, `Slate`, `Gruvbox`, `Mono`, `Light`), configurable startup view, mouse click support, instant flicker-free live resize, single-instance lock, and a 24-entry in-TUI Event Log (`L`). |
@@ -83,7 +83,7 @@ Stage platform profile, `asusd` AC/battery auto-profiles, EPP preference, Quick 
 
 ### 2 · Fans
 
-Full-height interactive 8-point graph for both CPU and GPU curves (`c`/`g`). Step between points (`<`/`>`), nudge temperature/PWM (`h`/`l`/`j`/`k`, `J`/`K` for ±5%), type exact temperature or PWM/% (`e`/`p`), add or delete points (`+`/`-`), or click directly on the graph canvas. Press `m` for the **Fan Presets** modal (OEM factory Quiet/Balanced/Performance references, live EC curve, and all saved `.fc` curves), `s` to save the current curve as a reusable `.fc` preset, `o` to toggle custom mode on/off, and `w` to write and verify against `hwmon`.
+Full-height interactive 8-point graph for both CPU and GPU curves (`c`/`g`). Step between points (`<`/`>`), nudge temperature/PWM (`h`/`l`/`j`/`k`, `J`/`K` for ±5%), type exact temperature or PWM/% (`e`/`p`), add or delete points (`+`/`-`), or drag/scroll directly on the graph canvas (`v` toggles `All: ON/OFF` for 2D whole-curve shifting; `f` toggles the `Safe: ON/OFF` thermal floor above 70 °C). Press `m` for the **Fan Presets** modal (OEM factory Quiet/Balanced/Performance references, live EC curve, `b` to fetch real BIOS/EC factory tables via `pwmN_enable = 3`, and all saved `.fc` curves), `s` to save the current curve as a reusable `.fc` preset, `o` to toggle custom mode on/off, and `w` to write and verify against `hwmon`.
 
 ### 3 · Display & Light
 
@@ -91,7 +91,7 @@ Brings display, battery, keyboard lighting, and optional LED-daemon controls int
 
 - **Display:** Switch panel refresh rate (`h`/`l` cycles the modes reported by KDE Plasma / Hyprland, verified by reading back) and toggle **Panel overdrive** (`panel_od`).
 - **Battery:** Step the charge ceiling (`20–100%` in 5% steps or exact `e` input) and trigger a **one-shot charge to 100%** directly with `Enter` (`asusctl battery oneshot`).
-- **Lighting:** Adjust keyboard backlight (`off` / `low` / `med` / `high`), select single-zone **AURA** effects strictly filtered to what your keyboard actually advertises via `asusd`, cycle preset colors, or type any 6-digit **Custom hex** color (`e`) with a live RGB swatch preview.
+- **Lighting:** Adjust keyboard backlight (`off` / `low` / `med` / `high`), select single-zone **AURA** effects (via direct TUF `kbd_rgb_mode` sysfs or `asusd`), cycle preset colors, type any 6-digit **Custom hex** color (`e`) with a live RGB swatch preview, and configure TUF **Kbd power** states (boot / awake / sleep LEDs via `kbd_rgb_state` or `asusctl aura power-tuf`).
 - **daeboard (LED daemon):** Optional integration to start/stop the daemon (`Enter`), reload `~/.config/ctron/daeboard.binds`, or press `b` to open the interactive **daeboard key-binds editor**.
 
 <p align="center">
@@ -144,10 +144,10 @@ Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-se
 | | `w` / `Enter` · `r` | Apply all staged edits · revert staged edits to live hardware |
 | | `c` / `b` | Focus inline **Core Limits** grid (`1 Power`) · **daeboard** binds editor (`3 Display & Light`) |
 | **Core Limits** | `h`/`l` · `e` · `a`/`A` · `o` · `r` | Step ±100 MHz · exact MHz · apply to group / all cores · reset to max · undo |
-| **Fans** | `c` / `g` · `<` / `>` | Switch CPU / GPU curve · select curve point |
+| **Fans** | `c` / `g` *(+`d`)* · `<` / `>` | Switch CPU / GPU *(+ auto-detected MID 3rd fan)* curve · select curve point |
 | | `h`/`l`/`j`/`k` (`J`/`K`) | Nudge selected point Temp / PWM (`J`/`K` ±5%) |
-| | `e` / `p` · `+` / `-` · `i` | Exact Temp / PWM (or %) · add/remove point · toggle grid guides |
-| | `m` · `s` · `o` · `w` · `r` | Presets modal · save `.fc` curve · custom on/off · write to EC · revert |
+| | `e` / `p` · `+` / `-` · `v` · `f` · `i` | Exact Temp / PWM (or %) · add/remove point · whole-curve mode · safety floor · grid guides |
+| | `m` · `s` · `o` · `w` · `r` | Presets modal (`b` fetch BIOS EC) · save `.fc` curve · custom on/off · write to EC · revert |
 | **Snapshots & Curves** | `f` · `Enter` · `e` | Toggle Snapshots / Saved Fan Curves list · apply · focus right-hand editor |
 | | `s`/`n` · `uu` · `r` · `c` · `dd` | Save from live · overwrite keeping note · rename · edit note · delete |
 | | `x` · `f` · `a` · `c` · `o` | *(In editor)* skip field · capture live · copy fan curve to both · snapshot Core Limits · open `.fc` in `2 Fans` |
@@ -273,7 +273,7 @@ ctron --fan cpu on                 # enable custom curve on CPU fan (or: stock/s
 ctron --hz 165                     # switch refresh rate (or: max)
 ctron --battery 80                 # 20..100 % charge ceiling
 ctron --battery-oneshot            # charge to 100 % once
-ctron --kbd med --aura static ffa500
+ctron --kbd med --aura static ffa500 --aura-power 1,1,0
 
 # Modes, snapshots & saved fan curves
 ctron --mode turbo                 # apply a shortcut bundle from modes.ini
@@ -385,8 +385,9 @@ Hardware (key = value pairs, same as mode steps):
   --daeboard-stop     ask the daemon to quit
   --daeboard-reload   recompile ~/.config/ctron/daeboard.binds
   --aura <effect> [color|hex]
-  --fan stock|silent|cool|full|on|off|cpu on|cpu off|gpu on|gpu off|<curve>
-  --fan-curve cpu|gpu <temps> <pwms>
+  --aura-power <on|off|awake|b,a,s>  TUF keyboard boot/awake/sleep LEDs
+  --fan stock|silent|cool|full|on|off|cpu|gpu|mid on|off|<curve>
+  --fan-curve cpu|gpu|mid <temps> <pwms>
   --fan-write             write in-memory curve to the EC
   --dry-run               validate flags/mode/snapshot without writing
 
@@ -555,7 +556,7 @@ scripts/            live & offline PTY TUI smoke harness, completion/security/co
 ```bash
 make                  # zero-warning build (-Wall -Wextra)
 make test             # 6 unit & end-to-end mock-sysfs test suites (no hardware needed)
-make tuitest-offline  # hermetic offline TUI PTY smoke test (19 flows / 95 checks, mock sysfs)
+make tuitest-offline  # hermetic offline TUI PTY smoke test (19 flows / 107 checks, mock sysfs)
 make tuitest          # live-machine TUI PTY smoke test
 make comptest         # bash, zsh & fish completion regression suite
 make check-version            # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG
@@ -580,8 +581,6 @@ Active engineering work is tracked in [NEXT.md](NEXT.md) and [REVIEW.md](REVIEW.
 - UI language table (EN/TR)
 - Polkit helper (`SECURITY.md` Phase 3)
 - Per-key keyboard color *(target TUF keyboards are single-zone)*
-- Replaying non-static AURA effects in snapshots *(asusd does not document mode IDs beyond `static`)*
-- AURA boot/sleep LED power states
 - `daeboard` daemon-side work *(tracked in the `daeboard` repository)*
 
 ---

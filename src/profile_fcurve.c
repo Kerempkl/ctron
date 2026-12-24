@@ -75,8 +75,10 @@ void fcurve_meta_init(fcurve_meta_t *m)
     memset(m, 0, sizeof(*m));
     m->cpu_on = -1;
     m->gpu_on = -1;
+    m->mid_on = -1;
     fan_default(&m->cpu);
     fan_default(&m->gpu);
+    fan_default(&m->mid);
 }
 
 void fcurve_meta_from_hw(const hw_state_t *hw, fcurve_meta_t *m)
@@ -86,15 +88,23 @@ void fcurve_meta_from_hw(const hw_state_t *hw, fcurve_meta_t *m)
     fan_to_hw8(&hw->fan_gpu, &m->gpu);
     m->has_cpu = true;
     m->has_gpu = true;
-    /* When saving a named fan curve while both fans sit in factory auto,
-     * mark both sides enabled so applying or selecting the curve activates
-     * the saved points instead of leaving custom mode off. */
-    if (hw->fan_cpu_on || hw->fan_gpu_on) {
+    if (hw->has_fan_mid) {
+        fan_to_hw8(&hw->fan_mid, &m->mid);
+        m->has_mid = true;
+    }
+    /* When saving a named fan curve while all fans sit in factory auto,
+     * mark every present side enabled so applying or selecting the curve
+     * activates the saved points instead of leaving custom mode off. */
+    if (hw->fan_cpu_on || hw->fan_gpu_on || (hw->has_fan_mid && hw->fan_mid_on)) {
         m->cpu_on = hw->fan_cpu_on ? 1 : 0;
         m->gpu_on = hw->fan_gpu_on ? 1 : 0;
+        if (hw->has_fan_mid)
+            m->mid_on = hw->fan_mid_on ? 1 : 0;
     } else {
         m->cpu_on = 1;
         m->gpu_on = 1;
+        if (hw->has_fan_mid)
+            m->mid_on = 1;
     }
 }
 
@@ -141,6 +151,15 @@ int fcurve_save(const char *name, const fcurve_meta_t *m)
         fan_to_hw8(&m->gpu, &g8);
         fan_to_csv(&g8, t, sizeof(t), p, sizeof(p));
         fprintf(f, "fan-curve gpu = %s %s\n", t, p);
+    }
+    if (m->mid_on >= 0)
+        fprintf(f, "fan_mid = %d\n", m->mid_on ? 1 : 0);
+    if (m->has_mid && m->mid_on != 0) {
+        fan_curve_t m8;
+        char t[96], p[96];
+        fan_to_hw8(&m->mid, &m8);
+        fan_to_csv(&m8, t, sizeof(t), p, sizeof(p));
+        fprintf(f, "fan-curve mid = %s %s\n", t, p);
     }
 
     if (ut_atomic_commit(f, tmp, path) != 0)
@@ -201,6 +220,11 @@ int fcurve_parse(const char *name, fcurve_meta_t *m)
                 m->has_gpu = true;
                 if (m->gpu_on < 0)
                     m->gpu_on = 1;
+            } else if (ut_ascii_ieq(which, "mid")) {
+                fan_to_hw8(&fc, &m->mid);
+                m->has_mid = true;
+                if (m->mid_on < 0)
+                    m->mid_on = 1;
             }
         } else {
             char *eq = strchr(s, '=');
@@ -213,6 +237,8 @@ int fcurve_parse(const char *name, fcurve_meta_t *m)
                 m->cpu_on = atoi(val) ? 1 : 0;
             else if (ut_ascii_ieq(key, "fan_gpu"))
                 m->gpu_on = atoi(val) ? 1 : 0;
+            else if (ut_ascii_ieq(key, "fan_mid"))
+                m->mid_on = atoi(val) ? 1 : 0;
         }
     }
     fclose(f);
@@ -229,8 +255,9 @@ int fcurve_apply(const char *name, hw_state_t *hw, char *err, size_t errn)
             snprintf(err, errn, "no such fan curve");
         return -1;
     }
-    if (m.cpu_on < 0 && !m.has_cpu && m.gpu_on < 0 && !m.has_gpu) {
-        ut_log("fan curve '%s': empty (both fans skipped)", name);
+    if (m.cpu_on < 0 && !m.has_cpu && m.gpu_on < 0 && !m.has_gpu &&
+        (!hw->has_fan_mid || (m.mid_on < 0 && !m.has_mid))) {
+        ut_log("fan curve '%s': empty (all fans skipped)", name);
         return 0;
     }
     if (m.has_cpu)
@@ -246,6 +273,15 @@ int fcurve_apply(const char *name, hw_state_t *hw, char *err, size_t errn)
         hw->fan_gpu_on = (m.gpu_on != 0);
     else if (m.has_gpu)
         hw->fan_gpu_on = true;
+
+    if (hw->has_fan_mid) {
+        if (m.has_mid)
+            hw->fan_mid = m.mid;
+        if (m.mid_on >= 0)
+            hw->fan_mid_on = (m.mid_on != 0);
+        else if (m.has_mid)
+            hw->fan_mid_on = true;
+    }
 
     hw->fan_staged = true;
     if (ctrl_fan_write(hw) != 0) {
@@ -281,6 +317,13 @@ int fcurve_dry_run(const char *name, FILE *out, char *err, size_t errn)
             char t[96], p[96];
             fan_to_csv(&m.gpu, t, sizeof(t), p, sizeof(p));
             fprintf(out, "dry-run: fan-curve gpu = %s %s\n", t, p);
+        }
+        if (m.mid_on >= 0)
+            fprintf(out, "dry-run: fan_mid = %s\n", m.mid_on ? "on" : "off");
+        if (m.has_mid && m.mid_on != 0) {
+            char t[96], p[96];
+            fan_to_csv(&m.mid, t, sizeof(t), p, sizeof(p));
+            fprintf(out, "dry-run: fan-curve mid = %s %s\n", t, p);
         }
         fprintf(out, "dry-run: fan-write\n");
     }
@@ -360,7 +403,19 @@ void fcurve_summary(const fcurve_meta_t *m, char *out, size_t n)
                  fan_pwm_to_pct(m->gpu.pwm[0]),
                  fan_pwm_to_pct(m->gpu.pwm[m->gpu.n - 1]));
 
-    snprintf(out, n, "%s%s · %s", head, cs, gs);
+    if (m->mid_on >= 0 || m->has_mid) {
+        char ms[48];
+        if (m->mid_on == 0)
+            snprintf(ms, sizeof(ms), "mid auto");
+        else
+            snprintf(ms, sizeof(ms), "mid %d-%d° (%d-%d%%)",
+                     m->mid.temp_c[0], m->mid.temp_c[m->mid.n - 1],
+                     fan_pwm_to_pct(m->mid.pwm[0]),
+                     fan_pwm_to_pct(m->mid.pwm[m->mid.n - 1]));
+        snprintf(out, n, "%s%s · %s · %s", head, cs, gs, ms);
+    } else {
+        snprintf(out, n, "%s%s · %s", head, cs, gs);
+    }
 }
 
 static int fcurve_diff_collect(const hw_state_t *hw, const fcurve_meta_t *m,
@@ -399,6 +454,17 @@ static int fcurve_diff_collect(const hw_state_t *hw, const fcurve_meta_t *m,
         fan_to_hw8(&m->gpu, &m_gpu);
         if (!fan_curves_equal(&m_gpu, &lv_gpu))
             FC_ADD("curve-gpu");
+    }
+    if (hw->has_fan_mid) {
+        fan_curve_t lv_mid, m_mid;
+        fan_to_hw8(&hw->fan_mid, &lv_mid);
+        if (m->mid_on >= 0 && m->mid_on != (int)hw->fan_mid_on)
+            FC_ADD("fan-mid");
+        if (m->has_mid && m->mid_on != 0) {
+            fan_to_hw8(&m->mid, &m_mid);
+            if (!fan_curves_equal(&m_mid, &lv_mid))
+                FC_ADD("curve-mid");
+        }
     }
 
 #undef FC_ADD

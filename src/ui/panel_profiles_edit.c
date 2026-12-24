@@ -14,18 +14,26 @@
 
 /* ---- saved fan curve matching & selection for snapshots ----------------- */
 
+static const char *snap_side_name(int side)
+{
+    return side == 2 ? "MID" : (side == 1 ? "GPU" : "CPU");
+}
+
 /* Check if an 8-point curve matches a saved fan curve or OEM reference.
  * Returns >= 0 saved curve index, -2..-4 for Quiet/Balanced/Perf ref, -1 none. */
-int pp_identify_curve_source(const fan_curve_t *fc8, bool gpu,
-                                 char *tag, size_t tagn)
+int pp_identify_curve_source(const fan_curve_t *fc8, int side,
+                             char *tag, size_t tagn)
 {
     if (tag && tagn)
         tag[0] = '\0';
     for (int i = 0; i < g_ui.fc_n; i++) {
         if (!pp_fc_ok[i])
             continue;
-        bool has = gpu ? pp_fc_meta[i].has_gpu : pp_fc_meta[i].has_cpu;
-        const fan_curve_t *cand = gpu ? &pp_fc_meta[i].gpu : &pp_fc_meta[i].cpu;
+        bool has = side == 2 ? pp_fc_meta[i].has_mid
+                 : side == 1 ? pp_fc_meta[i].has_gpu : pp_fc_meta[i].has_cpu;
+        const fan_curve_t *cand = side == 2 ? &pp_fc_meta[i].mid
+                                : side == 1 ? &pp_fc_meta[i].gpu
+                                            : &pp_fc_meta[i].cpu;
         if (has && fan_curves_equal(fc8, cand)) {
             if (tag && tagn)
                 snprintf(tag, tagn, "[%s]", g_ui.fcurves[i]);
@@ -33,9 +41,12 @@ int pp_identify_curve_source(const fan_curve_t *fc8, bool gpu,
         }
     }
     for (int p = 0; p < 3; p++) {
-        fan_curve_t ref_c, ref_g;
-        if (fan_preset_builtin((fan_preset_t)p, &ref_c, &ref_g) == 0 &&
-            fan_curves_equal(fc8, gpu ? &ref_g : &ref_c)) {
+        fan_curve_t ref_c, ref_g, ref_m;
+        bool ok = (side == 2)
+                      ? (fan_preset_builtin_mid((fan_preset_t)p, &ref_m) == 0)
+                      : (fan_preset_builtin((fan_preset_t)p, &ref_c, &ref_g) == 0);
+        const fan_curve_t *ref = side == 2 ? &ref_m : (side == 1 ? &ref_g : &ref_c);
+        if (ok && fan_curves_equal(fc8, ref)) {
             if (tag && tagn)
                 snprintf(tag, tagn, "[%s ref]", fan_preset_name((fan_preset_t)p));
             return -2 - p;
@@ -59,9 +70,9 @@ static int find_fcurve_by_name(const char *query)
 }
 
 static void apply_fcurve_to_snap_side(profile_meta_t *m, const fcurve_meta_t *fm,
-                                      bool gpu)
+                                      int side)
 {
-    if (!gpu) {
+    if (side == 0) {
         if (fm->cpu_on == 0 && !fm->has_cpu) {
             m->fan_cpu_on = 0;
             m->fan_cpu_t[0] = m->fan_cpu_p[0] = '\0';
@@ -70,7 +81,7 @@ static void apply_fcurve_to_snap_side(profile_meta_t *m, const fcurve_meta_t *fm
             fan_to_csv(&fm->cpu, m->fan_cpu_t, sizeof(m->fan_cpu_t),
                        m->fan_cpu_p, sizeof(m->fan_cpu_p));
         }
-    } else {
+    } else if (side == 1) {
         if (fm->gpu_on == 0 && !fm->has_gpu) {
             m->fan_gpu_on = 0;
             m->fan_gpu_t[0] = m->fan_gpu_p[0] = '\0';
@@ -79,16 +90,25 @@ static void apply_fcurve_to_snap_side(profile_meta_t *m, const fcurve_meta_t *fm
             fan_to_csv(&fm->gpu, m->fan_gpu_t, sizeof(m->fan_gpu_t),
                        m->fan_gpu_p, sizeof(m->fan_gpu_p));
         }
+    } else {
+        if (fm->mid_on == 0 && !fm->has_mid) {
+            m->fan_mid_on = 0;
+            m->fan_mid_t[0] = m->fan_mid_p[0] = '\0';
+        } else if (fm->has_mid) {
+            m->fan_mid_on = fm->mid_on == 0 ? 0 : 1;
+            fan_to_csv(&fm->mid, m->fan_mid_t, sizeof(m->fan_mid_t),
+                       m->fan_mid_p, sizeof(m->fan_mid_p));
+        }
     }
 }
 
-/* Step SF_FAN_CPU / SF_FAN_GPU through:
+/* Step SF_FAN_CPU / SF_FAN_GPU / SF_FAN_MID through:
  *   0: off (factory auto)
  *   1..K: every saved fan curve carrying this fan
  *   K+1..K+3: Quiet / Balanced / Performance factory reference
  *   last (optional): live EC curve when distinct from all above */
 static void step_snap_fan_field(profile_meta_t *m, const hw_state_t *hw,
-                                bool gpu, int dir)
+                                int side, int dir)
 {
     enum { MAX_CHOICES = MAX_FCURVES + 6 };
     struct {
@@ -106,27 +126,33 @@ static void step_snap_fan_field(profile_meta_t *m, const hw_state_t *hw,
     for (int i = 0; i < g_ui.fc_n && nch < MAX_CHOICES - 4; i++) {
         if (!pp_fc_ok[i])
             continue;
-        bool has = gpu ? pp_fc_meta[i].has_gpu : pp_fc_meta[i].has_cpu;
+        bool has = side == 2 ? pp_fc_meta[i].has_mid
+                 : side == 1 ? pp_fc_meta[i].has_gpu : pp_fc_meta[i].has_cpu;
         if (!has)
             continue;
         ch[nch].kind = 1;
         ch[nch].arg = i;
-        ch[nch].fc8 = gpu ? pp_fc_meta[i].gpu : pp_fc_meta[i].cpu;
+        ch[nch].fc8 = side == 2 ? pp_fc_meta[i].mid
+                    : side == 1 ? pp_fc_meta[i].gpu : pp_fc_meta[i].cpu;
         nch++;
     }
 
     for (int p = 0; p < 3 && nch < MAX_CHOICES - 1; p++) {
-        fan_curve_t rc, rg;
-        if (fan_preset_builtin((fan_preset_t)p, &rc, &rg) == 0) {
+        fan_curve_t rc, rg, rm;
+        bool ok = (side == 2)
+                      ? (fan_preset_builtin_mid((fan_preset_t)p, &rm) == 0)
+                      : (fan_preset_builtin((fan_preset_t)p, &rc, &rg) == 0);
+        if (ok) {
             ch[nch].kind = 2;
             ch[nch].arg = p;
-            ch[nch].fc8 = gpu ? rg : rc;
+            ch[nch].fc8 = side == 2 ? rm : (side == 1 ? rg : rc);
             nch++;
         }
     }
 
     fan_curve_t live8;
-    fan_to_hw8(gpu ? &hw->fan_gpu : &hw->fan_cpu, &live8);
+    fan_to_hw8(side == 2 ? &hw->fan_mid : (side == 1 ? &hw->fan_gpu : &hw->fan_cpu),
+               &live8);
     bool live_dup = false;
     for (int i = 1; i < nch; i++) {
         if (fan_curves_equal(&ch[i].fc8, &live8)) {
@@ -141,9 +167,9 @@ static void step_snap_fan_field(profile_meta_t *m, const hw_state_t *hw,
         nch++;
     }
 
-    int cur_on = gpu ? m->fan_gpu_on : m->fan_cpu_on;
-    const char *ct = gpu ? m->fan_gpu_t : m->fan_cpu_t;
-    const char *cp = gpu ? m->fan_gpu_p : m->fan_cpu_p;
+    int cur_on = side == 2 ? m->fan_mid_on : (side == 1 ? m->fan_gpu_on : m->fan_cpu_on);
+    const char *ct = side == 2 ? m->fan_mid_t : (side == 1 ? m->fan_gpu_t : m->fan_cpu_t);
+    const char *cp = side == 2 ? m->fan_mid_p : (side == 1 ? m->fan_gpu_p : m->fan_cpu_p);
     fan_curve_t cur_fc, cur8;
     bool have_cur = ct[0] && cp[0] && fan_from_csv(&cur_fc, ct, cp) > 0;
     if (have_cur)
@@ -163,70 +189,86 @@ static void step_snap_fan_field(profile_meta_t *m, const hw_state_t *hw,
     int next = cur_idx < 0 ? (dir > 0 ? 1 % nch : 0)
                            : (cur_idx + dir + nch) % nch;
 
-    char *dst_t = gpu ? m->fan_gpu_t : m->fan_cpu_t;
-    char *dst_p = gpu ? m->fan_gpu_p : m->fan_cpu_p;
+    char *dst_t = side == 2 ? m->fan_mid_t : (side == 1 ? m->fan_gpu_t : m->fan_cpu_t);
+    char *dst_p = side == 2 ? m->fan_mid_p : (side == 1 ? m->fan_gpu_p : m->fan_cpu_p);
     size_t cap_t = sizeof(m->fan_cpu_t);
     size_t cap_p = sizeof(m->fan_cpu_p);
-    int *dst_on = gpu ? &m->fan_gpu_on : &m->fan_cpu_on;
+    int *dst_on = side == 2 ? &m->fan_mid_on : (side == 1 ? &m->fan_gpu_on : &m->fan_cpu_on);
 
     if (ch[next].kind == 0) {
         *dst_on = 0;
         dst_t[0] = '\0';
         dst_p[0] = '\0';
-        ut_log("snapshot %s fan: off (factory auto)", gpu ? "GPU" : "CPU");
+        ut_log("snapshot %s fan: off (factory auto)", snap_side_name(side));
     } else {
         *dst_on = 1;
         fan_to_csv(&ch[next].fc8, dst_t, cap_t, dst_p, cap_p);
         if (ch[next].kind == 1)
-            ut_log("snapshot %s fan: saved curve '%s' (press 'a' for both fans)",
-                   gpu ? "GPU" : "CPU", g_ui.fcurves[ch[next].arg]);
+            ut_log("snapshot %s fan: saved curve '%s' (press 'a' for all fans)",
+                   snap_side_name(side), g_ui.fcurves[ch[next].arg]);
         else if (ch[next].kind == 2)
             ut_log("snapshot %s fan: %s factory ref",
-                   gpu ? "GPU" : "CPU",
+                   snap_side_name(side),
                    fan_preset_name((fan_preset_t)ch[next].arg));
         else
-            ut_log("snapshot %s fan: live EC curve", gpu ? "GPU" : "CPU");
+            ut_log("snapshot %s fan: live EC curve", snap_side_name(side));
     }
 }
 
-void pp_apply_snap_fan_both(profile_meta_t *m, bool from_gpu)
+void pp_apply_snap_fan_both(profile_meta_t *m, int from_side)
 {
-    const char *ct = from_gpu ? m->fan_gpu_t : m->fan_cpu_t;
-    const char *cp = from_gpu ? m->fan_gpu_p : m->fan_cpu_p;
-    int on = from_gpu ? m->fan_gpu_on : m->fan_cpu_on;
+    bool do_mid = g_ui.hw->has_fan_mid || !pp_field_is_omitted(m, SF_FAN_MID);
+    const char *ct = from_side == 2 ? m->fan_mid_t
+                   : from_side == 1 ? m->fan_gpu_t : m->fan_cpu_t;
+    const char *cp = from_side == 2 ? m->fan_mid_p
+                   : from_side == 1 ? m->fan_gpu_p : m->fan_cpu_p;
+    int on = from_side == 2 ? m->fan_mid_on
+           : from_side == 1 ? m->fan_gpu_on : m->fan_cpu_on;
     if (on == 0) {
         m->fan_cpu_on = m->fan_gpu_on = 0;
         m->fan_cpu_t[0] = m->fan_cpu_p[0] = '\0';
         m->fan_gpu_t[0] = m->fan_gpu_p[0] = '\0';
+        if (do_mid) {
+            m->fan_mid_on = 0;
+            m->fan_mid_t[0] = m->fan_mid_p[0] = '\0';
+        }
         g_ui.prof_edit_dirty = true;
-        ut_log("snapshot editor: set both CPU & GPU fans to factory auto (off)");
+        ut_log("snapshot editor: set %s fans to factory auto (off)",
+               do_mid ? "CPU, GPU & MID" : "both CPU & GPU");
         return;
     }
     fan_curve_t fc, fc8;
     if (!ct[0] || !cp[0] || fan_from_csv(&fc, ct, cp) < 0)
         return;
     fan_to_hw8(&fc, &fc8);
-    int src = pp_identify_curve_source(&fc8, from_gpu, NULL, 0);
+    int src = pp_identify_curve_source(&fc8, from_side, NULL, 0);
     if (src >= 0 && src < g_ui.fc_n && pp_fc_ok[src]) {
-        apply_fcurve_to_snap_side(m, &pp_fc_meta[src], false);
-        apply_fcurve_to_snap_side(m, &pp_fc_meta[src], true);
+        apply_fcurve_to_snap_side(m, &pp_fc_meta[src], 0);
+        apply_fcurve_to_snap_side(m, &pp_fc_meta[src], 1);
+        if (do_mid && (pp_fc_meta[src].has_mid || pp_fc_meta[src].mid_on >= 0))
+            apply_fcurve_to_snap_side(m, &pp_fc_meta[src], 2);
         g_ui.prof_edit_dirty = true;
-        ut_log("snapshot editor: applied saved curve '%s' to CPU & GPU",
-               g_ui.fcurves[src]);
+        ut_log("snapshot editor: applied saved curve '%s' to %s",
+               g_ui.fcurves[src], do_mid ? "CPU, GPU & MID" : "CPU & GPU");
         return;
     }
     if (src <= -2 && src >= -4) {
         fan_preset_t p = (fan_preset_t)(-2 - src);
-        fan_curve_t rc, rg;
+        fan_curve_t rc, rg, rm;
         if (fan_preset_builtin(p, &rc, &rg) == 0) {
             m->fan_cpu_on = m->fan_gpu_on = 1;
             fan_to_csv(&rc, m->fan_cpu_t, sizeof(m->fan_cpu_t),
                        m->fan_cpu_p, sizeof(m->fan_cpu_p));
             fan_to_csv(&rg, m->fan_gpu_t, sizeof(m->fan_gpu_t),
                        m->fan_gpu_p, sizeof(m->fan_gpu_p));
+            if (do_mid && fan_preset_builtin_mid(p, &rm) == 0) {
+                m->fan_mid_on = 1;
+                fan_to_csv(&rm, m->fan_mid_t, sizeof(m->fan_mid_t),
+                           m->fan_mid_p, sizeof(m->fan_mid_p));
+            }
             g_ui.prof_edit_dirty = true;
-            ut_log("snapshot editor: applied %s ref to CPU & GPU",
-                   fan_preset_name(p));
+            ut_log("snapshot editor: applied %s ref to %s",
+                   fan_preset_name(p), do_mid ? "CPU, GPU & MID" : "CPU & GPU");
             return;
         }
     }
@@ -235,8 +277,14 @@ void pp_apply_snap_fan_both(profile_meta_t *m, bool from_gpu)
                m->fan_cpu_p, sizeof(m->fan_cpu_p));
     fan_to_csv(&fc8, m->fan_gpu_t, sizeof(m->fan_gpu_t),
                m->fan_gpu_p, sizeof(m->fan_gpu_p));
+    if (do_mid) {
+        m->fan_mid_on = 1;
+        fan_to_csv(&fc8, m->fan_mid_t, sizeof(m->fan_mid_t),
+                   m->fan_mid_p, sizeof(m->fan_mid_p));
+    }
     g_ui.prof_edit_dirty = true;
-    ut_log("snapshot editor: copied curve to both CPU & GPU");
+    ut_log("snapshot editor: copied curve to %s",
+           do_mid ? "CPU, GPU & MID" : "both CPU & GPU");
 }
 
 
@@ -320,6 +368,16 @@ static void seed_field_from_live(profile_meta_t *m, const hw_state_t *hw, int f)
         snprintf(m->fan_gpu_t, sizeof(m->fan_gpu_t), "%s", live.fan_gpu_t);
         snprintf(m->fan_gpu_p, sizeof(m->fan_gpu_p), "%s", live.fan_gpu_p);
         break;
+    case SF_FAN_MID:
+        m->fan_mid_on = live.fan_mid_on >= 0 ? live.fan_mid_on : 0;
+        if (live.fan_mid_t[0]) {
+            snprintf(m->fan_mid_t, sizeof(m->fan_mid_t), "%s", live.fan_mid_t);
+            snprintf(m->fan_mid_p, sizeof(m->fan_mid_p), "%s", live.fan_mid_p);
+        } else {
+            fan_to_csv(&hw->fan_mid, m->fan_mid_t, sizeof(m->fan_mid_t),
+                       m->fan_mid_p, sizeof(m->fan_mid_p));
+        }
+        break;
     default:
         break;
     }
@@ -347,6 +405,7 @@ void pp_toggle_skip_field(profile_meta_t *m, const hw_state_t *hw, int f)
         case SF_AURA:      m->aura[0] = '\0'; break;
         case SF_FAN_CPU:   m->fan_cpu_on = -1; m->fan_cpu_t[0] = m->fan_cpu_p[0] = '\0'; break;
         case SF_FAN_GPU:   m->fan_gpu_on = -1; m->fan_gpu_t[0] = m->fan_gpu_p[0] = '\0'; break;
+        case SF_FAN_MID:   m->fan_mid_on = -1; m->fan_mid_t[0] = m->fan_mid_p[0] = '\0'; break;
         default: break;
         }
     }
@@ -367,7 +426,8 @@ static int cycle_str_list(const char *cur, const char *const *opts, int n, int d
 
 void pp_step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir)
 {
-    if (f != SF_FAN_CPU && f != SF_FAN_GPU && pp_field_is_omitted(m, f)) {
+    if (f != SF_FAN_CPU && f != SF_FAN_GPU && f != SF_FAN_MID &&
+        pp_field_is_omitted(m, f)) {
         seed_field_from_live(m, hw, f);
         g_ui.prof_edit_dirty = true;
     }
@@ -500,10 +560,13 @@ void pp_step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir)
         break;
     }
     case SF_FAN_CPU:
-        step_snap_fan_field(m, hw, false, dir);
+        step_snap_fan_field(m, hw, 0, dir);
         break;
     case SF_FAN_GPU:
-        step_snap_fan_field(m, hw, true, dir);
+        step_snap_fan_field(m, hw, 1, dir);
+        break;
+    case SF_FAN_MID:
+        step_snap_fan_field(m, hw, 2, dir);
         break;
     default:
         break;
@@ -535,23 +598,32 @@ void pp_capture_live_curve(profile_meta_t *m, const hw_state_t *hw, int f)
                m->grp_n, m->core_n);
         return;
     }
-    fan_curve_t c8, g8;
+    fan_curve_t c8, g8, m8;
     fan_to_hw8(&hw->fan_cpu, &c8);
     fan_to_hw8(&hw->fan_gpu, &g8);
-    if (f == SF_FAN_CPU || f != SF_FAN_GPU) {
+    fan_to_hw8(&hw->fan_mid, &m8);
+    bool is_fan = (f == SF_FAN_CPU || f == SF_FAN_GPU || f == SF_FAN_MID);
+    if (f == SF_FAN_CPU || !is_fan) {
         fan_to_csv(&c8, m->fan_cpu_t, sizeof(m->fan_cpu_t),
                    m->fan_cpu_p, sizeof(m->fan_cpu_p));
         m->fan_cpu_on = hw->fan_cpu_on ? 1 : 0;
     }
-    if (f == SF_FAN_GPU || f != SF_FAN_CPU) {
+    if (f == SF_FAN_GPU || !is_fan) {
         fan_to_csv(&g8, m->fan_gpu_t, sizeof(m->fan_gpu_t),
                    m->fan_gpu_p, sizeof(m->fan_gpu_p));
         m->fan_gpu_on = hw->fan_gpu_on ? 1 : 0;
+    }
+    if (f == SF_FAN_MID || (!is_fan && hw->has_fan_mid)) {
+        fan_to_csv(&m8, m->fan_mid_t, sizeof(m->fan_mid_t),
+                   m->fan_mid_p, sizeof(m->fan_mid_p));
+        m->fan_mid_on = hw->fan_mid_on ? 1 : 0;
     }
     g_ui.prof_edit_dirty = true;
     ut_log("snapshot editor: captured live %s curve",
            f == SF_FAN_CPU ? "CPU fan"
          : f == SF_FAN_GPU ? "GPU fan"
+         : f == SF_FAN_MID ? "MID fan"
+         : hw->has_fan_mid ? "CPU, GPU & MID fan"
                            : "CPU & GPU fan");
 }
 
@@ -622,17 +694,18 @@ void pp_start_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
                  m->aura[0] ? m->aura : "static 00ffff");
         break;
     case SF_FAN_CPU:
-    case SF_FAN_GPU: {
-        bool gpu = (f == SF_FAN_GPU);
-        int on = gpu ? m->fan_gpu_on : m->fan_cpu_on;
-        const char *ct = gpu ? m->fan_gpu_t : m->fan_cpu_t;
-        const char *cp = gpu ? m->fan_gpu_p : m->fan_cpu_p;
+    case SF_FAN_GPU:
+    case SF_FAN_MID: {
+        int side = f == SF_FAN_MID ? 2 : (f == SF_FAN_GPU ? 1 : 0);
+        int on = side == 2 ? m->fan_mid_on : (side == 1 ? m->fan_gpu_on : m->fan_cpu_on);
+        const char *ct = side == 2 ? m->fan_mid_t : (side == 1 ? m->fan_gpu_t : m->fan_cpu_t);
+        const char *cp = side == 2 ? m->fan_mid_p : (side == 1 ? m->fan_gpu_p : m->fan_cpu_p);
         fan_curve_t fc, fc8;
         if (on == 0) {
             snprintf(seed, sizeof(seed), "off");
         } else if (ct[0] && cp[0] && fan_from_csv(&fc, ct, cp) > 0) {
             fan_to_hw8(&fc, &fc8);
-            int src = pp_identify_curve_source(&fc8, gpu, NULL, 0);
+            int src = pp_identify_curve_source(&fc8, side, NULL, 0);
             if (src >= 0 && src < g_ui.fc_n)
                 snprintf(seed, sizeof(seed), "%s", g_ui.fcurves[src]);
             else if (src <= -2 && src >= -4)
@@ -808,11 +881,12 @@ void pp_commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
         break;
     }
     case SF_FAN_CPU:
-    case SF_FAN_GPU: {
-        bool gpu = (f == SF_FAN_GPU);
-        char *dst_t = gpu ? m->fan_gpu_t : m->fan_cpu_t;
-        char *dst_p = gpu ? m->fan_gpu_p : m->fan_cpu_p;
-        int *dst_on = gpu ? &m->fan_gpu_on : &m->fan_cpu_on;
+    case SF_FAN_GPU:
+    case SF_FAN_MID: {
+        int side = f == SF_FAN_MID ? 2 : (f == SF_FAN_GPU ? 1 : 0);
+        char *dst_t = side == 2 ? m->fan_mid_t : (side == 1 ? m->fan_gpu_t : m->fan_cpu_t);
+        char *dst_p = side == 2 ? m->fan_mid_p : (side == 1 ? m->fan_gpu_p : m->fan_cpu_p);
+        int *dst_on = side == 2 ? &m->fan_mid_on : (side == 1 ? &m->fan_gpu_on : &m->fan_cpu_on);
 
         if (ut_ascii_ieq(s, "off") || ut_ascii_ieq(s, "auto") ||
             ut_ascii_ieq(s, "stock")) {
@@ -823,18 +897,22 @@ void pp_commit_exact_edit(profile_meta_t *m, const hw_state_t *hw, int f)
         }
         int fci = find_fcurve_by_name(s);
         if (fci >= 0 && pp_fc_ok[fci]) {
-            apply_fcurve_to_snap_side(m, &pp_fc_meta[fci], gpu);
+            apply_fcurve_to_snap_side(m, &pp_fc_meta[fci], side);
             g_ui.prof_edit_dirty = true;
             ut_log("snapshot %s fan: saved curve '%s'",
-                   gpu ? "GPU" : "CPU", g_ui.fcurves[fci]);
+                   snap_side_name(side), g_ui.fcurves[fci]);
             break;
         }
         int pr = hw_profile_from_name(s);
         if (pr >= 0) {
-            fan_curve_t rc, rg;
-            if (fan_preset_builtin((fan_preset_t)pr, &rc, &rg) == 0) {
+            fan_curve_t rc, rg, rm;
+            bool ok = (side == 2)
+                          ? (fan_preset_builtin_mid((fan_preset_t)pr, &rm) == 0)
+                          : (fan_preset_builtin((fan_preset_t)pr, &rc, &rg) == 0);
+            if (ok) {
                 *dst_on = 1;
-                fan_to_csv(gpu ? &rg : &rc, dst_t, 64, dst_p, 64);
+                fan_to_csv(side == 2 ? &rm : (side == 1 ? &rg : &rc),
+                           dst_t, 64, dst_p, 64);
                 g_ui.prof_edit_dirty = true;
                 break;
             }

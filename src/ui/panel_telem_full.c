@@ -221,6 +221,14 @@ static const chartdef_t CD_THERMAL[] = {
     { "acpi tz", U_TEMP, TS_ACPI_TEMP, "platform ACPI thermal zone (acpitz)",
       ZN_TEMP, -1, NULL },
 };
+static const chartdef_t CD_THERMAL_3FAN[] = {
+    { "cpu fan", U_RPM, TS_FAN_CPU, "CPU / GPU fan speeds (rpm)",
+      ZN_NONE, TS_FAN_GPU, "gpu fan" },
+    { "mid fan", U_RPM, TS_FAN_MID, "Middle / chassis fan speed (rpm)",
+      ZN_NONE, -1, NULL },
+    { "acpi tz", U_TEMP, TS_ACPI_TEMP, "platform ACPI thermal zone (acpitz)",
+      ZN_TEMP, -1, NULL },
+};
 static const chartdef_t CD_POWER[] = {
     { "draw", U_W, TS_BAT_MW, "battery power flow (discharge watts)",
       ZN_NONE, -1, NULL },
@@ -423,9 +431,17 @@ static void sec_cpu(struct ncplane *n, const rect_t *r)
     pt_fmt_int(fg, sizeof fg, "", hw->rpm_gpu);
     if (hw->cpu_vdd_mv > 0)
         snprintf(vc, sizeof vc, " · %.3f V", hw->cpu_vdd_mv / 1000.0);
-    snprintf(line, sizeof line,
-             " fan %s/%s rpm · %s · EPP %s%s%s",
-             fc, fg, topo, hw_epp_name(hw->epp), vc, cc);
+    if (hw->has_fan_mid_rpm || hw->rpm_mid >= 0) {
+        char fm[16];
+        pt_fmt_int(fm, sizeof fm, "", hw->rpm_mid);
+        snprintf(line, sizeof line,
+                 " fan %s/%s/%s rpm · %s · EPP %s%s%s",
+                 fc, fg, fm, topo, hw_epp_name(hw->epp), vc, cc);
+    } else {
+        snprintf(line, sizeof line,
+                 " fan %s/%s rpm · %s · EPP %s%s%s",
+                 fc, fg, topo, hw_epp_name(hw->epp), vc, cc);
+    }
     const char *info[1] = { line };
     grid_rows(n, r, CD_CPU, CD_COUNT(CD_CPU), info, 1);
 }
@@ -650,6 +666,9 @@ static void sec_thermal(struct ncplane *n, const rect_t *r)
     int len = snprintf(line, sizeof line, " curves cpu %s · gpu %s",
                        hw->fan_cpu_on ? "on" : "off",
                        hw->fan_gpu_on ? "on" : "off");
+    if (hw->has_fan_mid && len > 0 && (size_t)len < sizeof line)
+        len += snprintf(line + len, sizeof line - (size_t)len,
+                        " · mid %s", hw->fan_mid_on ? "on" : "off");
     if (hw->cpu_temp > 0 && len > 0 && (size_t)len < sizeof line)
         len += snprintf(line + len, sizeof line - (size_t)len,
                         " · CPU %d°", hw->cpu_temp);
@@ -662,9 +681,14 @@ static void sec_thermal(struct ncplane *n, const rect_t *r)
     if (hw->fan_staged && len > 0 && (size_t)len < sizeof line)
         snprintf(line + len, sizeof line - (size_t)len, " · staged");
     const char *info[1] = { line };
-    int ncd = (hw->acpi_temp_mc > 0 || telem_count(TS_ACPI_TEMP) > 0)
-                  ? CD_COUNT(CD_THERMAL) : 1;
-    grid_rows(n, r, CD_THERMAL, ncd, info, 1);
+    bool has_acpi = (hw->acpi_temp_mc > 0 || telem_count(TS_ACPI_TEMP) > 0);
+    if (hw->has_fan_mid_rpm || telem_count(TS_FAN_MID) > 0) {
+        int ncd = has_acpi ? CD_COUNT(CD_THERMAL_3FAN) : 2;
+        grid_rows(n, r, CD_THERMAL_3FAN, ncd, info, 1);
+    } else {
+        int ncd = has_acpi ? CD_COUNT(CD_THERMAL) : 1;
+        grid_rows(n, r, CD_THERMAL, ncd, info, 1);
+    }
 }
 
 static void sec_power(struct ncplane *n, const rect_t *r)
@@ -1041,6 +1065,7 @@ void telem_poll(hw_state_t *hw, long now_ms)
     telem_push(TS_IGPU_MW, hw_apu_ppt_mw(hw));
     telem_push(TS_FAN_CPU, hw->rpm_cpu);
     telem_push(TS_FAN_GPU, hw->rpm_gpu);
+    telem_push(TS_FAN_MID, hw->rpm_mid);
     telem_push(TS_ACPI_TEMP, hw->acpi_temp_mc > 0 ? hw->acpi_temp_mc / 1000.0 : -1);
     telem_push(TS_MEM_USED, hw->mem_used_mb);
     telem_push(TS_DISK_RD, rd_bs);

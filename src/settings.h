@@ -21,6 +21,7 @@ typedef struct {
     int write_pref;    /* enum above */
     int theme;         /* palette index, 0..4 */
     bool gpu_temp;     /* query nvidia-smi */
+    bool fan_safety_floor; /* enforce >70 °C thermal fan floor in 2 Fans */
     int startup_view;  /* initial TUI view, 0..4 (Power..Telemetry) */
     char startup_snapshot[SETTINGS_SNAP_MAX]; /* "" = off (default), else .ctr name */
     /* legacy layout fields kept for backward-compatible settings.ini */

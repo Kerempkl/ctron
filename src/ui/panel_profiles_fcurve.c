@@ -14,9 +14,23 @@
 
 /* ---- saved fan curve interactive editor --------------------------------- */
 
-bool pp_fc_row_is_gpu(int row)
+int pp_fc_row_side(int row)
 {
-    return row >= FCF_GPU_MODE;
+    if (row >= FCF_MID_MODE)
+        return 2;
+    if (row >= FCF_GPU_MODE)
+        return 1;
+    return 0;
+}
+
+static const char *fc_side_name(int side)
+{
+    return side == 2 ? "MID" : (side == 1 ? "GPU" : "CPU");
+}
+
+static int fc_side_pt1(int side)
+{
+    return side == 2 ? FCF_MID_PT1 : (side == 1 ? FCF_GPU_PT1 : FCF_CPU_PT1);
 }
 
 int pp_fc_row_pt(int row)
@@ -25,35 +39,44 @@ int pp_fc_row_pt(int row)
         return row - FCF_CPU_PT1;
     if (row >= FCF_GPU_PT1 && row < FCF_GPU_PT1 + FAN_POINTS)
         return row - FCF_GPU_PT1;
+    if (row >= FCF_MID_PT1 && row < FCF_MID_PT1 + FAN_POINTS)
+        return row - FCF_MID_PT1;
     return -1;
 }
 
-static void fc_ensure_side_seeded(fcurve_meta_t *fm, const hw_state_t *hw, bool gpu)
+static void fc_ensure_side_seeded(fcurve_meta_t *fm, const hw_state_t *hw, int side)
 {
-    if (!gpu) {
+    if (side == 0) {
         if (!fm->has_cpu) {
             fan_to_hw8(&hw->fan_cpu, &fm->cpu);
             fm->has_cpu = true;
         }
         if (fm->cpu_on < 0)
             fm->cpu_on = 1;
-    } else {
+    } else if (side == 1) {
         if (!fm->has_gpu) {
             fan_to_hw8(&hw->fan_gpu, &fm->gpu);
             fm->has_gpu = true;
         }
         if (fm->gpu_on < 0)
             fm->gpu_on = 1;
+    } else {
+        if (!fm->has_mid) {
+            fan_to_hw8(&hw->fan_mid, &fm->mid);
+            fm->has_mid = true;
+        }
+        if (fm->mid_on < 0)
+            fm->mid_on = 1;
     }
 }
 
 void pp_fc_toggle_skip(fcurve_meta_t *fm, const hw_state_t *hw, int row)
 {
-    bool gpu = pp_fc_row_is_gpu(row);
-    int *on = gpu ? &fm->gpu_on : &fm->cpu_on;
-    bool *has = gpu ? &fm->has_gpu : &fm->has_cpu;
+    int side = pp_fc_row_side(row);
+    int *on = side == 2 ? &fm->mid_on : (side == 1 ? &fm->gpu_on : &fm->cpu_on);
+    bool *has = side == 2 ? &fm->has_mid : (side == 1 ? &fm->has_gpu : &fm->has_cpu);
     if (*on < 0 && !*has) {
-        fc_ensure_side_seeded(fm, hw, gpu);
+        fc_ensure_side_seeded(fm, hw, side);
     } else {
         *on = -1;
         *has = false;
@@ -62,22 +85,21 @@ void pp_fc_toggle_skip(fcurve_meta_t *fm, const hw_state_t *hw, int row)
 }
 
 void pp_fc_step_row(fcurve_meta_t *fm, const hw_state_t *hw,
-                        int row, int dtemp, int dpwm)
+                    int row, int dtemp, int dpwm)
 {
-    bool gpu = pp_fc_row_is_gpu(row);
+    int side = pp_fc_row_side(row);
     int pt = pp_fc_row_pt(row);
-    fc_ensure_side_seeded(fm, hw, gpu);
+    fc_ensure_side_seeded(fm, hw, side);
+    int *on = side == 2 ? &fm->mid_on : (side == 1 ? &fm->gpu_on : &fm->cpu_on);
     if (pt < 0) {
-        int *on = gpu ? &fm->gpu_on : &fm->cpu_on;
         *on = (*on == 1) ? 0 : 1;
     } else {
-        int *on = gpu ? &fm->gpu_on : &fm->cpu_on;
         *on = 1;
-        fan_curve_t *fc = gpu ? &fm->gpu : &fm->cpu;
+        fan_curve_t *fc = side == 2 ? &fm->mid : (side == 1 ? &fm->gpu : &fm->cpu);
         fan_to_hw8(fc, fc);
         int np = fan_nudge_point(fc, pt, dtemp, dpwm);
         if (np >= 0 && np < FAN_POINTS)
-            g_ui.fc_edit_sel = (gpu ? FCF_GPU_PT1 : FCF_CPU_PT1) + np;
+            g_ui.fc_edit_sel = fc_side_pt1(side) + np;
     }
     g_ui.fc_edit_dirty = true;
 }
@@ -85,40 +107,49 @@ void pp_fc_step_row(fcurve_meta_t *fm, const hw_state_t *hw,
 void pp_fc_cycle_ref(fcurve_meta_t *fm, int row)
 {
     static int s_ref_idx;
-    bool gpu = pp_fc_row_is_gpu(row);
-    fan_curve_t rc, rg;
+    int side = pp_fc_row_side(row);
+    fan_curve_t rc, rg, rm;
     fan_preset_t p = (fan_preset_t)(s_ref_idx % 3);
     s_ref_idx = (s_ref_idx + 1) % 3;
     if (fan_preset_builtin(p, &rc, &rg) != 0)
         return;
-    if (!gpu) {
+    fan_preset_builtin_mid(p, &rm);
+    if (side == 0) {
         fm->cpu = rc;
         fm->has_cpu = true;
         fm->cpu_on = 1;
-    } else {
+    } else if (side == 1) {
         fm->gpu = rg;
         fm->has_gpu = true;
         fm->gpu_on = 1;
+    } else {
+        fm->mid = rm;
+        fm->has_mid = true;
+        fm->mid_on = 1;
     }
     g_ui.fc_edit_dirty = true;
     ut_log("fan curve editor: loaded %s factory reference into %s",
-           fan_preset_name(p), gpu ? "GPU" : "CPU");
+           fan_preset_name(p), fc_side_name(side));
 }
 
 void pp_fc_capture_live(fcurve_meta_t *fm, const hw_state_t *hw, int row)
 {
-    bool gpu = pp_fc_row_is_gpu(row);
-    if (!gpu) {
+    int side = pp_fc_row_side(row);
+    if (side == 0) {
         fan_to_hw8(&hw->fan_cpu, &fm->cpu);
         fm->has_cpu = true;
         fm->cpu_on = 1;
-    } else {
+    } else if (side == 1) {
         fan_to_hw8(&hw->fan_gpu, &fm->gpu);
         fm->has_gpu = true;
         fm->gpu_on = 1;
+    } else {
+        fan_to_hw8(&hw->fan_mid, &fm->mid);
+        fm->has_mid = true;
+        fm->mid_on = 1;
     }
     g_ui.fc_edit_dirty = true;
-    ut_log("fan curve editor: captured live %s curve", gpu ? "GPU" : "CPU");
+    ut_log("fan curve editor: captured live %s curve", fc_side_name(side));
 }
 
 void pp_fc_open_in_graph(const fcurve_meta_t *fm, const char *name)
@@ -131,9 +162,18 @@ void pp_fc_open_in_graph(const fcurve_meta_t *fm, const char *name)
         g_ui.hw->fan_gpu = fm->gpu;
     if (fm->gpu_on >= 0)
         g_ui.hw->fan_gpu_on = (fm->gpu_on != 0);
+    if (g_ui.hw->has_fan_mid) {
+        if (fm->has_mid)
+            g_ui.hw->fan_mid = fm->mid;
+        if (fm->mid_on >= 0)
+            g_ui.hw->fan_mid_on = (fm->mid_on != 0);
+    }
     g_ui.hw->fan_staged = true;
     snprintf(g_ui.fe_loaded, sizeof(g_ui.fe_loaded), "%s", name ? name : "");
-    g_ui.fe_gpu = (g_ui.prof_in_edit && pp_fc_row_is_gpu(g_ui.fc_edit_sel)) ? 1 : 0;
+    int side = g_ui.prof_in_edit ? pp_fc_row_side(g_ui.fc_edit_sel) : 0;
+    if (side == 2 && !g_ui.hw->has_fan_mid)
+        side = 0;
+    g_ui.fe_fan = side;
     ui_set_view(VIEW_FANS);
     ut_log("opened fan curve '%s' in 2 Fans graph (s saves back, w writes EC)",
            name ? name : "");
@@ -146,9 +186,9 @@ void pp_fc_start_exact_edit(fcurve_meta_t *fm, const hw_state_t *hw, int row)
         pp_fc_step_row(fm, hw, row, 0, 0);
         return;
     }
-    bool gpu = pp_fc_row_is_gpu(row);
-    fc_ensure_side_seeded(fm, hw, gpu);
-    const fan_curve_t *fc = gpu ? &fm->gpu : &fm->cpu;
+    int side = pp_fc_row_side(row);
+    fc_ensure_side_seeded(fm, hw, side);
+    const fan_curve_t *fc = side == 2 ? &fm->mid : (side == 1 ? &fm->gpu : &fm->cpu);
     char seed[32];
     snprintf(seed, sizeof(seed), "%d %d%%",
              fc->temp_c[pt], fan_pwm_to_pct(fc->pwm[pt]));
@@ -176,10 +216,10 @@ void pp_fc_commit_exact_edit(fcurve_meta_t *fm, const hw_state_t *hw, int row)
     if (pt < 0)
         return;
 
-    bool gpu = pp_fc_row_is_gpu(row);
-    fc_ensure_side_seeded(fm, hw, gpu);
-    fan_curve_t *fc = gpu ? &fm->gpu : &fm->cpu;
-    int *(on) = gpu ? &fm->gpu_on : &fm->cpu_on;
+    int side = pp_fc_row_side(row);
+    fc_ensure_side_seeded(fm, hw, side);
+    fan_curve_t *fc = side == 2 ? &fm->mid : (side == 1 ? &fm->gpu : &fm->cpu);
+    int *on = side == 2 ? &fm->mid_on : (side == 1 ? &fm->gpu_on : &fm->cpu_on);
     *on = 1;
 
     for (char *p = s; *p; p++)
@@ -200,7 +240,7 @@ void pp_fc_commit_exact_edit(fcurve_meta_t *fm, const hw_state_t *hw, int row)
     }
     int np = fan_set_point(fc, pt, temp, pwm);
     if (np >= 0 && np < FAN_POINTS)
-        g_ui.fc_edit_sel = (gpu ? FCF_GPU_PT1 : FCF_CPU_PT1) + np;
+        g_ui.fc_edit_sel = fc_side_pt1(side) + np;
     g_ui.fc_edit_dirty = true;
 }
 

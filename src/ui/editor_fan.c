@@ -21,6 +21,7 @@
 enum {
     ACT_FE_CPU = ACT_FE_BASE, /* 100 — forwarded from panel_workspace_act */
     ACT_FE_GPU,
+    ACT_FE_MID,
     ACT_FE_ADD,
     ACT_FE_DEL,
     ACT_FE_WRITE,
@@ -32,7 +33,9 @@ enum {
     ACT_FE_REVERT,
     ACT_FE_SAVE_BTN,
     ACT_FE_ALL_MODE,
-    ACT_FE_PRESET_BASE = ACT_FE_BASE + 15, /* legacy stock/silent/cool/full */
+    ACT_FE_SAFE_MODE,
+    ACT_FE_READ_EC,
+    ACT_FE_PRESET_BASE = ACT_FE_BASE + 20, /* legacy stock/silent/cool/full */
     ACT_FE_NODE_BASE   = ACT_FE_BASE + 30, /* + point index (0..7) */
 };
 
@@ -42,6 +45,8 @@ enum {
     ACT_FPR_TARGET_GPU = 2,
     ACT_FPR_APPLY      = 3,
     ACT_FPR_CANCEL     = 4,
+    ACT_FPR_FETCH_EC   = 5,
+    ACT_FPR_TARGET_MID = 6,
     ACT_FPR_ITEM_BASE  = 10, /* + item index (0..3 built-ins, 4.. saved) */
 };
 
@@ -58,6 +63,10 @@ static uint32_t s_drag_btn;
 static int s_drag_last_rx, s_drag_last_ry;
 static int s_drag_t0, s_drag_p0;
 static fan_curve_t s_drag_base;
+/* Backup of preserved custom curves taken before a WYSIWYG edit starts from
+ * the active BIOS EC Auto view, so Revert ('r') restores them cleanly. */
+static fan_curve_t s_pre_ec_cpu, s_pre_ec_gpu, s_pre_ec_mid;
+static bool s_pre_ec_saved;
 
 const rect_t *editor_fan_graph(void)
 {
@@ -77,36 +86,131 @@ bool editor_fan_dragging(uint32_t *btn_out)
     return s_drag_mode != FE_DRAG_NONE;
 }
 
-static fan_curve_t *cur_curve(void)
+static int fe_side(void)
 {
-    return g_ui.fe_gpu ? &g_ui.hw->fan_gpu : &g_ui.hw->fan_cpu;
+    if (g_ui.fe_fan == 2 && !g_ui.hw->has_fan_mid)
+        g_ui.fe_fan = 0;
+    if (g_ui.fe_fan < 0 || g_ui.fe_fan > 2)
+        g_ui.fe_fan = 0;
+    return g_ui.fe_fan;
 }
 
-/* Any curve mutation stages the table AND enables custom mode on BOTH
- * CPU and GPU: on ASUS EC / asus-wmi, custom fan mode is a single global
- * EC state (enabling GPU alone while CPU is off is ignored by the EC). */
-static void fan_touch_side(bool gpu)
+static const char *fe_side_name(int side)
+{
+    return side == 2 ? "MID" : (side == 1 ? "GPU" : "CPU");
+}
+
+static fan_curve_t *cur_curve(void)
+{
+    int s = fe_side();
+    return s == 2 ? &g_ui.hw->fan_mid
+         : s == 1 ? &g_ui.hw->fan_gpu
+                  : &g_ui.hw->fan_cpu;
+}
+
+static bool cur_fan_on(void)
+{
+    int s = fe_side();
+    return s == 2 ? g_ui.hw->fan_mid_on
+         : s == 1 ? g_ui.hw->fan_gpu_on
+                  : g_ui.hw->fan_cpu_on;
+}
+
+/* Cached real BIOS/EC factory curve for the active platform profile and
+ * selected fan, or NULL when not yet fetched via pwmN_enable=3. */
+static const fan_curve_t *cur_factory_curve(void)
+{
+    const hw_state_t *hw = g_ui.hw;
+    int p = (int)hw->profile;
+    if (p < 0 || p >= HW_PROF_COUNT || !hw->fan_factory_valid[p])
+        return NULL;
+    int s = fe_side();
+    if (s == 2)
+        return (hw->fan_factory_has_mid[p] && hw->fan_mid_factory[p].n > 0)
+                   ? &hw->fan_mid_factory[p] : NULL;
+    const fan_curve_t *fc = (s == 1) ? &hw->fan_gpu_factory[p]
+                                     : &hw->fan_cpu_factory[p];
+    return fc->n > 0 ? fc : NULL;
+}
+
+/* True when the editor is displaying the live BIOS/EC factory curve
+ * (Custom OFF, no staged edits, and BIOS table cached for this profile). */
+static bool showing_ec_factory(void)
+{
+    return !cur_fan_on() && !g_ui.hw->fan_staged && cur_factory_curve() != NULL;
+}
+
+static const fan_curve_t *disp_curve(void)
+{
+    return showing_ec_factory() ? cur_factory_curve() : cur_curve();
+}
+
+/* WYSIWYG transition: if the user edits a point while viewing the active
+ * BIOS/EC factory curve, copy the displayed BIOS curves into the editable
+ * custom slots (saving any preserved custom curve for 'r' Revert first). */
+static void seed_custom_from_ec_if_viewing(void)
+{
+    if (!showing_ec_factory())
+        return;
+    hw_state_t *hw = g_ui.hw;
+    int p = (int)hw->profile;
+    if (p < 0 || p >= HW_PROF_COUNT || !hw->fan_factory_valid[p])
+        return;
+    if (hw->fan_custom_preserved && !s_pre_ec_saved) {
+        s_pre_ec_cpu = hw->fan_cpu;
+        s_pre_ec_gpu = hw->fan_gpu;
+        s_pre_ec_mid = hw->fan_mid;
+        s_pre_ec_saved = true;
+    }
+    hw->fan_cpu = hw->fan_cpu_factory[p];
+    hw->fan_gpu = hw->fan_gpu_factory[p];
+    if (hw->has_fan_mid && hw->fan_factory_has_mid[p])
+        hw->fan_mid = hw->fan_mid_factory[p];
+    hw->fan_custom_preserved = false;
+}
+
+static int cur_fan_live_temp(const hw_state_t *hw, int side)
+{
+    if (side == 1)
+        return hw->gpu_temp;
+    if (side == 2) {
+        int t = hw->cpu_temp > hw->gpu_temp ? hw->cpu_temp : hw->gpu_temp;
+        if (t <= 0 && hw->acpi_temp_mc > 0)
+            t = hw->acpi_temp_mc / 1000;
+        return t;
+    }
+    return hw->cpu_temp;
+}
+
+/* Any curve mutation stages the table AND enables custom mode on all
+ * present fans: on ASUS EC / asus-wmi, custom fan mode is a single global
+ * EC state (enabling one fan alone while CPU is off is ignored by the EC). */
+static void fan_touch_side(int side)
 {
     g_ui.hw->fan_staged = true;
     g_ui.hw->fan_cpu_on = true;
     g_ui.hw->fan_gpu_on = true;
+    if (g_ui.hw->has_fan_mid)
+        g_ui.hw->fan_mid_on = true;
     fan_curve_t *fc = cur_curve();
     if (fc->n > 0 && g_ui.fe_sel >= 0 && g_ui.fe_sel < fc->n) {
         int st = fc->temp_c[g_ui.fe_sel], sp = fc->pwm[g_ui.fe_sel];
         snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                  "staged %s pt %d → %d°C, %d%% (%d/255) · w write · r revert · s save",
-                 gpu ? "GPU" : "CPU", g_ui.fe_sel + 1, st,
+                 fe_side_name(side), g_ui.fe_sel + 1, st,
                  fan_pwm_to_pct(sp), sp);
         g_ui.pw_msg_fail = false;
         g_ui.pw_msg_ms = ut_mono_ms();
     }
 }
 
-static void fan_touch_side_all(bool gpu, int dtemp, int dpwm)
+static void fan_touch_side_all(int side, int dtemp, int dpwm)
 {
     g_ui.hw->fan_staged = true;
     g_ui.hw->fan_cpu_on = true;
     g_ui.hw->fan_gpu_on = true;
+    if (g_ui.hw->has_fan_mid)
+        g_ui.hw->fan_mid_on = true;
     fan_curve_t *fc = cur_curve();
     if (fc->n > 0) {
         int tlo = fc->temp_c[0];
@@ -116,15 +220,15 @@ static void fan_touch_side_all(bool gpu, int dtemp, int dpwm)
         if (dtemp != 0 && dpwm != 0)
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "staged %s all pts (%+d°C, %+d PWM · %d°–%d°C, %d%%–%d%%) · w write · r revert",
-                     gpu ? "GPU" : "CPU", dtemp, dpwm, tlo, thi, lo, hi);
+                     fe_side_name(side), dtemp, dpwm, tlo, thi, lo, hi);
         else if (dtemp != 0)
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "staged %s all pts (%+d°C · %d°–%d°C) · w write · r revert · s save",
-                     gpu ? "GPU" : "CPU", dtemp, tlo, thi);
+                     fe_side_name(side), dtemp, tlo, thi);
         else
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "staged %s all pts (%+d PWM · %d%%–%d%%) · w write · r revert · s save",
-                     gpu ? "GPU" : "CPU", dpwm, lo, hi);
+                     fe_side_name(side), dpwm, lo, hi);
         g_ui.pw_msg_fail = false;
         g_ui.pw_msg_ms = ut_mono_ms();
     }
@@ -164,7 +268,7 @@ static void cell_to_xy(int mx, int my, int *temp, int *pwm)
 
 static void fill_xy_bufs(void)
 {
-    fan_curve_t *fc = cur_curve();
+    const fan_curve_t *fc = disp_curve();
     if (fc->n > 0) {
         if (g_ui.fe_sel >= fc->n)
             g_ui.fe_sel = fc->n - 1;
@@ -197,19 +301,36 @@ static void do_write_ec(void)
 {
     ui_flash("applying fan curve...");
     int rc = ctrl_fan_write(g_ui.hw);
+    if (rc == 0)
+        s_pre_ec_saved = false;
     fill_xy_bufs();
     if (rc == 0) {
-        if (g_ui.hw->fan_cpu_on && g_ui.hw->fan_gpu_on)
+        const hw_state_t *hw = g_ui.hw;
+        if (hw->has_fan_mid) {
+            if (hw->fan_cpu_on && hw->fan_gpu_on && hw->fan_mid_on)
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ fan curves written (CPU+GPU+MID custom ON)");
+            else if (!hw->fan_cpu_on && !hw->fan_gpu_on && !hw->fan_mid_on)
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ fan curves written (CPU+GPU+MID factory auto)");
+            else
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ fan curves written (cpu %s, gpu %s, mid %s)",
+                         hw->fan_cpu_on ? "on" : "auto",
+                         hw->fan_gpu_on ? "on" : "auto",
+                         hw->fan_mid_on ? "on" : "auto");
+        } else if (hw->fan_cpu_on && hw->fan_gpu_on) {
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "✓ fan curves written (CPU+GPU custom ON)");
-        else if (!g_ui.hw->fan_cpu_on && !g_ui.hw->fan_gpu_on)
+        } else if (!hw->fan_cpu_on && !hw->fan_gpu_on) {
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "✓ fan curves written (CPU+GPU factory auto)");
-        else
+        } else {
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "✓ fan curves written (cpu %s, gpu %s)",
-                     g_ui.hw->fan_cpu_on ? "on" : "auto",
-                     g_ui.hw->fan_gpu_on ? "on" : "auto");
+                     hw->fan_cpu_on ? "on" : "auto",
+                     hw->fan_gpu_on ? "on" : "auto");
+        }
         g_ui.pw_msg_fail = false;
     } else {
         snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
@@ -219,24 +340,53 @@ static void do_write_ec(void)
     g_ui.pw_msg_ms = ut_mono_ms();
 }
 
-/* ASUS EC / asus-wmi controls custom fan mode globally for both fans:
- * pwm1_enable=2 resets the whole EC to factory auto (even while pwm2_enable
- * still reads 1), and pwm1_enable=1 enables custom mode for both fans.
- * Always toggle CPU+GPU together so the UI never claims one is active when
- * the EC has turned it off. */
+/* ASUS EC / asus-wmi controls custom fan mode globally across fans:
+ * pwm1_enable=2 resets the whole EC to factory auto (even while pwm2/3_enable
+ * still read 1), and pwm1_enable=1 enables custom mode.
+ * Always toggle all present fans together so the UI never claims one is
+ * active when the EC has turned it off. */
 static void do_toggle_custom(void)
 {
     hw_state_t *hw = g_ui.hw;
-    bool cur = g_ui.fe_gpu ? hw->fan_gpu_on : hw->fan_cpu_on;
+    bool cur = cur_fan_on();
     bool next = !cur;
-    ui_flash(next ? "enabling custom fan curves (CPU+GPU)..."
-                  : "disabling custom fan curves (CPU+GPU)...");
-    int rc = ctrl_fan_set_enabled(hw, next, next);
+    const char *grp = hw->has_fan_mid ? "CPU+GPU+MID" : "CPU+GPU";
+    char fl[80];
+    snprintf(fl, sizeof(fl), "%s custom fan curves (%s)...",
+             next ? "enabling" : "disabling & reading BIOS EC", grp);
+    ui_flash(fl);
+
+    int rc;
+    bool fac_ok = false;
+    if (next) {
+        rc = ctrl_fan_set_enabled_ex(hw, true, true,
+                                     hw->has_fan_mid ? true : hw->fan_mid_on);
+    } else {
+        rc = ctrl_fan_disable_with_factory(hw, &fac_ok);
+    }
+    if (rc == 0) {
+        s_pre_ec_saved = false;
+        if (fac_ok)
+            settings_save(hw);
+    }
     fill_xy_bufs();
     if (rc == 0) {
-        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                 next ? "✓ custom fans ON (CPU+GPU curves active)"
-                      : "✓ custom fans OFF (CPU+GPU factory auto · EC links both)");
+        if (next) {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "✓ custom fans ON (%s curves active)", grp);
+        } else if (fac_ok) {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "✓ custom fans OFF (%s BIOS EC auto · %s curve loaded · o restores custom)",
+                     grp, hw_profile_name(hw->profile));
+        } else if (cur_factory_curve() != NULL) {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "✓ custom fans OFF (%s BIOS EC auto · cached %s curve · o restores custom)",
+                     grp, hw_profile_name(hw->profile));
+        } else {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "✓ custom fans OFF (%s factory auto · press b to read BIOS curve)",
+                     grp);
+        }
         g_ui.pw_msg_fail = false;
     } else {
         if (!hw->fan_staged)
@@ -244,6 +394,56 @@ static void do_toggle_custom(void)
         snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                  "⚠ custom fan toggle FAILED (press L for log)");
         g_ui.pw_msg_fail = true;
+    }
+    g_ui.pw_msg_ms = ut_mono_ms();
+}
+
+static void do_read_ec_factory(void)
+{
+    hw_state_t *hw = g_ui.hw;
+    if (hw->fan_staged) {
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "staged edits pending — apply (w) or revert (r) before reading BIOS EC");
+        g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        return;
+    }
+    bool was_cpu = hw->fan_cpu_on;
+    bool was_gpu = hw->fan_gpu_on;
+    bool was_mid = hw->fan_mid_on;
+    bool was_on = was_cpu || was_gpu || (hw->has_fan_mid && was_mid);
+
+    ui_flash("reading active BIOS factory curve from EC...");
+    if (ctrl_fan_read_factory_ex(hw, NULL, NULL, NULL) != 0) {
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "⚠ BIOS EC read FAILED (needs asusctl or fan hwmon write access · L log)");
+        g_ui.pw_msg_fail = true;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        return;
+    }
+    if (was_on) {
+        int rrc = ctrl_fan_set_enabled_ex(hw, was_cpu, was_gpu,
+                                          hw->has_fan_mid ? was_mid : false);
+        settings_save(hw);
+        fill_xy_bufs();
+        if (rrc == 0) {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "✓ BIOS EC factory curve cached (%s · shown as ○ ghost ref · Custom ON)",
+                     hw_profile_name(hw->profile));
+            g_ui.pw_msg_fail = false;
+        } else {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "⚠ BIOS EC cached (%s), but restoring Custom ON failed (press w)",
+                     hw_profile_name(hw->profile));
+            g_ui.pw_msg_fail = true;
+        }
+    } else {
+        settings_save(hw);
+        fill_xy_bufs();
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "✓ active BIOS EC factory curve loaded (%s · cached for auto view)",
+                 hw_profile_name(hw->profile));
+        g_ui.pw_msg_fail = false;
     }
     g_ui.pw_msg_ms = ut_mono_ms();
 }
@@ -259,11 +459,54 @@ static void do_toggle_all_mode(void)
     g_ui.pw_msg_ms = ut_mono_ms();
 }
 
+static bool apply_safe_if_on(fan_curve_t *fc)
+{
+    return g_prefs.fan_safety_floor && fan_apply_safety_floor(fc);
+}
+
+static void do_toggle_safe_mode(void)
+{
+    g_prefs.fan_safety_floor = !g_prefs.fan_safety_floor;
+    if (g_prefs.fan_safety_floor && !showing_ec_factory()) {
+        fan_curve_t *fc = cur_curve();
+        if (fan_apply_safety_floor(fc)) {
+            fill_xy_bufs();
+            g_ui.hw->fan_staged = true;
+            g_ui.hw->fan_cpu_on = true;
+            g_ui.hw->fan_gpu_on = true;
+            if (g_ui.hw->has_fan_mid)
+                g_ui.hw->fan_mid_on = true;
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "Safe floor ON: raised %s curve above >70°C floor (w write · f off)",
+                     fe_side_name(fe_side()));
+        } else {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "Safe floor ON: guards >70°C min speed while editing (f off)");
+        }
+    } else if (g_prefs.fan_safety_floor) {
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "Safe floor ON: guards >70°C min speed while editing (f off)");
+    } else {
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "Safe floor OFF: 0%% allowed at any temperature (f on)");
+    }
+    g_ui.pw_msg_fail = false;
+    g_ui.pw_msg_ms = ut_mono_ms();
+}
+
 static void do_revert_ec(void)
 {
-    g_ui.hw->fan_staged = false;
+    hw_state_t *hw = g_ui.hw;
+    hw->fan_staged = false;
     g_ui.fe_loaded[0] = '\0';
-    hw_refresh_live(g_ui.hw);
+    if (s_pre_ec_saved) {
+        hw->fan_cpu = s_pre_ec_cpu;
+        hw->fan_gpu = s_pre_ec_gpu;
+        hw->fan_mid = s_pre_ec_mid;
+        hw->fan_custom_preserved = true;
+        s_pre_ec_saved = false;
+    }
+    hw_refresh_live(hw);
     fill_xy_bufs();
     snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
              "✓ fan curves reverted to live EC");
@@ -331,7 +574,16 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
 {
     const palette_t *pal = ui_palette(g_prefs.theme);
     hw_state_t *hw = g_ui.hw;
-    fan_curve_t *fc = cur_curve();
+    int side = fe_side();
+    bool on = cur_fan_on();
+    const fan_curve_t *fref = cur_factory_curve();
+    bool ec_active = !on && !hw->fan_staged && fref != NULL;
+    const fan_curve_t *fc = ec_active ? fref : cur_curve();
+    const fan_curve_t *ghost = NULL;
+    if (on && fref && !fan_curves_equal(fref, fc))
+        ghost = fref;
+    else if (ec_active && cur_curve()->n > 0 && !fan_curves_equal(cur_curve(), fref))
+        ghost = cur_curve();
 
     if (fc->n > 0) {
         if (g_ui.fe_sel >= fc->n)
@@ -349,40 +601,104 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
     if (w < 16 || r->h < 8)
         return;
 
-    /* Control row — first 6 buttons preserve exact positions for click tests */
+    /* Control row — on 2-fan laptops, exact same 8 buttons & coordinates */
     int cy = r->y;
-    bool on = g_ui.fe_gpu ? hw->fan_gpu_on : hw->fan_cpu_on;
-    const ui_btndef_t ctl[] = {
-        { " CPU ",    !g_ui.fe_gpu, TGT(TGT_PANEL_WORKSPACE, ACT_FE_CPU) },
-        { " GPU ",     g_ui.fe_gpu, TGT(TGT_PANEL_WORKSPACE, ACT_FE_GPU) },
-        { " + ",       false,       TGT(TGT_PANEL_WORKSPACE, ACT_FE_ADD) },
-        { " - ",       false,       TGT(TGT_PANEL_WORKSPACE, ACT_FE_DEL) },
-        { " Write ",   hw->fan_staged, TGT(TGT_PANEL_WORKSPACE, ACT_FE_WRITE) },
-        { on ? " Custom ON " : " Custom OFF ", on, TGT(TGT_PANEL_WORKSPACE, ACT_FE_TOGGLE) },
-        { " Revert ",  false,       TGT(TGT_PANEL_WORKSPACE, ACT_FE_REVERT) },
-        { " Save (s) ", g_ui.fe_input == 3, TGT(TGT_PANEL_WORKSPACE, ACT_FE_SAVE_BTN) },
-    };
-    int next_x = ui_btn_row(n, cy, x, w, ctl, 8);
+    ui_btndef_t ctl[9];
+    int nctl = 0;
+    ctl[nctl++] = (ui_btndef_t){ " CPU ", side == 0, TGT(TGT_PANEL_WORKSPACE, ACT_FE_CPU) };
+    ctl[nctl++] = (ui_btndef_t){ " GPU ", side == 1, TGT(TGT_PANEL_WORKSPACE, ACT_FE_GPU) };
+    if (hw->has_fan_mid)
+        ctl[nctl++] = (ui_btndef_t){ " MID ", side == 2, TGT(TGT_PANEL_WORKSPACE, ACT_FE_MID) };
+    ctl[nctl++] = (ui_btndef_t){ " + ",        false,            TGT(TGT_PANEL_WORKSPACE, ACT_FE_ADD) };
+    ctl[nctl++] = (ui_btndef_t){ " - ",        false,            TGT(TGT_PANEL_WORKSPACE, ACT_FE_DEL) };
+    ctl[nctl++] = (ui_btndef_t){ " Write ",    hw->fan_staged,   TGT(TGT_PANEL_WORKSPACE, ACT_FE_WRITE) };
+    ctl[nctl++] = (ui_btndef_t){ on ? " Custom ON " : " Custom OFF ", on, TGT(TGT_PANEL_WORKSPACE, ACT_FE_TOGGLE) };
+    ctl[nctl++] = (ui_btndef_t){ " Revert ",   false,            TGT(TGT_PANEL_WORKSPACE, ACT_FE_REVERT) };
+    ctl[nctl++] = (ui_btndef_t){ " Save (s) ", g_ui.fe_input == 3, TGT(TGT_PANEL_WORKSPACE, ACT_FE_SAVE_BTN) };
+    int next_x = ui_btn_row(n, cy, x, w, ctl, nctl);
     {
-        char live[128];
-        int ltemp = g_ui.fe_gpu ? hw->gpu_temp : hw->cpu_temp;
-        int lrpm  = g_ui.fe_gpu ? hw->rpm_gpu : hw->rpm_cpu;
-        char ts[16], rs[16], tgt[20] = "", tag[36] = "";
+        char live[160];
+        int ltemp = cur_fan_live_temp(hw, side);
+        int lrpm  = (side == 2) ? hw->rpm_mid : (side == 1 ? hw->rpm_gpu : hw->rpm_cpu);
+        char ts[16], rs[16], tgt[20] = "", tag[44] = "";
         if (ltemp < 0) snprintf(ts, sizeof(ts), "--");
         else           snprintf(ts, sizeof(ts), "%d°C", ltemp);
         if (lrpm < 0)  snprintf(rs, sizeof(rs), "--");
         else           snprintf(rs, sizeof(rs), "%d rpm", lrpm);
-        if (on && ltemp > 0 && fc->n > 0) {
+        if ((on || ec_active) && ltemp > 0 && fc->n > 0) {
             int ep = fan_eval_pwm(fc, ltemp);
             if (ep >= 0)
                 snprintf(tgt, sizeof(tgt), " · %d%%", fan_pwm_to_pct(ep));
         }
-        if (g_ui.fe_loaded[0])
+        if (ec_active)
+            snprintf(tag, sizeof(tag), "[EC Auto · %s] · ", hw_profile_name(hw->profile));
+        else if (!on)
+            snprintf(tag, sizeof(tag), "[inactive · b read EC] · ");
+        else if (g_ui.fe_loaded[0])
             snprintf(tag, sizeof(tag), "[%.20s] · ", g_ui.fe_loaded);
         snprintf(live, sizeof(live), "%slive %s · %s%s", tag, ts, rs, tgt);
         int lw = ut_cells(live);
         if (x + w - lw > next_x + 2)
-            ui_putln(n, x + w - lw, cy, lw + 1, live, pal->muted, false);
+            ui_putln(n, x + w - lw, cy, lw + 1, live,
+                     ec_active ? pal->ok : (!on ? pal->warn : pal->muted), false);
+    }
+
+    /* Row r->y + 1: honest active-curve banner + ghost legend */
+    {
+        char banner[160];
+        uint32_t bcol;
+        bool bbold = false;
+        const char *prof = hw_profile_name(hw->profile);
+        if (ec_active) {
+            if (ghost)
+                snprintf(banner, sizeof(banner),
+                         "ACTIVE: BIOS EC Factory (%s · auto)  ·  ○ dimmed: saved Custom (o restore · b refresh)",
+                         prof);
+            else
+                snprintf(banner, sizeof(banner),
+                         "ACTIVE: BIOS EC Factory (%s · auto)  ·  drag/edit to customize · b refresh EC",
+                         prof);
+            bcol = pal->ok;
+            bbold = true;
+        } else if (!on) {
+            if (side > 0 && hw->fan_cpu_on) {
+                snprintf(banner, sizeof(banner),
+                         "EC LINKED: CPU custom ON overrides %s · press o to sync all fans",
+                         fe_side_name(side));
+            } else {
+                snprintf(banner, sizeof(banner),
+                         "EC AUTO (%s) — showing inactive buffer · press b to read active BIOS curve",
+                         prof);
+            }
+            bcol = pal->warn;
+            bbold = true;
+        } else if (side > 0 && !hw->fan_cpu_on) {
+            snprintf(banner, sizeof(banner),
+                     "EC AUTO: CPU custom OFF keeps all fans on auto · press o to enable all");
+            bcol = pal->warn;
+            bbold = true;
+        } else if (hw->fan_staged) {
+            if (ghost)
+                snprintf(banner, sizeof(banner),
+                         "STAGED: Custom (%s · %s) · w write · r revert  ·  ○ dimmed: BIOS EC ref",
+                         fe_side_name(side), prof);
+            else
+                snprintf(banner, sizeof(banner),
+                         "STAGED: Custom (%s · %s) · w write · r revert",
+                         fe_side_name(side), prof);
+            bcol = pal->warn;
+        } else {
+            if (ghost)
+                snprintf(banner, sizeof(banner),
+                         "ACTIVE: Custom (%s · %s)  ·  ○ dimmed: BIOS EC factory ref",
+                         fe_side_name(side), prof);
+            else
+                snprintf(banner, sizeof(banner),
+                         "ACTIVE: Custom (%s · %s)  ·  b caches BIOS EC ref",
+                         fe_side_name(side), prof);
+            bcol = pal->accent;
+        }
+        ui_putln(n, x, r->y + 1, w, banner, bcol, bbold);
     }
 
     /* Graph area */
@@ -396,8 +712,8 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
         s_graph.h = 4;
 
     uint64_t ch_ax = ui_ch(pal->border, false);
-    uint64_t ch_ln = ui_ch(on ? pal->accent2 : pal->muted, false);
-    uint64_t ch_pt = ui_ch(on ? pal->accent : pal->muted, false);
+    uint64_t ch_ln = ui_ch(on ? pal->accent2 : (ec_active ? pal->ok : pal->muted), false);
+    uint64_t ch_pt = ui_ch(on ? pal->accent  : (ec_active ? pal->ok : pal->muted), false);
     uint64_t ch_lb = ui_ch(pal->muted, false);
 
     /* Axes */
@@ -454,7 +770,7 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
 
     /* Live temp marker on X-axis */
     {
-        int live_t = g_ui.fe_gpu ? hw->gpu_temp : hw->cpu_temp;
+        int live_t = cur_fan_live_temp(hw, side);
         if (live_t > 0) {
             int lx = s_graph.x +
                      (ut_clamp_i(live_t, FAN_TMIN, FAN_TMAX) - FAN_TMIN) *
@@ -462,6 +778,31 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
             ncplane_set_channels(n, ui_ch(pal->warn, false));
             ncplane_putstr_yx(n, s_graph.y + s_graph.h, lx, "▲");
         }
+    }
+
+    /* Thermal safety floor guide (>70 °C) when Safe mode is ON */
+    if (g_prefs.fan_safety_floor && s_graph.w > 4 && s_graph.h > 2) {
+        ncplane_set_channels(n, ui_ch(pal->border, false));
+        for (int xx = 0; xx < s_graph.w; xx++) {
+            int gt = FAN_TMIN + xx * (FAN_TMAX - FAN_TMIN) / (s_graph.w - 1);
+            int fp = fan_safe_min_pwm(gt);
+            if (fp > 0) {
+                int gy = s_graph.y + s_graph.h - 1 - fp * (s_graph.h - 1) / 255;
+                ncplane_putstr_yx(n, gy, s_graph.x + xx, "_");
+            }
+        }
+    }
+
+    /* Ghost reference curve (drawn underneath active curve for comparison) */
+    if (ghost && ghost->n > 0) {
+        uint64_t ch_gln = ui_ch(pal->border, false);
+        uint64_t ch_gpt = ui_ch(pal->muted, false);
+        for (int i = 0; i + 1 < ghost->n; i++)
+            plot_line(n, px(ghost, i), py(ghost, i),
+                      px(ghost, i + 1), py(ghost, i + 1), ch_gln);
+        ncplane_set_channels(n, ch_gpt);
+        for (int i = 0; i < ghost->n; i++)
+            ncplane_putstr_yx(n, py(ghost, i), px(ghost, i), "○");
     }
 
     /* Polyline + points */
@@ -503,8 +844,8 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
         char disp[72], line[160];
         tin_format(&g_ui.fe_save_name, disp, sizeof(disp), true);
         snprintf(line, sizeof(line),
-                 "save fan curve (CPU+GPU): %s   (Enter save · Esc cancel)",
-                 disp);
+                 "save fan curve (%s): %s   (Enter save · Esc cancel)",
+                 hw->has_fan_mid ? "CPU+GPU+MID" : "CPU+GPU", disp);
         ui_putln(n, x, iy, w, line, pal->accent, true);
         return;
     }
@@ -520,31 +861,36 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
         { " Set ", false,            TGT(TGT_PANEL_WORKSPACE, ACT_FE_SET) },
         { g_ui.fe_all_mode ? " All: ON (v) " : " All: OFF (v) ",
           g_ui.fe_all_mode, TGT(TGT_PANEL_WORKSPACE, ACT_FE_ALL_MODE) },
+        { g_prefs.fan_safety_floor ? " Safe: ON (f) " : " Safe: OFF (f) ",
+          g_prefs.fan_safety_floor, TGT(TGT_PANEL_WORKSPACE, ACT_FE_SAFE_MODE) },
         { " Presets (m) ", g_ui.fe_presets_overlay, TGT(TGT_PANEL_WORKSPACE, ACT_FE_PRESETS_BTN) },
+        { fref ? " EC (b) " : " Read EC (b) ",
+          (!on && !fref), TGT(TGT_PANEL_WORKSPACE, ACT_FE_READ_EC) },
     };
-    int end_x = ui_btn_row(n, iy, x, w, xy, 5);
+    int end_x = ui_btn_row(n, iy, x, w, xy, 7);
     if (fc->n > 0 && g_ui.fe_sel >= 0 && g_ui.fe_sel < fc->n) {
-        char info[80];
+        char info[96];
         int st = fc->temp_c[g_ui.fe_sel], sp = fc->pwm[g_ui.fe_sel];
         const char *state_tag = "";
-        bool warn_col = !on;
-        if (!on) {
-            if (g_ui.fe_gpu && hw->fan_cpu_on) {
+        uint32_t icol = pal->text;
+        if (ec_active) {
+            state_tag = " · EC Auto";
+            icol = pal->ok;
+        } else if (!on) {
+            if (side > 0 && hw->fan_cpu_on)
                 state_tag = " · EC custom (CPU on)";
-                warn_col = true;
-            } else {
-                state_tag = " · factory auto";
-            }
-        } else if (g_ui.fe_gpu && !hw->fan_cpu_on) {
+            else
+                state_tag = " · inactive (b read EC)";
+            icol = pal->warn;
+        } else if (side > 0 && !hw->fan_cpu_on) {
             state_tag = " · EC auto (CPU off!)";
-            warn_col = true;
+            icol = pal->warn;
         }
         snprintf(info, sizeof(info), "Pt %d/%d: %d°C → %d%% (%d/255)%s",
                  g_ui.fe_sel + 1, fc->n, st, fan_pwm_to_pct(sp), sp, state_tag);
         int iw = ut_cells(info);
         if (x + w - iw > end_x + 2)
-            ui_putln(n, x + w - iw, iy, iw + 1, info,
-                     warn_col ? pal->warn : pal->text, false);
+            ui_putln(n, x + w - iw, iy, iw + 1, info, icol, false);
     }
 }
 
@@ -554,16 +900,37 @@ static void apply_xy(void)
 {
     if (g_ui.fe_sel < 0)
         return;
+    seed_custom_from_ec_if_viewing();
+    fan_curve_t *fc = cur_curve();
     int t = atoi(g_ui.fe_x.buf);
     int p = parse_pwm_str(g_ui.fe_y.buf);
-    g_ui.fe_sel = fan_set_point(cur_curve(), g_ui.fe_sel, t, p);
+    bool safe_clamped = false;
+    if (g_prefs.fan_safety_floor) {
+        int fl = fan_safe_min_pwm(t);
+        if (p < fl) {
+            p = fl;
+            safe_clamped = true;
+        }
+    }
+    g_ui.fe_sel = fan_set_point(fc, g_ui.fe_sel, t, p);
+    if (apply_safe_if_on(fc))
+        safe_clamped = true;
     fill_xy_bufs();
     g_ui.fe_input = 0;
     s_typed_fresh = false;
-    fan_touch_side(g_ui.fe_gpu != 0);
-    ut_log("fan pt %d set (%d°C, %d%%)",
-           g_ui.fe_sel + 1, cur_curve()->temp_c[g_ui.fe_sel],
-           fan_pwm_to_pct(cur_curve()->pwm[g_ui.fe_sel]));
+    fan_touch_side(fe_side());
+    if (safe_clamped && g_ui.fe_sel >= 0 && g_ui.fe_sel < fc->n) {
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "staged %s pt %d → %d°C, %d%% (Safe floor min · f to disable)",
+                 fe_side_name(fe_side()), g_ui.fe_sel + 1,
+                 fc->temp_c[g_ui.fe_sel], fan_pwm_to_pct(fc->pwm[g_ui.fe_sel]));
+        g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+    }
+    ut_log("fan pt %d set (%d°C, %d%%)%s",
+           g_ui.fe_sel + 1, fc->temp_c[g_ui.fe_sel],
+           fan_pwm_to_pct(fc->pwm[g_ui.fe_sel]),
+           safe_clamped ? " [safe floor]" : "");
 }
 
 static void open_xy_field(int which)
@@ -575,7 +942,7 @@ static void open_xy_field(int which)
 
 void editor_fan_key(uint32_t key)
 {
-    fan_curve_t *fc = cur_curve();
+    fan_curve_t *fc = NULL;
 
     if (g_ui.fe_input == 3) {
         if (key == NCKEY_ESC) {
@@ -631,13 +998,20 @@ void editor_fan_key(uint32_t key)
     switch (key) {
     case 'c':
     case 'C':
-        g_ui.fe_gpu = 0;
+        g_ui.fe_fan = 0;
         fill_xy_bufs();
         break;
     case 'g':
     case 'G':
-        g_ui.fe_gpu = 1;
+        g_ui.fe_fan = 1;
         fill_xy_bufs();
+        break;
+    case 'd':
+    case 'D':
+        if (g_ui.hw->has_fan_mid) {
+            g_ui.fe_fan = 2;
+            fill_xy_bufs();
+        }
         break;
     case 'i':
     case 'I':
@@ -661,10 +1035,12 @@ void editor_fan_key(uint32_t key)
     case 'A':
         /* Auto-place new point in the widest temperature gap with
          * linearly interpolated PWM (never duplicates selected point). */
-        if (fc->n < FAN_POINTS) {
+        if (disp_curve()->n < FAN_POINTS) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
             g_ui.fe_sel = fan_add_point(fc, -1, -1);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            fan_touch_side(fe_side());
         } else {
             ut_log("fan curve already has all %d hardware points", FAN_POINTS);
         }
@@ -672,10 +1048,12 @@ void editor_fan_key(uint32_t key)
     case '-':
     case 'x':
     case 'X':
-        if (fc->n > 2) {
+        if (disp_curve()->n > 2) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
             g_ui.fe_sel = fan_del_point(fc, g_ui.fe_sel);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            fan_touch_side(fe_side());
         } else {
             ut_log("fan curve requires at least 2 points");
         }
@@ -683,6 +1061,14 @@ void editor_fan_key(uint32_t key)
     case 'v':
     case 'V':
         do_toggle_all_mode();
+        break;
+    case 'f':
+    case 'F':
+        do_toggle_safe_mode();
+        break;
+    case 'b':
+    case 'B':
+        do_read_ec_factory();
         break;
     case 'w':
     case 'W':
@@ -705,9 +1091,12 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(-1, 0);
         } else if (g_ui.fe_sel >= 0) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
             g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, -1, 0);
+            apply_safe_if_on(fc);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            fan_touch_side(fe_side());
         }
         break;
     case 'l':
@@ -715,9 +1104,12 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(1, 0);
         } else if (g_ui.fe_sel >= 0) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
             g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 1, 0);
+            apply_safe_if_on(fc);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            fan_touch_side(fe_side());
         }
         break;
     case 'j':
@@ -725,18 +1117,40 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, -5);
         } else if (g_ui.fe_sel >= 0) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
+            fan_curve_t prev = *fc;
             g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, -5);
+            bool clamped = apply_safe_if_on(fc);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            if (!fan_curves_equal(&prev, fc))
+                fan_touch_side(fe_side());
+            else if (clamped) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "Safe floor active (>70°C thermal min · press f to disable)");
+                g_ui.pw_msg_fail = false;
+                g_ui.pw_msg_ms = ut_mono_ms();
+            }
         }
         break;
     case 'J':
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, -13);
         } else if (g_ui.fe_sel >= 0) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
+            fan_curve_t prev = *fc;
             g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, -13);
+            bool clamped = apply_safe_if_on(fc);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            if (!fan_curves_equal(&prev, fc))
+                fan_touch_side(fe_side());
+            else if (clamped) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "Safe floor active (>70°C thermal min · press f to disable)");
+                g_ui.pw_msg_fail = false;
+                g_ui.pw_msg_ms = ut_mono_ms();
+            }
         }
         break;
     case 'k':
@@ -744,18 +1158,24 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, 5);
         } else if (g_ui.fe_sel >= 0) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
             g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, 5);
+            apply_safe_if_on(fc);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            fan_touch_side(fe_side());
         }
         break;
     case 'K':
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, 13);
         } else if (g_ui.fe_sel >= 0) {
+            seed_custom_from_ec_if_viewing();
+            fc = cur_curve();
             g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, 13);
+            apply_safe_if_on(fc);
             fill_xy_bufs();
-            fan_touch_side(g_ui.fe_gpu != 0);
+            fan_touch_side(fe_side());
         }
         break;
     case NCKEY_PGUP:
@@ -776,7 +1196,7 @@ void editor_fan_key(uint32_t key)
         fill_xy_bufs();
         break;
     case '>':
-        if (g_ui.fe_sel + 1 < fc->n)
+        if (g_ui.fe_sel + 1 < disp_curve()->n)
             g_ui.fe_sel++;
         fill_xy_bufs();
         break;
@@ -787,7 +1207,7 @@ void editor_fan_key(uint32_t key)
 
 void editor_fan_act(int id, int mx, int my)
 {
-    fan_curve_t *fc = cur_curve();
+    fan_curve_t *fc = NULL;
 
     if (id >= ACT_FE_BASE && id < ACT_FE_END) {
         if (id != ACT_FE_T_FIELD && id != ACT_FE_P_FIELD &&
@@ -795,25 +1215,35 @@ void editor_fan_act(int id, int mx, int my)
             g_ui.fe_input = 0;
         switch (id) {
         case ACT_FE_CPU:
-            g_ui.fe_gpu = 0;
+            g_ui.fe_fan = 0;
             fill_xy_bufs();
             return;
         case ACT_FE_GPU:
-            g_ui.fe_gpu = 1;
+            g_ui.fe_fan = 1;
             fill_xy_bufs();
             return;
+        case ACT_FE_MID:
+            if (g_ui.hw->has_fan_mid) {
+                g_ui.fe_fan = 2;
+                fill_xy_bufs();
+            }
+            return;
         case ACT_FE_ADD:
-            if (fc->n < FAN_POINTS) {
+            if (disp_curve()->n < FAN_POINTS) {
+                seed_custom_from_ec_if_viewing();
+                fc = cur_curve();
                 g_ui.fe_sel = fan_add_point(fc, -1, -1);
                 fill_xy_bufs();
-                fan_touch_side(g_ui.fe_gpu != 0);
+                fan_touch_side(fe_side());
             }
             return;
         case ACT_FE_DEL:
-            if (fc->n > 2) {
+            if (disp_curve()->n > 2) {
+                seed_custom_from_ec_if_viewing();
+                fc = cur_curve();
                 g_ui.fe_sel = fan_del_point(fc, g_ui.fe_sel);
                 fill_xy_bufs();
-                fan_touch_side(g_ui.fe_gpu != 0);
+                fan_touch_side(fe_side());
             }
             return;
         case ACT_FE_WRITE:
@@ -827,6 +1257,12 @@ void editor_fan_act(int id, int mx, int my)
             return;
         case ACT_FE_ALL_MODE:
             do_toggle_all_mode();
+            return;
+        case ACT_FE_SAFE_MODE:
+            do_toggle_safe_mode();
+            return;
+        case ACT_FE_READ_EC:
+            do_read_ec_factory();
             return;
         case ACT_FE_TOGGLE:
             do_toggle_custom();
@@ -852,7 +1288,7 @@ void editor_fan_act(int id, int mx, int my)
             }
             if (id >= ACT_FE_NODE_BASE && id < ACT_FE_NODE_BASE + FAN_POINTS) {
                 int i = id - ACT_FE_NODE_BASE;
-                if (i < fc->n) {
+                if (i < disp_curve()->n) {
                     g_ui.fe_sel = i;
                     fill_xy_bufs();
                 }
@@ -884,7 +1320,7 @@ static int find_near_point(const fan_curve_t *fc, int rx, int ry)
 
 void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
 {
-    fan_curve_t *fc = cur_curve();
+    const fan_curve_t *dfc = disp_curve();
     if (s_graph.w <= 0 || s_graph.h <= 0)
         return;
     g_ui.fe_input = 0;
@@ -896,7 +1332,7 @@ void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
     cell_to_xy(rx, ry, &t, &p);
 
     if (shift_all) {
-        if (fc->n < 1)
+        if (dfc->n < 1)
             return;
         s_drag_mode = FE_DRAG_ALL;
         s_drag_btn = btn;
@@ -904,26 +1340,50 @@ void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
         s_drag_last_ry = ry;
         s_drag_t0 = t;
         s_drag_p0 = p;
-        s_drag_base = *fc;
+        s_drag_base = *dfc;
         return;
     }
 
-    int near = find_near_point(fc, rx, ry);
+    int near = find_near_point(dfc, rx, ry);
     if (near >= 0) {
         if (g_ui.fe_sel == near) {
-            if (fc->temp_c[near] != t || fc->pwm[near] != p) {
+            if (g_prefs.fan_safety_floor) {
+                int fl = fan_safe_min_pwm(t);
+                if (p < fl)
+                    p = fl;
+            }
+            if (dfc->temp_c[near] != t || dfc->pwm[near] != p) {
+                seed_custom_from_ec_if_viewing();
+                fan_curve_t *fc = cur_curve();
                 g_ui.fe_sel = fan_set_point(fc, near, t, p);
-                fan_touch_side(g_ui.fe_gpu != 0);
+                apply_safe_if_on(fc);
+                fan_touch_side(fe_side());
             }
         } else {
             g_ui.fe_sel = near;
         }
-    } else if (fc->n < FAN_POINTS) {
+    } else if (dfc->n < FAN_POINTS) {
+        if (g_prefs.fan_safety_floor) {
+            int fl = fan_safe_min_pwm(t);
+            if (p < fl)
+                p = fl;
+        }
+        seed_custom_from_ec_if_viewing();
+        fan_curve_t *fc = cur_curve();
         g_ui.fe_sel = fan_add_point(fc, t, p);
-        fan_touch_side(g_ui.fe_gpu != 0);
+        apply_safe_if_on(fc);
+        fan_touch_side(fe_side());
     } else {
+        if (g_prefs.fan_safety_floor) {
+            int fl = fan_safe_min_pwm(t);
+            if (p < fl)
+                p = fl;
+        }
+        seed_custom_from_ec_if_viewing();
+        fan_curve_t *fc = cur_curve();
         g_ui.fe_sel = fan_set_point(fc, g_ui.fe_sel, t, p);
-        fan_touch_side(g_ui.fe_gpu != 0);
+        apply_safe_if_on(fc);
+        fan_touch_side(fe_side());
     }
     fill_xy_bufs();
     s_drag_mode = FE_DRAG_POINT;
@@ -936,8 +1396,8 @@ void editor_fan_drag_move(int rx, int ry)
 {
     if (s_drag_mode == FE_DRAG_NONE || s_graph.w <= 0 || s_graph.h <= 0)
         return;
-    fan_curve_t *fc = cur_curve();
-    if (fc->n < 1)
+    const fan_curve_t *dfc = disp_curve();
+    if (dfc->n < 1)
         return;
     rx = ut_clamp_i(rx, 0, s_graph.w - 1);
     ry = ut_clamp_i(ry, 0, s_graph.h - 1);
@@ -952,39 +1412,65 @@ void editor_fan_drag_move(int rx, int ry)
     if (s_drag_mode == FE_DRAG_ALL) {
         int dt = t - s_drag_t0;
         int dp = p - s_drag_p0;
-        fan_curve_t prev = *fc;
-        fan_shift_from(fc, &s_drag_base, dt, dp);
-        fill_xy_bufs();
-        if (!fan_curves_equal(&prev, fc))
-            fan_touch_side_all(g_ui.fe_gpu != 0, dt, dp);
+        fan_curve_t next_c;
+        fan_shift_from(&next_c, &s_drag_base, dt, dp);
+        apply_safe_if_on(&next_c);
+        if (!fan_curves_equal(dfc, &next_c)) {
+            seed_custom_from_ec_if_viewing();
+            fan_curve_t *fc = cur_curve();
+            *fc = next_c;
+            fill_xy_bufs();
+            fan_touch_side_all(fe_side(), dt, dp);
+        }
         return;
     }
 
-    if (g_ui.fe_sel >= 0 && g_ui.fe_sel < fc->n) {
-        g_ui.fe_sel = fan_set_point(fc, g_ui.fe_sel, t, p);
-        fill_xy_bufs();
-        fan_touch_side(g_ui.fe_gpu != 0);
+    if (g_ui.fe_sel >= 0 && g_ui.fe_sel < dfc->n) {
+        if (g_prefs.fan_safety_floor) {
+            int fl = fan_safe_min_pwm(t);
+            if (p < fl)
+                p = fl;
+        }
+        fan_curve_t next_c = *dfc;
+        int new_sel = fan_set_point(&next_c, g_ui.fe_sel, t, p);
+        apply_safe_if_on(&next_c);
+        if (!fan_curves_equal(dfc, &next_c)) {
+            seed_custom_from_ec_if_viewing();
+            fan_curve_t *fc = cur_curve();
+            *fc = next_c;
+            g_ui.fe_sel = new_sel;
+            fill_xy_bufs();
+            fan_touch_side(fe_side());
+        }
     }
 }
 
 void editor_fan_shift_all_step(int dtemp, int dpwm)
 {
-    fan_curve_t *fc = cur_curve();
-    if (fc->n < 1 || (dtemp == 0 && dpwm == 0))
+    const fan_curve_t *dfc = disp_curve();
+    if (dfc->n < 1 || (dtemp == 0 && dpwm == 0))
         return;
-    if (fan_shift_all(fc, dtemp, dpwm)) {
+    fan_curve_t next_c = *dfc;
+    bool moved = fan_shift_all(&next_c, dtemp, dpwm);
+    bool clamped = apply_safe_if_on(&next_c);
+    if (!fan_curves_equal(dfc, &next_c)) {
+        seed_custom_from_ec_if_viewing();
+        *cur_curve() = next_c;
         fill_xy_bufs();
-        fan_touch_side_all(g_ui.fe_gpu != 0, dtemp, dpwm);
+        fan_touch_side_all(fe_side(), dtemp, dpwm);
     } else {
-        if (dtemp != 0 && dpwm == 0)
+        if (clamped && moved)
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "Safe floor active (>70°C thermal min · press f to disable)");
+        else if (dtemp != 0 && dpwm == 0)
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "%s curve already at %d°C limit (%d°–%d°C)",
-                     g_ui.fe_gpu ? "GPU" : "CPU",
+                     fe_side_name(fe_side()),
                      dtemp > 0 ? FAN_TMAX : FAN_TMIN, FAN_TMIN, FAN_TMAX);
         else
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                      "%s curve already at %s limit (0%%–100%%)",
-                     g_ui.fe_gpu ? "GPU" : "CPU",
+                     fe_side_name(fe_side()),
                      dpwm > 0 ? "100% ceiling" : "0% floor");
         g_ui.pw_msg_fail = false;
         g_ui.pw_msg_ms = ut_mono_ms();
@@ -993,8 +1479,8 @@ void editor_fan_shift_all_step(int dtemp, int dpwm)
 
 void editor_fan_scroll(int mx, int my, int dir, bool shift_all)
 {
-    fan_curve_t *fc = cur_curve();
-    if (fc->n < 1 || dir == 0)
+    const fan_curve_t *dfc = disp_curve();
+    if (dfc->n < 1 || dir == 0)
         return;
     int step = dir > 0 ? 5 : -5; /* ~2% PWM per wheel notch */
 
@@ -1007,23 +1493,34 @@ void editor_fan_scroll(int mx, int my, int dir, bool shift_all)
     int hit = tgt_find(mx, my);
     if (((hit >> 24) & 0x7f) == TGT_PANEL_WORKSPACE) {
         int id = hit & TGT_ID_MASK;
-        if (id >= ACT_FE_NODE_BASE && id < ACT_FE_NODE_BASE + fc->n)
+        if (id >= ACT_FE_NODE_BASE && id < ACT_FE_NODE_BASE + dfc->n)
             g_ui.fe_sel = id - ACT_FE_NODE_BASE;
     } else if (s_graph.w > 0 && s_graph.h > 0 &&
                mx >= s_graph.x && mx < s_graph.x + s_graph.w &&
                my >= s_graph.y && my < s_graph.y + s_graph.h) {
-        int near = find_near_point(fc, mx - s_graph.x, my - s_graph.y);
+        int near = find_near_point(dfc, mx - s_graph.x, my - s_graph.y);
         if (near >= 0)
             g_ui.fe_sel = near;
     }
 
-    if (g_ui.fe_sel < 0 || g_ui.fe_sel >= fc->n)
+    if (g_ui.fe_sel < 0 || g_ui.fe_sel >= dfc->n)
         g_ui.fe_sel = 0;
-    fan_curve_t prev = *fc;
-    g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, step);
-    fill_xy_bufs();
-    if (!fan_curves_equal(&prev, fc))
-        fan_touch_side(g_ui.fe_gpu != 0);
+    fan_curve_t next_c = *dfc;
+    int new_sel = fan_nudge_point(&next_c, g_ui.fe_sel, 0, step);
+    bool clamped = apply_safe_if_on(&next_c);
+    if (!fan_curves_equal(dfc, &next_c)) {
+        seed_custom_from_ec_if_viewing();
+        *cur_curve() = next_c;
+        g_ui.fe_sel = new_sel;
+        fill_xy_bufs();
+        fan_touch_side(fe_side());
+    } else if (clamped) {
+        fill_xy_bufs();
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "Safe floor active (>70°C thermal min · press f to disable)");
+        g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+    }
 }
 
 /* ---- fan presets & saved fan curves modal ('m') ------------------------- */
@@ -1036,7 +1533,7 @@ static const char *const s_preset_labels[4] = {
 };
 
 static int s_pr_cached_sel = -1;
-static fan_curve_t s_pr_cpu, s_pr_gpu;
+static fan_curve_t s_pr_cpu, s_pr_gpu, s_pr_mid;
 static fan_preset_info_t s_pr_info;
 
 static int pr_total_count(void)
@@ -1053,15 +1550,20 @@ void editor_fan_presets_open(void)
     if (g_ui.fe_pr_sel < 0 || g_ui.fe_pr_sel >= tot)
         g_ui.fe_pr_sel = 0;
     g_ui.fe_pr_top = 0;
-    if (!g_ui.fe_pr_target_cpu && !g_ui.fe_pr_target_gpu) {
+    if (!g_ui.hw->has_fan_mid)
+        g_ui.fe_pr_target_mid = false;
+    if (!g_ui.fe_pr_target_cpu && !g_ui.fe_pr_target_gpu &&
+        (!g_ui.hw->has_fan_mid || !g_ui.fe_pr_target_mid)) {
         g_ui.fe_pr_target_cpu = true;
         g_ui.fe_pr_target_gpu = true;
+        g_ui.fe_pr_target_mid = g_ui.hw->has_fan_mid;
     }
 }
 
 static void apply_selected_preset(void)
 {
-    if (!g_ui.fe_pr_target_cpu && !g_ui.fe_pr_target_gpu)
+    bool t_mid = g_ui.hw->has_fan_mid && g_ui.fe_pr_target_mid;
+    if (!g_ui.fe_pr_target_cpu && !g_ui.fe_pr_target_gpu && !t_mid)
         return;
 
     int sel = g_ui.fe_pr_sel;
@@ -1080,11 +1582,21 @@ static void apply_selected_preset(void)
                 g_ui.hw->fan_gpu = fm->gpu;
             g_ui.hw->fan_gpu_on = (fm->gpu_on != 0);
         }
-        if (g_ui.hw->fan_cpu_on || g_ui.hw->fan_gpu_on) {
+        if (t_mid) {
+            if (fm->has_mid)
+                g_ui.hw->fan_mid = fm->mid;
+            g_ui.hw->fan_mid_on = (fm->mid_on != 0);
+        }
+        if (g_ui.hw->fan_cpu_on || g_ui.hw->fan_gpu_on ||
+            (g_ui.hw->has_fan_mid && g_ui.hw->fan_mid_on)) {
             g_ui.hw->fan_cpu_on = true;
             g_ui.hw->fan_gpu_on = true;
+            if (g_ui.hw->has_fan_mid)
+                g_ui.hw->fan_mid_on = true;
         }
         snprintf(g_ui.fe_loaded, sizeof(g_ui.fe_loaded), "%s", g_ui.fcurves[idx]);
+        g_ui.hw->fan_custom_preserved = false;
+        s_pre_ec_saved = false;
         g_ui.hw->fan_staged = true;
         fill_xy_bufs();
         g_ui.fe_presets_overlay = false;
@@ -1093,27 +1605,73 @@ static void apply_selected_preset(void)
         return;
     }
 
-    fan_curve_t c_cpu = {0}, c_gpu = {0};
-    fan_preset_get(g_ui.hw, (fan_preset_t)sel,
-                   g_ui.fe_pr_target_cpu ? &c_cpu : NULL,
-                   g_ui.fe_pr_target_gpu ? &c_gpu : NULL, NULL);
+    fan_curve_t c_cpu = {0}, c_gpu = {0}, c_mid = {0};
+    fan_preset_get_ex(g_ui.hw, (fan_preset_t)sel,
+                      g_ui.fe_pr_target_cpu ? &c_cpu : NULL,
+                      g_ui.fe_pr_target_gpu ? &c_gpu : NULL,
+                      t_mid ? &c_mid : NULL, NULL);
 
     if (g_ui.fe_pr_target_cpu && c_cpu.n > 0)
         g_ui.hw->fan_cpu = c_cpu;
     if (g_ui.fe_pr_target_gpu && c_gpu.n > 0)
         g_ui.hw->fan_gpu = c_gpu;
+    if (t_mid && c_mid.n > 0)
+        g_ui.hw->fan_mid = c_mid;
     if ((g_ui.fe_pr_target_cpu && c_cpu.n > 0) ||
-        (g_ui.fe_pr_target_gpu && c_gpu.n > 0)) {
+        (g_ui.fe_pr_target_gpu && c_gpu.n > 0) ||
+        (t_mid && c_mid.n > 0)) {
         g_ui.hw->fan_cpu_on = true;
         g_ui.hw->fan_gpu_on = true;
+        if (g_ui.hw->has_fan_mid)
+            g_ui.hw->fan_mid_on = true;
     }
     g_ui.fe_loaded[0] = '\0';
+    g_ui.hw->fan_custom_preserved = false;
+    s_pre_ec_saved = false;
     g_ui.hw->fan_staged = true;
     fill_xy_bufs();
     g_ui.fe_presets_overlay = false;
     g_ui.pw_msg_ms = 0;
     ut_log("fan preset '%s' loaded into editor",
            fan_preset_name((fan_preset_t)sel));
+}
+
+static void fetch_bios_ec_factory(void)
+{
+    bool t_mid = g_ui.hw->has_fan_mid && g_ui.fe_pr_target_mid;
+    if (!g_ui.fe_pr_target_cpu && !g_ui.fe_pr_target_gpu && !t_mid)
+        return;
+    fan_curve_t c_cpu = {0}, c_gpu = {0}, c_mid = {0};
+    ui_flash("reading BIOS factory curve from EC...");
+    if (ctrl_fan_read_factory_ex(g_ui.hw,
+                                 g_ui.fe_pr_target_cpu ? &c_cpu : NULL,
+                                 g_ui.fe_pr_target_gpu ? &c_gpu : NULL,
+                                 t_mid ? &c_mid : NULL) != 0) {
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "⚠ BIOS EC fetch FAILED (needs asusctl or fan hwmon write access)");
+        g_ui.pw_msg_fail = true;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        g_ui.fe_presets_overlay = false;
+        return;
+    }
+    if (g_ui.fe_pr_target_cpu && c_cpu.n > 0)
+        g_ui.hw->fan_cpu = c_cpu;
+    if (g_ui.fe_pr_target_gpu && c_gpu.n > 0)
+        g_ui.hw->fan_gpu = c_gpu;
+    if (t_mid && c_mid.n > 0)
+        g_ui.hw->fan_mid = c_mid;
+    g_ui.hw->fan_custom_preserved = false;
+    s_pre_ec_saved = false;
+    g_ui.fe_loaded[0] = '\0';
+    g_ui.hw->fan_staged = false;
+    settings_save(g_ui.hw);
+    fill_xy_bufs();
+    g_ui.fe_presets_overlay = false;
+    snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+             "✓ BIOS factory curve read from EC (%s · auto; w to customize)",
+             hw_profile_name(g_ui.hw->profile));
+    g_ui.pw_msg_fail = false;
+    g_ui.pw_msg_ms = ut_mono_ms();
 }
 
 static void fmt_curve_summary(const fan_curve_t *fc, char *out, size_t n)
@@ -1155,8 +1713,11 @@ void editor_fan_presets_draw(struct ncplane *n, const rect_t *r)
     if (w < 16 || r->h < 10)
         return;
 
+    bool has_mid = g_ui.hw->has_fan_mid;
     ui_putln(n, x, r->y + 1, w,
-             "j/k or 1..4 select · Enter load · c CPU · g GPU · Esc close",
+             has_mid
+                 ? "j/k or 1..4 select · Enter load · c CPU · g GPU · d MID · Esc close"
+                 : "j/k or 1..4 select · Enter load · c CPU · g GPU · Esc close",
              pal->muted, false);
 
     ui_putln(n, x, r->y + 2, 11, "Apply to:  ", pal->text, true);
@@ -1168,6 +1729,11 @@ void editor_fan_presets_draw(struct ncplane *n, const rect_t *r)
            g_ui.fe_pr_target_gpu ? "[✓ GPU]" : "[  GPU]",
            g_ui.fe_pr_target_gpu, false,
            TGT(TGT_PANEL_FAN_PRESETS, ACT_FPR_TARGET_GPU));
+    if (has_mid)
+        ui_btn(n, x + 31, r->y + 2,
+               g_ui.fe_pr_target_mid ? "[✓ MID]" : "[  MID]",
+               g_ui.fe_pr_target_mid, false,
+               TGT(TGT_PANEL_FAN_PRESETS, ACT_FPR_TARGET_MID));
 
     int tot = pr_total_count();
     if (g_ui.fe_pr_sel >= tot)
@@ -1176,7 +1742,7 @@ void editor_fan_presets_draw(struct ncplane *n, const rect_t *r)
         g_ui.fe_pr_sel = 0;
 
     int list_y0 = r->y + 4;
-    int prev_y  = last - 4;
+    int prev_y  = last - (has_mid ? 5 : 4);
     int list_rows = prev_y - list_y0 - 1;
     if (list_rows < 2)
         list_rows = 2;
@@ -1211,13 +1777,14 @@ void editor_fan_presets_draw(struct ncplane *n, const rect_t *r)
         tgt_register(x, pyy, w, 1, TGT(TGT_PANEL_FAN_PRESETS, ACT_FPR_ITEM_BASE + i));
     }
 
-    const fan_curve_t *prev_cpu = NULL, *prev_gpu = NULL;
+    const fan_curve_t *prev_cpu = NULL, *prev_gpu = NULL, *prev_mid = NULL;
     char src[112] = "";
     if (g_ui.fe_pr_sel >= 4 && g_ui.fe_pr_sel - 4 < g_ui.fc_n) {
         const fcurve_meta_t *fm = panel_profiles_fcurve_meta(g_ui.fe_pr_sel - 4);
         if (fm) {
             prev_cpu = fm->has_cpu ? &fm->cpu : NULL;
             prev_gpu = fm->has_gpu ? &fm->gpu : NULL;
+            prev_mid = fm->has_mid ? &fm->mid : NULL;
             snprintf(src, sizeof(src), "Saved curve '%s'%s%s",
                      g_ui.fcurves[g_ui.fe_pr_sel - 4],
                      fm->note[0] ? " · " : "", fm->note);
@@ -1226,13 +1793,16 @@ void editor_fan_presets_draw(struct ncplane *n, const rect_t *r)
         if (s_pr_cached_sel != g_ui.fe_pr_sel) {
             memset(&s_pr_cpu, 0, sizeof(s_pr_cpu));
             memset(&s_pr_gpu, 0, sizeof(s_pr_gpu));
+            memset(&s_pr_mid, 0, sizeof(s_pr_mid));
             memset(&s_pr_info, 0, sizeof(s_pr_info));
-            fan_preset_get(g_ui.hw, (fan_preset_t)g_ui.fe_pr_sel,
-                           &s_pr_cpu, &s_pr_gpu, &s_pr_info);
+            fan_preset_get_ex(g_ui.hw, (fan_preset_t)g_ui.fe_pr_sel,
+                              &s_pr_cpu, &s_pr_gpu,
+                              has_mid ? &s_pr_mid : NULL, &s_pr_info);
             s_pr_cached_sel = g_ui.fe_pr_sel;
         }
         prev_cpu = &s_pr_cpu;
         prev_gpu = &s_pr_gpu;
+        prev_mid = has_mid ? &s_pr_mid : NULL;
         snprintf(src, sizeof(src), "Source: %s", preset_src_str(s_pr_info.src));
     }
 
@@ -1261,12 +1831,27 @@ void editor_fan_presets_draw(struct ncplane *n, const rect_t *r)
         ui_putln(n, x, prev_y + 2, w, g_line,
                  g_ui.fe_pr_target_gpu ? pal->text : pal->muted, false);
 
+    if (has_mid && prev_y + 3 <= last - 1) {
+        char m_sum[128], m_line[160];
+        fmt_curve_summary(prev_mid, m_sum, sizeof(m_sum));
+        if (g_ui.fe_pr_target_mid)
+            snprintf(m_line, sizeof(m_line), "MID: %s", m_sum);
+        else
+            snprintf(m_line, sizeof(m_line), "MID: (not targeted)");
+        ui_putln(n, x, prev_y + 3, w, m_line,
+                 g_ui.fe_pr_target_mid ? pal->text : pal->muted, false);
+    }
+
     int by = last;
-    bool can_apply = g_ui.fe_pr_target_cpu || g_ui.fe_pr_target_gpu;
+    bool can_apply = g_ui.fe_pr_target_cpu || g_ui.fe_pr_target_gpu ||
+                     (has_mid && g_ui.fe_pr_target_mid);
     ui_btn(n, x, by, " Load into editor (Enter) ", can_apply, false,
            TGT(TGT_PANEL_FAN_PRESETS, ACT_FPR_APPLY));
     ui_btn(n, x + 27, by, " Cancel (Esc) ", false, false,
            TGT(TGT_PANEL_FAN_PRESETS, ACT_FPR_CANCEL));
+    if (x + 42 + 21 <= x + w)
+        ui_btn(n, x + 42, by, " Fetch BIOS EC (b) ", can_apply, false,
+               TGT(TGT_PANEL_FAN_PRESETS, ACT_FPR_FETCH_EC));
 }
 
 void editor_fan_presets_key(uint32_t key)
@@ -1300,6 +1885,15 @@ void editor_fan_presets_key(uint32_t key)
     case 'G':
         g_ui.fe_pr_target_gpu = !g_ui.fe_pr_target_gpu;
         return;
+    case 'd':
+    case 'D':
+        if (g_ui.hw->has_fan_mid)
+            g_ui.fe_pr_target_mid = !g_ui.fe_pr_target_mid;
+        return;
+    case 'b':
+    case 'B':
+        fetch_bios_ec_factory();
+        return;
     case NCKEY_ENTER:
     case '\r':
     case '\n':
@@ -1321,11 +1915,18 @@ void editor_fan_presets_act(int id)
     case ACT_FPR_TARGET_GPU:
         g_ui.fe_pr_target_gpu = !g_ui.fe_pr_target_gpu;
         return;
+    case ACT_FPR_TARGET_MID:
+        if (g_ui.hw->has_fan_mid)
+            g_ui.fe_pr_target_mid = !g_ui.fe_pr_target_mid;
+        return;
     case ACT_FPR_APPLY:
         apply_selected_preset();
         return;
     case ACT_FPR_CANCEL:
         g_ui.fe_presets_overlay = false;
+        return;
+    case ACT_FPR_FETCH_EC:
+        fetch_bios_ec_factory();
         return;
     default:
         if (id >= ACT_FPR_ITEM_BASE && id < ACT_FPR_ITEM_BASE + tot) {

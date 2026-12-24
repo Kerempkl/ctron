@@ -46,8 +46,23 @@ bool pp_field_is_omitted(const profile_meta_t *m, int f)
     case SF_ASUSD_BAT: return m->asusd_bat < -1;
     case SF_FAN_CPU:   return m->fan_cpu_on < 0 && m->fan_cpu_t[0] == '\0';
     case SF_FAN_GPU:   return m->fan_gpu_on < 0 && m->fan_gpu_t[0] == '\0';
+    case SF_FAN_MID:   return m->fan_mid_on < 0 && m->fan_mid_t[0] == '\0';
     default:           return true;
     }
+}
+
+int pp_sf_visible_count(const hw_state_t *hw, const profile_meta_t *m)
+{
+    if ((hw && hw->has_fan_mid) || (m && !pp_field_is_omitted(m, SF_FAN_MID)))
+        return SF_COUNT;
+    return SF_FAN_MID;
+}
+
+int pp_fc_visible_count(const hw_state_t *hw, const fcurve_meta_t *fm)
+{
+    if ((hw && hw->has_fan_mid) || (fm && (fm->has_mid || fm->mid_on >= 0)))
+        return FCF_COUNT;
+    return FCF_COUNT_2;
 }
 
 const char *pp_asusd_opt(int v)
@@ -66,7 +81,7 @@ static void aura_val(const char *aura, char *out, size_t n)
     snprintf(out, n, "%s #%s", eff, hex);
 }
 
-static void format_fan_val(int on, const char *t, const char *p, bool gpu,
+static void format_fan_val(int on, const char *t, const char *p, int side,
                            bool live_on, const fan_curve_t *live_fc,
                            char *sv, size_t svn, char *lv, size_t lvn,
                            bool *diff)
@@ -79,7 +94,7 @@ static void format_fan_val(int on, const char *t, const char *p, bool gpu,
         char tag[64];
         fan_to_hw8(&fc, &fc8);
         const char *st = on == 1 ? "on" : "curve";
-        if (pp_identify_curve_source(&fc8, gpu, tag, sizeof(tag)) != -1)
+        if (pp_identify_curve_source(&fc8, side, tag, sizeof(tag)) != -1)
             snprintf(sv, svn, "%s · %.32s (%d-%d°C)", st, tag,
                      fc8.temp_c[0], fc8.temp_c[fc8.n - 1]);
         else
@@ -285,14 +300,23 @@ void pp_field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
         break;
     }
     case SF_FAN_CPU:
-        format_fan_val(m->fan_cpu_on, m->fan_cpu_t, m->fan_cpu_p, false,
+        format_fan_val(m->fan_cpu_on, m->fan_cpu_t, m->fan_cpu_p, 0,
                        hw->fan_cpu_on, &hw->fan_cpu,
                        sv, sizeof(sv), lv, sizeof(lv), differs);
         break;
     case SF_FAN_GPU:
-        format_fan_val(m->fan_gpu_on, m->fan_gpu_t, m->fan_gpu_p, true,
+        format_fan_val(m->fan_gpu_on, m->fan_gpu_t, m->fan_gpu_p, 1,
                        hw->fan_gpu_on, &hw->fan_gpu,
                        sv, sizeof(sv), lv, sizeof(lv), differs);
+        break;
+    case SF_FAN_MID:
+        format_fan_val(m->fan_mid_on, m->fan_mid_t, m->fan_mid_p, 2,
+                       hw->fan_mid_on, &hw->fan_mid,
+                       sv, sizeof(sv), lv, sizeof(lv), differs);
+        if (!hw->has_fan_mid) {
+            lv[0] = '\0';
+            *differs = false;
+        }
         break;
     default:
         break;
@@ -602,15 +626,20 @@ static void draw_fcurve_editor_pane(struct ncplane *n, const rect_t *r)
     ui_putln(n, x, y++, w, diff_ln, synced ? pal->ok : pal->warn, false);
     y++;
 
-    fan_curve_t lv_cpu, lv_gpu;
+    fan_curve_t lv_cpu, lv_gpu, lv_mid;
     fan_to_hw8(&g_ui.hw->fan_cpu, &lv_cpu);
     fan_to_hw8(&g_ui.hw->fan_gpu, &lv_gpu);
+    fan_to_hw8(&g_ui.hw->fan_mid, &lv_mid);
+
+    int fcf_n = pp_fc_visible_count(g_ui.hw, fm);
+    if (g_ui.fc_edit_sel >= fcf_n)
+        g_ui.fc_edit_sel = fcf_n - 1;
 
     int avail = (r->y + r->h) - y - 1;
     if (avail < 1)
         avail = 1;
 
-    if (FCF_COUNT <= avail) {
+    if (fcf_n <= avail) {
         g_ui.fc_edit_top = 0;
     } else {
         int cur = g_ui.prof_in_edit ? g_ui.fc_edit_sel : 0;
@@ -618,43 +647,45 @@ static void draw_fcurve_editor_pane(struct ncplane *n, const rect_t *r)
             g_ui.fc_edit_top = cur;
         if (cur >= g_ui.fc_edit_top + avail)
             g_ui.fc_edit_top = cur - avail + 1;
-        if (g_ui.fc_edit_top + avail > FCF_COUNT)
-            g_ui.fc_edit_top = FCF_COUNT - avail;
+        if (g_ui.fc_edit_top + avail > fcf_n)
+            g_ui.fc_edit_top = fcf_n - avail;
         if (g_ui.fc_edit_top < 0)
             g_ui.fc_edit_top = 0;
     }
 
     for (int row = g_ui.fc_edit_top, shown = 0;
-         row < FCF_COUNT && shown < avail; row++, shown++) {
+         row < fcf_n && shown < avail; row++, shown++) {
         int ry = y + shown;
         bool sel = g_ui.prof_in_edit && (row == g_ui.fc_edit_sel);
-        bool gpu = pp_fc_row_is_gpu(row);
+        int side = pp_fc_row_side(row);
         int pt = pp_fc_row_pt(row);
-        int on = gpu ? fm->gpu_on : fm->cpu_on;
-        bool has = gpu ? fm->has_gpu : fm->has_cpu;
-        const fan_curve_t *fc = gpu ? &fm->gpu : &fm->cpu;
-        const fan_curve_t *lv = gpu ? &lv_gpu : &lv_cpu;
-        bool lv_on = gpu ? g_ui.hw->fan_gpu_on : g_ui.hw->fan_cpu_on;
+        const char *sname = side == 2 ? "MID" : (side == 1 ? "GPU" : "CPU");
+        int on = side == 2 ? fm->mid_on : (side == 1 ? fm->gpu_on : fm->cpu_on);
+        bool has = side == 2 ? fm->has_mid : (side == 1 ? fm->has_gpu : fm->has_cpu);
+        const fan_curve_t *fc = side == 2 ? &fm->mid : (side == 1 ? &fm->gpu : &fm->cpu);
+        const fan_curve_t *lv = side == 2 ? &lv_mid : (side == 1 ? &lv_gpu : &lv_cpu);
+        bool lv_on = side == 2 ? g_ui.hw->fan_mid_on
+                   : side == 1 ? g_ui.hw->fan_gpu_on : g_ui.hw->fan_cpu_on;
+        bool have_live = (side != 2) || g_ui.hw->has_fan_mid;
 
         char label[40], val[128];
         uint32_t vfg;
 
         if (pt < 0) {
-            snprintf(label, sizeof(label), "%s custom mode", gpu ? "GPU" : "CPU");
+            snprintf(label, sizeof(label), "%s custom mode", sname);
             if (on < 0 && !has) {
                 snprintf(val, sizeof(val), "— (skip)");
                 vfg = pal->muted;
             } else {
                 int eff_on = (on == 0) ? 0 : 1;
-                bool df = (eff_on != (int)lv_on);
+                bool df = have_live && (eff_on != (int)lv_on);
                 snprintf(val, sizeof(val), "%s%s",
                          eff_on ? "on (custom curve)" : "off (factory auto)",
                          df ? (lv_on ? "  (live: on)" : "  (live: off)") : "");
                 vfg = df ? pal->warn : pal->text;
             }
         } else {
-            snprintf(label, sizeof(label), "  %s point %d",
-                     gpu ? "GPU" : "CPU", pt + 1);
+            snprintf(label, sizeof(label), "  %s point %d", sname, pt + 1);
             if (sel && g_ui.prof_val_typing) {
                 char disp[72];
                 tin_format(&g_ui.prof_val_in, disp, sizeof(disp), true);
@@ -672,8 +703,8 @@ static void draw_fcurve_editor_pane(struct ncplane *n, const rect_t *r)
                          fc->temp_c[pt], fan_pwm_to_pct(fc->pwm[pt]), fc->pwm[pt]);
                 vfg = pal->muted;
             } else {
-                bool df = (fc->temp_c[pt] != lv->temp_c[pt] ||
-                           fc->pwm[pt] != lv->pwm[pt]);
+                bool df = have_live && (fc->temp_c[pt] != lv->temp_c[pt] ||
+                                        fc->pwm[pt] != lv->pwm[pt]);
                 if (df)
                     snprintf(val, sizeof(val),
                              "%3d °C  →  %3d%% (%3d)  (live: %d°:%d%%)",
@@ -801,12 +832,16 @@ static void draw_editor_pane(struct ncplane *n, const rect_t *r)
     ui_putln(n, x, y++, w, diff_ln, synced ? pal->ok : pal->warn, false);
     y++;
 
+    int sf_n = pp_sf_visible_count(g_ui.hw, m);
+    if (g_ui.prof_edit_sel >= sf_n)
+        g_ui.prof_edit_sel = sf_n - 1;
+
     int bot_reserve = g_ui.prof_in_edit ? 2 : 1;
     int avail = (r->y + r->h) - y - bot_reserve;
     if (avail < 1)
         avail = 1;
 
-    if (SF_COUNT <= avail) {
+    if (sf_n <= avail) {
         g_ui.prof_edit_top = 0;
     } else {
         int cur = g_ui.prof_in_edit ? g_ui.prof_edit_sel : 0;
@@ -814,14 +849,14 @@ static void draw_editor_pane(struct ncplane *n, const rect_t *r)
             g_ui.prof_edit_top = cur;
         if (cur >= g_ui.prof_edit_top + avail)
             g_ui.prof_edit_top = cur - avail + 1;
-        if (g_ui.prof_edit_top + avail > SF_COUNT)
-            g_ui.prof_edit_top = SF_COUNT - avail;
+        if (g_ui.prof_edit_top + avail > sf_n)
+            g_ui.prof_edit_top = sf_n - avail;
         if (g_ui.prof_edit_top < 0)
             g_ui.prof_edit_top = 0;
     }
 
     for (int f = g_ui.prof_edit_top, shown = 0;
-         f < SF_COUNT && shown < avail; f++, shown++) {
+         f < sf_n && shown < avail; f++, shown++) {
         int ry = y + shown;
         bool sel = g_ui.prof_in_edit && (f == g_ui.prof_edit_sel);
         char val[128];
@@ -856,15 +891,20 @@ static void draw_editor_pane(struct ncplane *n, const rect_t *r)
                     ? "Enter ok · Esc cancel · <effect> <colour|hex>, e.g. static 1a2b3c"
                 : g_ui.prof_edit_sel == SF_ASUSD_AC || g_ui.prof_edit_sel == SF_ASUSD_BAT
                     ? "Enter ok · Esc cancel · off|quiet|balanced|performance"
-                : g_ui.prof_edit_sel == SF_FAN_CPU || g_ui.prof_edit_sel == SF_FAN_GPU
+                : g_ui.prof_edit_sel == SF_FAN_CPU ||
+                  g_ui.prof_edit_sel == SF_FAN_GPU ||
+                  g_ui.prof_edit_sel == SF_FAN_MID
                     ? "Enter ok · Esc cancel · saved curve name, quiet|balanced|performance, off, or '-' skip"
                     : "Enter confirm · Esc cancel · '-' to skip field";
             ui_putln(n, x, hy, w, fmt_hint, pal->accent, false);
         } else if (g_ui.prof_in_edit &&
                    (g_ui.prof_edit_sel == SF_FAN_CPU ||
-                    g_ui.prof_edit_sel == SF_FAN_GPU)) {
+                    g_ui.prof_edit_sel == SF_FAN_GPU ||
+                    g_ui.prof_edit_sel == SF_FAN_MID)) {
             ui_putln(n, x, hy, w,
-                     "h/l pick saved fan curve / ref / off · a apply to CPU+GPU · e type name · x skip · w save",
+                     g_ui.hw->has_fan_mid
+                         ? "h/l pick saved fan curve / ref / off · a apply to all fans · e type name · x skip · w save"
+                         : "h/l pick saved fan curve / ref / off · a apply to CPU+GPU · e type name · x skip · w save",
                      pal->accent, false);
         } else if (g_ui.prof_in_edit) {
             ui_putln(n, x, hy, w,

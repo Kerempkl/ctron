@@ -598,20 +598,49 @@ bool ctrl_pl_limits(const hw_state_t *hw,
     return fw_max_n == need;
 }
 
+void ctrl_pl_order_from(int pl_n, int anchor, int *pl1, int *pl2, int *pl3,
+                        int smin, int smax, int pmin, int pmax,
+                        int fmin, int fmax)
+{
+    bool has3 = (pl_n != 2 && pl3 != NULL);
+    int v1 = ut_clamp_i(*pl1, smin, smax);
+    int v2 = ut_clamp_i(*pl2, pmin, pmax);
+    int v3 = has3 ? ut_clamp_i(*pl3, fmin, fmax) : 0;
+
+    if (anchor == 2 && has3) {
+        if (v2 > v3)
+            v2 = ut_clamp_i(v3, pmin, pmax);
+        if (v1 > v2)
+            v1 = ut_clamp_i(v2, smin, smax);
+    } else if (anchor == 1) {
+        if (v1 > v2)
+            v1 = ut_clamp_i(v2, smin, smax);
+        if (has3 && v3 < v2)
+            v3 = ut_clamp_i(v2, fmin, fmax);
+    }
+
+    /* Forward pass guarantees hardware minima and pl1 <= pl2 [<= pl3] */
+    if (v2 < v1)
+        v2 = ut_clamp_i(v1, pmin, pmax);
+    if (v1 > v2)
+        v1 = ut_clamp_i(v2, smin, smax);
+    if (has3) {
+        if (v3 < v2)
+            v3 = ut_clamp_i(v2, fmin, fmax);
+        if (v2 > v3)
+            v2 = ut_clamp_i(v3, pmin, pmax);
+        if (v1 > v2)
+            v1 = ut_clamp_i(v2, smin, smax);
+        *pl3 = v3;
+    }
+    *pl1 = v1;
+    *pl2 = v2;
+}
+
 void ctrl_pl_order(int pl_n, int *pl1, int *pl2, int *pl3,
                    int smin, int smax, int pmin, int pmax, int fmin, int fmax)
 {
-    *pl1 = ut_clamp_i(*pl1, smin, smax);
-    *pl2 = ut_clamp_i(*pl2, pmin, pmax);
-    if (*pl2 < *pl1)
-        *pl2 = *pl1;
-    if (pl_n == 2)
-        return;
-    if (pl3) {
-        *pl3 = ut_clamp_i(*pl3, fmin, fmax);
-        if (*pl3 < *pl2)
-            *pl3 = *pl2;
-    }
+    ctrl_pl_order_from(pl_n, 0, pl1, pl2, pl3, smin, smax, pmin, pmax, fmin, fmax);
 }
 
 int ctrl_set_pl(hw_state_t *hw, int pl1, int pl2, int pl3)

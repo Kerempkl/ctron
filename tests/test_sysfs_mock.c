@@ -2495,6 +2495,519 @@ static void check_mock_v0170_independence(void)
     }
 }
 
+static void check_mock_v0180_tier1(void)
+{
+    char tmpl[] = "/tmp/ctron-v0180-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL, "v0180: mkdtemp");
+    if (!root)
+        return;
+
+    char cfg_tmpl[] = "/tmp/ctron-v0180-cfg-XXXXXX";
+    char *cfg = mkdtemp(cfg_tmpl);
+    CHECK(cfg != NULL, "v0180: mkdtemp cfg");
+    if (!cfg) {
+        mock_rm_rf(root);
+        return;
+    }
+
+    build_mock_tuf(root, true, false);
+    /* Adapter type: armoury=2 (USB-C PD) overrides nb-wmi=1 (AC barrel) */
+    mock_write_str(root,
+                   "/sys/class/firmware-attributes/asus-armoury/attributes/charge_mode/current_value",
+                   "2\n");
+    mock_write_str(root, "/sys/devices/platform/asus-nb-wmi/charge_mode", "1\n");
+    /* asusd.ron conflict flags + aura_tuf.ron power states */
+    mock_write_str(root, "/etc/asusd/asusd.ron",
+                   "(\n"
+                   "    change_platform_profile_on_ac: false,\n"
+                   "    change_platform_profile_on_battery: false,\n"
+                   "    platform_profile_linked_epp: true,\n"
+                   "    ac_profile_tunings: {\n"
+                   "        Performance: (\n"
+                   "            enabled: true,\n"
+                   "        ),\n"
+                   "    },\n"
+                   ")\n");
+    mock_write_str(root, "/etc/asusd/aura_tuf.ron",
+                   "(\n"
+                   "    current_mode: Static,\n"
+                   "    enabled: (\n"
+                   "        states: [\n"
+                   "            (\n"
+                   "                zone: Keyboard,\n"
+                   "                boot: true,\n"
+                   "                awake: true,\n"
+                   "                sleep: false,\n"
+                   "                shutdown: true,\n"
+                   "            ),\n"
+                   "        ],\n"
+                   "    ),\n"
+                   ")\n");
+    mock_write_str(root, "/sys/class/leds/asus::kbd_backlight/kbd_rgb_state", "");
+
+    setenv("CTRON_SYSFS_ROOT", root, 1);
+    setenv("CTRON_CONFIG", cfg, 1);
+
+    hw_state_t hw;
+    hw_init(&hw);
+    hw_refresh_live(&hw);
+    CHECK(hw.charge_mode == 2, "v0180: charge_mode prefers armoury (2 = USB-C PD)");
+    CHECK(hw.asusd_linked_epp && hw.asusd_ppt_group,
+          "v0180: asusd.ron conflict flags detected on hw_refresh_live");
+    CHECK(hw.has_kbd_rgb_state &&
+          hw.aura_pwr_boot == 1 && hw.aura_pwr_awake == 1 && hw.aura_pwr_sleep == 0,
+          "v0180: kbd_rgb_state detected and aura_tuf.ron power states parsed");
+
+    /* Fallback to nb-wmi charge_mode when armoury attribute is absent */
+    {
+        char cm_p[640];
+        snprintf(cm_p, sizeof cm_p,
+                 "%s/sys/class/firmware-attributes/asus-armoury/attributes/charge_mode/current_value",
+                 root);
+        unlink(cm_p);
+        hw_refresh_live(&hw);
+        CHECK(hw.charge_mode == 1, "v0180: charge_mode falls back to nb-wmi (1 = AC barrel)");
+    }
+
+    /* Direct kbd_rgb_state write via ctrl_set_aura_power and cmd_run("aura-power") */
+    CHECK(ctrl_set_aura_power(&hw, false, true, false) == 0 &&
+          hw.aura_pwr_direct_active &&
+          hw.aura_pwr_boot == 0 && hw.aura_pwr_awake == 1 && hw.aura_pwr_sleep == 0,
+          "v0180: ctrl_set_aura_power direct sysfs succeeds");
+    char state_buf[64] = "";
+    CHECK(ut_read_file("/sys/class/leds/asus::kbd_backlight/kbd_rgb_state",
+                       state_buf, sizeof state_buf) == 0 &&
+          !strcmp(state_buf, "1 0 1 0 0"),
+          "v0180: kbd_rgb_state received exact payload '1 0 1 0 0'");
+    /* Live refresh keeps direct session state instead of reverting to stale RON */
+    hw_refresh_live(&hw);
+    CHECK(hw.aura_pwr_boot == 0 && hw.aura_pwr_awake == 1 && hw.aura_pwr_sleep == 0,
+          "v0180: hw_refresh_live preserves direct kbd_rgb_state session values");
+
+    char err[128] = "";
+    CHECK(cmd_run(&hw, "aura-power", "1,1,0", err, sizeof err) == 0 &&
+          ut_read_file("/sys/class/leds/asus::kbd_backlight/kbd_rgb_state",
+                       state_buf, sizeof state_buf) == 0 &&
+          !strcmp(state_buf, "1 1 1 0 1"),
+          "v0180: cmd_run aura-power writes '1 1 1 0 1'");
+
+    /* Real BIOS/EC factory curve fetch (pwmN_enable = 3) */
+    fan_curve_t fcpu = {0}, fgpu = {0};
+    CHECK(ctrl_fan_read_factory(&hw, &fcpu, &fgpu) == 0,
+          "v0180: ctrl_fan_read_factory succeeds on mock hwmon");
+    CHECK(ut_read_int("/sys/class/hwmon/hwmon2/pwm1_enable") == 3 &&
+          ut_read_int("/sys/class/hwmon/hwmon2/pwm2_enable") == 3 &&
+          !hw.fan_cpu_on && !hw.fan_gpu_on &&
+          fcpu.n == 8 && fcpu.temp_c[0] == 37 &&
+          fgpu.n == 8 && fgpu.temp_c[0] == 45,
+          "v0180: ctrl_fan_read_factory writes 3 to pwm1/2_enable and reads back curves");
+
+    /* settings.ini persistence for fan_safety_floor toggle */
+    g_prefs.fan_safety_floor = false;
+    CHECK(settings_save(&hw) == 0, "v0180: settings_save fan_safety_floor=0");
+    g_prefs.fan_safety_floor = true;
+    CHECK(settings_load(&hw) == 0 && !g_prefs.fan_safety_floor,
+          "v0180: settings_load restores fan_safety_floor=0");
+    g_prefs.fan_safety_floor = true;
+    CHECK(settings_save(&hw) == 0 && settings_load(&hw) == 0 && g_prefs.fan_safety_floor,
+          "v0180: settings_load restores fan_safety_floor=1");
+
+    unsetenv("CTRON_SYSFS_ROOT");
+    unsetenv("CTRON_CONFIG");
+    mock_rm_rf(root);
+    mock_rm_rf(cfg);
+}
+
+static void check_mock_3fan_mid(void)
+{
+    char tmpl[] = "/tmp/ctron-3fan-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL, "3fan: mkdtemp");
+    if (!root)
+        return;
+
+    char cfg_tmpl[] = "/tmp/ctron-3fan-cfg-XXXXXX";
+    char *cfg = mkdtemp(cfg_tmpl);
+    CHECK(cfg != NULL, "3fan: mkdtemp cfg");
+    if (!cfg) {
+        mock_rm_rf(root);
+        return;
+    }
+
+    build_mock_tuf(root, true, false);
+    /* Remove asusd RONs so pure-sysfs snapshot round-trip has no daemon steps */
+    {
+        char rp[640];
+        snprintf(rp, sizeof rp, "%s/etc/asusd/asusd.ron", root);
+        unlink(rp);
+        snprintf(rp, sizeof rp, "%s/etc/asusd/aura_tuf.ron", root);
+        unlink(rp);
+    }
+
+    /* 1. Verify 2-fan machine first: has_fan_mid==false, mid CLI rejected */
+    setenv("CTRON_SYSFS_ROOT", root, 1);
+    setenv("CTRON_CONFIG", cfg, 1);
+    {
+        hw_state_t hw2;
+        hw_init(&hw2);
+        hw_refresh_live(&hw2);
+        CHECK(!hw2.has_fan_mid && !hw2.has_fan_mid_rpm && hw2.rpm_mid == -1,
+              "3fan(2fan host): has_fan_mid=false, rpm_mid=-1");
+        char err[128] = "";
+        CHECK(cmd_run(&hw2, "fan", "mid on", err, sizeof err) != 0 &&
+                  strstr(err, "mid") != NULL,
+              "3fan(2fan host): cmd_run fan mid on refused cleanly");
+        CHECK(cmd_run(&hw2, "fan-curve", "mid 40,60 80,120", err, sizeof err) != 0 &&
+                  strstr(err, "mid") != NULL,
+              "3fan(2fan host): cmd_run fan-curve mid refused cleanly");
+    }
+
+    /* 2. Add 3rd fan sysfs nodes: fan3_input + pwm3_enable + pwm3_auto_point1..8 */
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/fan3_input", "2400\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon2/pwm3_enable", "1\n");
+    const int mt[8] = { 38, 48, 58, 66, 74, 82, 90, 98 };
+    const int mp[8] = { 25, 55, 85, 115, 150, 185, 220, 255 };
+    for (int i = 0; i < 8; i++) {
+        char rel[128], val[16];
+        snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon2/pwm3_auto_point%d_temp", i + 1);
+        snprintf(val, sizeof val, "%d\n", mt[i]);
+        mock_write_str(root, rel, val);
+        snprintf(rel, sizeof rel, "/sys/class/hwmon/hwmon2/pwm3_auto_point%d_pwm", i + 1);
+        snprintf(val, sizeof val, "%d\n", mp[i]);
+        mock_write_str(root, rel, val);
+    }
+
+    hw_state_t hw;
+    hw_init(&hw);
+    hw_refresh_fast(&hw);
+    hw_refresh_live(&hw);
+    CHECK(hw.has_fan_mid && hw.has_fan_mid_rpm &&
+              hw.rpm_mid == 2400 && hw.fan_mid_on &&
+              hw.fan_mid.n == 8 && hw.fan_mid.temp_c[0] == 38 &&
+              hw.fan_mid.pwm[7] == 255,
+          "3fan: auto-detects has_fan_mid, has_fan_mid_rpm, rpm_mid=2400 & pwm3 curve");
+
+    /* Glitch spike on fan3_input (25500 RPM) filtered honestly to -1 */
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/fan3_input", "25500\n");
+    hw_refresh_fast(&hw);
+    CHECK(hw.rpm_mid == -1 && hw.has_fan_mid_rpm,
+          "3fan: fan3_input glitch spike filtered to -1 without losing probe");
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/fan3_input", "2400\n");
+    hw_refresh_fast(&hw);
+    CHECK(hw.rpm_mid == 2400, "3fan: fan3_input recovers cleanly");
+
+    /* CLI fan-curve mid + fan-write + read-back verify */
+    char err[128] = "";
+    CHECK(cmd_run(&hw, "fan-curve", "mid 40,52,62,70,78,84,90,96 30,60,90,120,155,190,225,255",
+                  err, sizeof err) == 0 && hw.fan_staged,
+          "3fan: cmd_run fan-curve mid stages curve");
+    hw.fan_cpu_on = true;
+    hw.fan_gpu_on = true;
+    hw.fan_mid_on = true;
+    CHECK(ctrl_fan_write(&hw) == 0 && !hw.fan_staged &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm3_enable") == 1 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm3_auto_point1_temp") == 40 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm3_auto_point8_temp") == 96,
+          "3fan: ctrl_fan_write writes and read-back verifies pwm3");
+
+    /* cmd_run fan mid off leaves cpu & gpu on */
+    CHECK(cmd_run(&hw, "fan", "mid off", err, sizeof err) == 0 &&
+              hw.fan_cpu_on && hw.fan_gpu_on && !hw.fan_mid_on &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm1_enable") == 1 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm2_enable") == 1 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm3_enable") == 2,
+          "3fan: cmd_run fan mid off disables only pwm3_enable");
+
+    /* BIOS/EC factory curve fetch writes 3 to pwm1/2/3_enable and reads back all 3 */
+    fan_curve_t fc = {0}, fg = {0}, fm = {0};
+    CHECK(ctrl_fan_read_factory_ex(&hw, &fc, &fg, &fm) == 0 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm1_enable") == 3 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm2_enable") == 3 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm3_enable") == 3 &&
+              !hw.fan_cpu_on && !hw.fan_gpu_on && !hw.fan_mid_on &&
+              fm.n == 8 && fm.temp_c[0] == 40,
+          "3fan: ctrl_fan_read_factory_ex resets pwm1/2/3_enable=3 and reads MID");
+
+    /* Snapshot export -> mutate MID -> diff -> import restores MID */
+    hw.fan_cpu_on = hw.fan_gpu_on = hw.fan_mid_on = true;
+    CHECK(ctrl_fan_write(&hw) == 0, "3fan: re-enable all 3 fans before export");
+    hw_refresh_live(&hw);
+    CHECK(profile_export("snap3", &hw) == 0, "3fan: snapshot export snap3");
+    CHECK(cmd_run(&hw, "fan-curve", "mid 35,45,55,65,75,82,90,98 20,40,60,80,100,140,180,220",
+                  err, sizeof err) == 0 && ctrl_fan_write(&hw) == 0,
+          "3fan: mutate MID curve");
+    {
+        profile_meta_t pm;
+        char d[128] = "";
+        CHECK(profile_meta_parse("snap3", &pm) == 0 && pm.fan_mid_on == 1 &&
+                  pm.fan_mid_t[0] != '\0',
+              "3fan: snapshot preserves fan_mid");
+        profile_meta_diff(&hw, &pm, d, sizeof d);
+        CHECK(strstr(d, "curve-mid") != NULL, "3fan: snapshot diff detects curve-mid");
+        CHECK(profile_import("snap3", &hw, err, sizeof err) == 0,
+              "3fan: snapshot import restores MID");
+        hw_refresh_live(&hw);
+        CHECK(profile_meta_diff_count(&hw, &pm) == 0 &&
+                  ut_read_int("/sys/class/hwmon/hwmon2/pwm3_auto_point1_temp") == 40,
+              "3fan: post-import diff == 0 and pwm3 restored");
+    }
+
+    /* settings_save writes fan_mid_* when has_fan_mid=true */
+    CHECK(settings_save(&hw) == 0, "3fan: settings_save");
+    {
+        hw_state_t loaded;
+        memset(&loaded, 0, sizeof loaded);
+        loaded.has_fan_curve = false; /* allow settings_load to populate */
+        CHECK(settings_load(&loaded) == 0 && loaded.fan_mid_on &&
+                  loaded.fan_mid.temp_c[0] == 40,
+              "3fan: settings_load restores fan_mid_on and fan_mid curve");
+    }
+
+    /* Cross-host tolerance: 2-fan laptop importing 3-fan snapshot succeeds cleanly */
+    {
+        char p3[640];
+        snprintf(p3, sizeof p3, "%s/sys/class/hwmon/hwmon2/pwm3_enable", root);
+        unlink(p3);
+        hw_state_t hw2;
+        hw_init(&hw2);
+        hw_refresh_live(&hw2);
+        CHECK(!hw2.has_fan_mid, "3fan->2fan: pwm3_enable removed -> has_fan_mid=false");
+        CHECK(profile_import("snap3", &hw2, err, sizeof err) == 0,
+              "3fan->2fan: importing 3-fan snapshot on 2-fan host succeeds cleanly");
+    }
+
+    unsetenv("CTRON_SYSFS_ROOT");
+    unsetenv("CTRON_CONFIG");
+    mock_rm_rf(root);
+    mock_rm_rf(cfg);
+}
+
+static void check_mock_bios_factory_cache(void)
+{
+    char tmpl[] = "/tmp/ctron-ecfac-XXXXXX";
+    char *root = mkdtemp(tmpl);
+    CHECK(root != NULL, "ecfac: mkdtemp");
+    if (!root)
+        return;
+
+    char cfg_tmpl[] = "/tmp/ctron-ecfac-cfg-XXXXXX";
+    char *cfg = mkdtemp(cfg_tmpl);
+    CHECK(cfg != NULL, "ecfac: mkdtemp cfg");
+    if (!cfg) {
+        mock_rm_rf(root);
+        return;
+    }
+
+    build_mock_tuf(root, true, false);
+    /* Test kernel 6.14+/7.x /sys/class/platform-profile/platform-profile-0 fallback */
+    {
+        char lp[640];
+        snprintf(lp, sizeof lp, "%s/sys/firmware/acpi/platform_profile", root);
+        unlink(lp);
+        snprintf(lp, sizeof lp, "%s/sys/firmware/acpi/platform_profile_choices", root);
+        unlink(lp);
+        mock_write_str(root, "/sys/class/platform-profile/platform-profile-0/profile", "quiet\n");
+        mock_write_str(root, "/sys/class/platform-profile/platform-profile-0/choices",
+                       "quiet balanced performance\n");
+    }
+
+    setenv("CTRON_SYSFS_ROOT", root, 1);
+    setenv("CTRON_CONFIG", cfg, 1);
+
+    hw_state_t hw;
+    hw_init(&hw);
+    hw_refresh_live(&hw);
+    CHECK(hw.profile == HW_QUIET && hw_read_platform_profile() == HW_QUIET,
+          "ecfac: kernel 7.x platform-profile-0 read returns HW_QUIET");
+    CHECK(ctrl_set_profile(&hw, HW_BALANCED) == 0 && hw.profile == HW_BALANCED,
+          "ecfac: ctrl_set_profile writes to platform-profile-0");
+    {
+        char pb[32] = "";
+        CHECK(ut_read_file("/sys/class/platform-profile/platform-profile-0/profile",
+                           pb, sizeof pb) == 0 && !strcmp(pb, "balanced"),
+              "ecfac: platform-profile-0 updated to balanced");
+    }
+    /* Fast poll detects external profile switch on platform-profile-0 */
+    mock_write_str(root, "/sys/class/platform-profile/platform-profile-0/profile", "quiet\n");
+    hw_refresh_fast(&hw);
+    CHECK(hw.profile == HW_QUIET,
+          "ecfac: hw_refresh_fast tracks external platform-profile-0 change");
+
+    /* Stage distinct custom curves in memory while mock sysfs holds factory points (37..95 / 45..95) */
+    fan_from_csv(&hw.fan_cpu, "45,55,65,75,82,88,92,98", "90,110,130,155,180,205,230,255");
+    fan_from_csv(&hw.fan_gpu, "48,58,68,76,82,88,92,98", "95,115,135,160,185,210,235,255");
+    hw.fan_cpu_on = true;
+    hw.fan_gpu_on = true;
+
+    bool fac_ok = false;
+    CHECK(ctrl_fan_disable_with_factory(&hw, &fac_ok) == 0 && fac_ok,
+          "ecfac: ctrl_fan_disable_with_factory succeeds and fetches BIOS curve");
+    CHECK(ut_read_int("/sys/class/hwmon/hwmon2/pwm1_enable") == 3 &&
+          ut_read_int("/sys/class/hwmon/hwmon2/pwm2_enable") == 3 &&
+          !hw.fan_cpu_on && !hw.fan_gpu_on &&
+          hw.fan_factory_valid[HW_QUIET] &&
+          hw.fan_cpu_factory[HW_QUIET].temp_c[0] == 37 &&
+          hw.fan_gpu_factory[HW_QUIET].temp_c[0] == 45,
+          "ecfac: active profile (Quiet) BIOS factory curves cached from sysfs");
+    CHECK(hw.fan_custom_preserved &&
+          hw.fan_cpu.temp_c[0] == 45 && hw.fan_gpu.temp_c[0] == 48,
+          "ecfac: user custom curves preserved in memory when disabling to BIOS EC");
+
+    /* Live refresh while Custom OFF must NOT clobber preserved custom curves */
+    hw_refresh_live(&hw);
+    CHECK(!hw.fan_cpu_on && !hw.fan_gpu_on && hw.fan_custom_preserved &&
+          hw.fan_cpu.temp_c[0] == 45 && hw.fan_gpu.temp_c[0] == 48,
+          "ecfac: hw_refresh_live keeps preserved custom curves intact");
+
+    /* Save settings -> fresh restart restores BOTH BIOS cache AND preserved custom curve */
+    CHECK(settings_save(&hw) == 0, "ecfac: settings_save writes fan_fac_* cache");
+    {
+        hw_state_t re;
+        hw_init(&re);
+        CHECK(!re.fan_cpu_on && re.fan_cpu.temp_c[0] == 37 &&
+              !re.fan_factory_valid[HW_QUIET],
+              "ecfac: fresh hw_init reads sysfs factory table before settings_load");
+        CHECK(settings_load(&re) == 0 &&
+              re.fan_factory_valid[HW_QUIET] &&
+              re.fan_cpu_factory[HW_QUIET].temp_c[0] == 37 &&
+              re.fan_gpu_factory[HW_QUIET].temp_c[0] == 45 &&
+              re.fan_custom_preserved && !re.fan_staged &&
+              re.fan_cpu.temp_c[0] == 45 && re.fan_gpu.temp_c[0] == 48,
+              "ecfac: restart settings_load restores BIOS cache + preserved custom curve");
+
+        /* Re-enabling Custom ON writes preserved custom curve back to sysfs */
+        CHECK(ctrl_fan_set_enabled_ex(&re, true, true, false) == 0 &&
+              re.fan_cpu_on && re.fan_gpu_on && !re.fan_custom_preserved &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm1_enable") == 1 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm1_auto_point1_temp") == 45 &&
+              ut_read_int("/sys/class/hwmon/hwmon2/pwm2_auto_point1_temp") == 48,
+              "ecfac: re-enabling Custom ON restores preserved custom curve to EC");
+    }
+
+    /* Rule 3 model-mismatch guard: another laptop model never loads cached BIOS curves */
+    {
+        hw_state_t other;
+        memset(&other, 0, sizeof other);
+        snprintf(other.model, sizeof other.model, "Different Laptop Model X1");
+        CHECK(settings_load(&other) == 0 &&
+              !other.fan_factory_valid[HW_QUIET] &&
+              !other.fan_factory_valid[HW_BALANCED] &&
+              !other.fan_factory_valid[HW_PERFORMANCE],
+              "ecfac: mismatched model rejects cached fan_fac_* BIOS tables");
+    }
+
+    /* Passwordless asusctl fallback when sysfs pwmN_enable is read-only (0444,
+     * no udev rule / no sudo -n): verifies --default read-back, custom --data
+     * preservation, and --enable-fan-curves false so EC stays in factory auto. */
+    if (geteuid() != 0) {
+        char bin_tmpl[] = "/tmp/ctron-ecfac-bin-XXXXXX";
+        char *bindir = mkdtemp(bin_tmpl);
+        CHECK(bindir != NULL, "ecfac(asusctl): mkdtemp bin");
+        if (bindir) {
+            char script[640], logf[640], hwdir[640], p1[640], p2[640];
+            snprintf(script, sizeof script, "%s/asusctl", bindir);
+            snprintf(logf, sizeof logf, "%s/calls.log", bindir);
+            snprintf(hwdir, sizeof hwdir, "%s/sys/class/hwmon/hwmon2", root);
+            snprintf(p1, sizeof p1, "%s/pwm1_enable", hwdir);
+            snprintf(p2, sizeof p2, "%s/pwm2_enable", hwdir);
+
+            FILE *sf = fopen(script, "w");
+            CHECK(sf != NULL, "ecfac(asusctl): create mock asusctl");
+            if (sf) {
+                fprintf(sf,
+                        "#!/bin/sh\n"
+                        "echo \"$*\" >> '%s'\n"
+                        "case \"$*\" in\n"
+                        "  *--default*)\n"
+                        "    chmod 0644 '%s' '%s'\n"
+                        "    printf '32\\n' > '%s/pwm1_auto_point1_temp'\n"
+                        "    printf '42\\n' > '%s/pwm2_auto_point1_temp'\n"
+                        "    printf '2\\n' > '%s'\n"
+                        "    printf '2\\n' > '%s'\n"
+                        "    chmod 0444 '%s' '%s'\n"
+                        "    ;;\n"
+                        "  *--data*)\n"
+                        "    chmod 0644 '%s' '%s'\n"
+                        "    printf '1\\n' > '%s'\n"
+                        "    printf '1\\n' > '%s'\n"
+                        "    chmod 0444 '%s' '%s'\n"
+                        "    ;;\n"
+                        "  *--enable-fan-curves\\ false*)\n"
+                        "    chmod 0644 '%s' '%s'\n"
+                        "    printf '2\\n' > '%s'\n"
+                        "    printf '2\\n' > '%s'\n"
+                        "    chmod 0444 '%s' '%s'\n"
+                        "    ;;\n"
+                        "esac\n"
+                        "exit 0\n",
+                        logf,
+                        p1, p2, hwdir, hwdir, p1, p2, p1, p2,
+                        p1, p2, p1, p2, p1, p2,
+                        p1, p2, p1, p2, p1, p2);
+                fclose(sf);
+                chmod(script, 0755);
+            }
+
+            const char *old_path = getenv("PATH");
+            char old_path_copy[1024] = "";
+            if (old_path)
+                snprintf(old_path_copy, sizeof old_path_copy, "%s", old_path);
+            char new_path[1400];
+            snprintf(new_path, sizeof new_path, "%s:%s", bindir, old_path_copy);
+            setenv("PATH", new_path, 1);
+
+            chmod(p1, 0444);
+            chmod(p2, 0444);
+
+            hw_state_t ahw;
+            hw_init(&ahw);
+            ahw.has_asusctl = true;
+            fan_from_csv(&ahw.fan_cpu, "45,55,65,75,82,88,92,98",
+                         "90,110,130,155,180,205,230,255");
+            fan_from_csv(&ahw.fan_gpu, "48,58,68,76,82,88,92,98",
+                         "95,115,135,160,185,210,235,255");
+            ahw.fan_cpu_on = false;
+            ahw.fan_gpu_on = false;
+
+            fan_curve_t rcpu = {0}, rgpu = {0};
+            CHECK(ctrl_fan_read_factory_ex(&ahw, &rcpu, &rgpu, NULL) == 0,
+                  "ecfac(asusctl): fallback succeeds on 0444 sysfs");
+            CHECK(ahw.fan_factory_valid[HW_QUIET] &&
+                  rcpu.temp_c[0] == 32 && rgpu.temp_c[0] == 42 &&
+                  ahw.fan_cpu_factory[HW_QUIET].temp_c[0] == 32 &&
+                  ahw.fan_gpu_factory[HW_QUIET].temp_c[0] == 42,
+                  "ecfac(asusctl): read back real BIOS curves from hwmon");
+            CHECK(ahw.fan_cpu.temp_c[0] == 45 && ahw.fan_gpu.temp_c[0] == 48 &&
+                  !ahw.fan_cpu_on && !ahw.fan_gpu_on &&
+                  ut_read_int("/sys/class/hwmon/hwmon2/pwm1_enable") == 2 &&
+                  ut_read_int("/sys/class/hwmon/hwmon2/pwm2_enable") == 2,
+                  "ecfac(asusctl): preserved custom curves & left EC in factory auto (2)");
+
+            char logbuf[1024] = "";
+            CHECK(ut_read_file_all(logf, logbuf, sizeof logbuf) == 0 &&
+                  strstr(logbuf, "--default") != NULL &&
+                  strstr(logbuf, "--fan cpu --data") != NULL &&
+                  strstr(logbuf, "--fan gpu --data") != NULL &&
+                  strstr(logbuf, "--enable-fan-curves false") != NULL,
+                  "ecfac(asusctl): ran --default, restored --data, then disabled custom mode");
+
+            chmod(p1, 0644);
+            chmod(p2, 0644);
+            if (old_path_copy[0])
+                setenv("PATH", old_path_copy, 1);
+            else
+                unsetenv("PATH");
+            mock_rm_rf(bindir);
+        }
+    }
+
+    unsetenv("CTRON_SYSFS_ROOT");
+    unsetenv("CTRON_CONFIG");
+    mock_rm_rf(root);
+    mock_rm_rf(cfg);
+}
+
 void test_sysfs_mock_run(void)
 {
     check_pl_order();
@@ -2509,4 +3022,7 @@ void test_sysfs_mock_run(void)
     check_mock_intel_phase_b();
     check_mock_v0163_fixes();
     check_mock_v0170_independence();
+    check_mock_v0180_tier1();
+    check_mock_3fan_mid();
+    check_mock_bios_factory_cache();
 }

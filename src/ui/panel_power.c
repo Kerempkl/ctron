@@ -408,8 +408,9 @@ static void pw_nudge_row(int row, int dir)
             g_ui.pwv_pl3 += 5 * dir;
         }
         g_ui.pwv_pl_off = false;
-        ctrl_pl_order(hw->pl_n, &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3,
-                      smin, smax, pmin, pmax, fmin, fmax);
+        ctrl_pl_order_from(hw->pl_n, row - PW_PL1,
+                           &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3,
+                           smin, smax, pmin, pmax, fmin, fmax);
         g_ui.pw_touched |= PW_T_PL;
         break;
     }
@@ -777,8 +778,9 @@ static void pw_commit_typed(void)
         else if (g_ui.pw_sel == PW_PL2) g_ui.pwv_pl2 = v;
         else g_ui.pwv_pl3 = v;
         g_ui.pwv_pl_off = false;
-        ctrl_pl_order(hw->pl_n, &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3,
-                      smin, smax, pmin, pmax, fmin, fmax);
+        ctrl_pl_order_from(hw->pl_n, g_ui.pw_sel - PW_PL1,
+                           &g_ui.pwv_pl1, &g_ui.pwv_pl2, &g_ui.pwv_pl3,
+                           smin, smax, pmin, pmax, fmin, fmax);
         g_ui.pw_touched |= PW_T_PL;
         break;
     }
@@ -820,7 +822,7 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
 
     pw_sync_untouched(hw);
 
-    char spl[56], sppt[56], fppt[56], gclk[56], cfq[56], ctmp[56];
+    char spl[64], sppt[64], fppt[64], gclk[56], cfq[56], ctmp[64];
     char cb[32], lim[48], modev[80];
     char rspl[24], rsppt[24], rfppt[24], rcfq[32], rctmp[24];
     pw_refresh_limits();
@@ -845,12 +847,13 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
 
     bool pl_touch = (g_ui.pw_touched & PW_T_PL) != 0;
     bool ct_touch = (g_ui.pw_touched & PW_T_CPUTEMP) != 0;
+    bool pl_mem = hw->pl_set_valid && !hw->pl_set_off;
     ws_fmt_val_ppt(spl,  sizeof(spl),  hw->pl1, hw->pl_set_1,
-                hw->pl_set_valid, g_ui.pwv_pl1, pl_touch, rspl);
+                pl_mem, g_ui.pwv_pl1, pl_touch, rspl);
     ws_fmt_val_ppt(sppt, sizeof(sppt), hw->pl2, hw->pl_set_2,
-                hw->pl_set_valid, g_ui.pwv_pl2, pl_touch, rsppt);
+                pl_mem, g_ui.pwv_pl2, pl_touch, rsppt);
     ws_fmt_val_ppt(fppt, sizeof(fppt), hw->pl3, hw->pl_set_3,
-                hw->pl_set_valid, g_ui.pwv_pl3, pl_touch, rfppt);
+                pl_mem, g_ui.pwv_pl3, pl_touch, rfppt);
     if (!pw_cputemp_avail(hw))
         snprintf(ctmp, sizeof(ctmp), "-- (BIOS locked / unsupported)");
     else
@@ -899,9 +902,13 @@ static void draw_power_list(struct ncplane *n, const rect_t *r)
     else
         snprintf(lim, sizeof(lim), "%s", hw->pl_off ? "removed (max)" : "on");
 
-    char prof[64], epp[64];
+    char prof[80], epp[64];
     ws_fmt_val_enum(prof, sizeof(prof), hw_profile_name(hw->profile),
                  hw_profile_name((hw_profile_t)g_ui.pwv_profile));
+    if (hw->charge_mode == 2) {
+        size_t pl = strlen(prof);
+        snprintf(prof + pl, sizeof(prof) - pl, " · USB-C PD");
+    }
     {
         static int prev_conflict = 0, prev_enf = -1;
         int enf = hw_asusd_enforced(hw);

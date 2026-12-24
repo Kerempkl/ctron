@@ -348,8 +348,16 @@ int cmd_status(hw_state_t *hw)
                hw->load1, hw->load5, hw->load15);
     else if (hw->load1 >= 0)
         printf("  Load           : %.2f\n", hw->load1);
-    printf("  Fan RPM        : %s / %s (cpu/gpu)\n",
-           dash_if(v3, sizeof(v3), hw->rpm_cpu), dash_if(v4, sizeof(v4), hw->rpm_gpu));
+    if (hw->has_fan_mid_rpm || hw->rpm_mid >= 0) {
+        char vm[16];
+        printf("  Fan RPM        : %s / %s / %s (cpu/gpu/mid)\n",
+               dash_if(v3, sizeof(v3), hw->rpm_cpu),
+               dash_if(v4, sizeof(v4), hw->rpm_gpu),
+               dash_if(vm, sizeof(vm), hw->rpm_mid));
+    } else {
+        printf("  Fan RPM        : %s / %s (cpu/gpu)\n",
+               dash_if(v3, sizeof(v3), hw->rpm_cpu), dash_if(v4, sizeof(v4), hw->rpm_gpu));
+    }
     printf("  Profile        : %s\n", hw_profile_name(hw->profile));
     {
         int enf = hw_asusd_enforced(hw);
@@ -378,10 +386,17 @@ int cmd_status(hw_state_t *hw)
     }
     char pwr[24];
     hw_fmt_power(pwr, sizeof(pwr), hw->bat_mw_known, hw->bat_mw);
+    const char *ac_tag = hw->ac_online ? " (AC)" : "";
+    if (hw->charge_mode == 1)
+        ac_tag = " (AC barrel)";
+    else if (hw->charge_mode == 2)
+        ac_tag = " (USB-C PD)";
+    else if (hw->charge_mode == 3)
+        ac_tag = " (AC + USB-C)";
     printf("  Battery        : %s%% %s %s%s limit %s%%",
            dash_if(v1, sizeof(v1), hw->bat_pct),
            hw->bat_status[0] ? hw->bat_status : "--",
-           pwr, hw->ac_online ? " (AC)" : "",
+           pwr, ac_tag,
            hw->bat_limit > 0 ? dash_if(v2, sizeof(v2), hw->bat_limit) : "--");
     if (hw->bat_now_mwh >= 0 && hw->bat_full_mwh > 0)
         printf(" · %.1f/%.1f Wh", hw->bat_now_mwh / 1000.0,
@@ -417,7 +432,11 @@ int cmd_status(hw_state_t *hw)
         printf("  Aura           : %s", hw_aura_mode_label(hw->aura_mode, lab, sizeof(lab)));
         if (hw->aura_rgb >= 0)
             printf(" #%06x", hw->aura_rgb);
-        printf(" · effects: %s\n", hw_aura_effects_label(hw, effs, sizeof(effs)));
+        printf(" · effects: %s", hw_aura_effects_label(hw, effs, sizeof(effs)));
+        if (hw->aura_pwr_boot >= 0 && hw->aura_pwr_awake >= 0 && hw->aura_pwr_sleep >= 0)
+            printf(" · power: %d,%d,%d",
+                   hw->aura_pwr_boot, hw->aura_pwr_awake, hw->aura_pwr_sleep);
+        printf("\n");
     }
     {
         char ct[128], cp[128], gt[128], gp[128];
@@ -425,6 +444,11 @@ int cmd_status(hw_state_t *hw)
         fan_to_csv(&hw->fan_gpu, gt, sizeof(gt), gp, sizeof(gp));
         printf("  Fan curve cpu  : %s %s (%s)\n", ct, cp, hw->fan_cpu_on ? "on" : "off");
         printf("  Fan curve gpu  : %s %s (%s)\n", gt, gp, hw->fan_gpu_on ? "on" : "off");
+        if (hw->has_fan_mid) {
+            char mt[128], mp[128];
+            fan_to_csv(&hw->fan_mid, mt, sizeof(mt), mp, sizeof(mp));
+            printf("  Fan curve mid  : %s %s (%s)\n", mt, mp, hw->fan_mid_on ? "on" : "off");
+        }
     }
     if (hw->gpu_clock_lock > 0)
         printf("  GPU clock      : locked %d MHz\n", hw->gpu_clock_lock);
@@ -570,8 +594,11 @@ int cmd_status_json(const hw_state_t *hw)
 
     printf(",\n  \"fans\": {\"cpu_rpm\": "); json_int_min(hw->rpm_cpu, 0);
     printf(", \"gpu_rpm\": "); json_int_min(hw->rpm_gpu, 0);
-    printf(", \"cpu_custom\": %s, \"gpu_custom\": %s",
-           hw->fan_cpu_on ? "true" : "false", hw->fan_gpu_on ? "true" : "false");
+    printf(", \"mid_rpm\": "); json_int_min(hw->rpm_mid, 0);
+    printf(", \"has_mid\": %s", (hw->has_fan_mid || hw->has_fan_mid_rpm) ? "true" : "false");
+    printf(", \"cpu_custom\": %s, \"gpu_custom\": %s, \"mid_custom\": %s",
+           hw->fan_cpu_on ? "true" : "false", hw->fan_gpu_on ? "true" : "false",
+           hw->fan_mid_on ? "true" : "false");
     printf(", \"acpi_temp_c\": ");
     if (hw->acpi_temp_mc > 0) printf("%.1f", hw->acpi_temp_mc / 1000.0);
     else fputs("null", stdout);
@@ -659,6 +686,7 @@ int cmd_status_json(const hw_state_t *hw)
     printf(",\n  \"battery\": {\"pct\": "); json_int_min(hw->bat_pct, 0);
     printf(", \"status\": "); json_str(hw->bat_status[0] ? hw->bat_status : NULL);
     printf(", \"ac_online\": %s", hw->ac_online ? "true" : "false");
+    printf(", \"charge_mode\": "); json_str(hw_charge_mode_json(hw->charge_mode));
     printf(", \"power_mw\": ");
     if (hw->bat_mw_known) printf("%d", hw->bat_mw); else fputs("null", stdout);
     printf(", \"now_mwh\": "); json_int_min(hw->bat_now_mwh, 0);
@@ -718,15 +746,29 @@ int cmd_watch(hw_state_t *hw)
         char tc[16], tg[16], hz[16], rc[16], rg[16], bp[16], pwr[24];
         hw_refresh_fast(hw);
         hw_fmt_power(pwr, sizeof(pwr), hw->bat_mw_known, hw->bat_mw);
-        printf("\r %3s°C  GPU %3s°C  %4s MHz  fan %4s/%4s rpm  BAT %3s%% %-11s %s  %s   ",
-               dash_if(tc, sizeof(tc), hw->cpu_temp),
-               dash_if(tg, sizeof(tg), hw->gpu_temp),
-               hw->cpu_mhz_cur > 0 ? dash_if(hz, sizeof(hz), hw->cpu_mhz_cur) : "--",
-               dash_if(rc, sizeof(rc), hw->rpm_cpu),
-               dash_if(rg, sizeof(rg), hw->rpm_gpu),
-               dash_if(bp, sizeof(bp), hw->bat_pct),
-               hw->bat_status[0] ? hw->bat_status : "--",
-               pwr, hw_profile_name(hw->profile));
+        if (hw->has_fan_mid_rpm || hw->rpm_mid >= 0) {
+            char rm[16];
+            printf("\r %3s°C  GPU %3s°C  %4s MHz  fan %4s/%4s/%4s rpm  BAT %3s%% %-11s %s  %s   ",
+                   dash_if(tc, sizeof(tc), hw->cpu_temp),
+                   dash_if(tg, sizeof(tg), hw->gpu_temp),
+                   hw->cpu_mhz_cur > 0 ? dash_if(hz, sizeof(hz), hw->cpu_mhz_cur) : "--",
+                   dash_if(rc, sizeof(rc), hw->rpm_cpu),
+                   dash_if(rg, sizeof(rg), hw->rpm_gpu),
+                   dash_if(rm, sizeof(rm), hw->rpm_mid),
+                   dash_if(bp, sizeof(bp), hw->bat_pct),
+                   hw->bat_status[0] ? hw->bat_status : "--",
+                   pwr, hw_profile_name(hw->profile));
+        } else {
+            printf("\r %3s°C  GPU %3s°C  %4s MHz  fan %4s/%4s rpm  BAT %3s%% %-11s %s  %s   ",
+                   dash_if(tc, sizeof(tc), hw->cpu_temp),
+                   dash_if(tg, sizeof(tg), hw->gpu_temp),
+                   hw->cpu_mhz_cur > 0 ? dash_if(hz, sizeof(hz), hw->cpu_mhz_cur) : "--",
+                   dash_if(rc, sizeof(rc), hw->rpm_cpu),
+                   dash_if(rg, sizeof(rg), hw->rpm_gpu),
+                   dash_if(bp, sizeof(bp), hw->bat_pct),
+                   hw->bat_status[0] ? hw->bat_status : "--",
+                   pwr, hw_profile_name(hw->profile));
+        }
         usleep((useconds_t)g_prefs.poll_ms * 1000);
     }
     printf("\n");
@@ -966,6 +1008,7 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
         printf(", \"armoury\": %s", hw->has_armoury ? "true" : "false");
         printf(", \"fan_curve\": %s", hw->has_fan_curve ? "true" : "false");
         printf(", \"fan_rpm\": %s", hw->has_fan_rpm ? "true" : "false");
+        printf(", \"fan_mid\": %s", (hw->has_fan_mid || hw->has_fan_mid_rpm) ? "true" : "false");
         printf(", \"cpu_temp_c\": "); json_int_min(hw->cpu_temp, 0);
         printf(", \"cpu_temp_sensor\": "); json_str(temp_sensor);
         printf(", \"per_core_temp\": %s", hw->has_core_temp ? "true" : "false");
@@ -979,7 +1022,11 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
         printf(", \"igpu_driver\": "); json_str(igpu_drv);
         printf(", \"kbd_led\": %s", hw->has_kbd_led ? "true" : "false");
         printf(", \"kbd_rgb_mode\": %s", hw->has_kbd_rgb_mode ? "true" : "false");
+        printf(", \"kbd_rgb_state\": %s", hw->has_kbd_rgb_state ? "true" : "false");
         printf(", \"aura\": %s", hw->has_aura ? "true" : "false");
+        printf(", \"charge_mode\": "); json_str(hw_charge_mode_json(hw->charge_mode));
+        printf(", \"asusd_linked_epp\": %s", hw->asusd_linked_epp ? "true" : "false");
+        printf(", \"asusd_ppt_group\": %s", hw->asusd_ppt_group ? "true" : "false");
         printf(", \"pl_sysfs\": %s", pl_sysfs ? "true" : "false");
         printf(", \"pl_iface\": "); json_str(pl_iface);
         printf(", \"pl_count\": %d", hw->pl_n);
@@ -1002,9 +1049,34 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
     if (topo[0])
         printf("  cpu topology  : %s\n", topo);
     printf("  asusctl       : %s\n", hw->has_asusctl ? "yes" : "no");
+    if (hw->asusd_linked_epp || hw->asusd_ppt_group) {
+        printf("  asusd hooks   : WARNING:");
+        if (hw->asusd_linked_epp)
+            printf(" platform_profile_linked_epp=true (resets EPP on profile change)");
+        if (hw->asusd_linked_epp && hw->asusd_ppt_group)
+            printf(" ·");
+        if (hw->asusd_ppt_group)
+            printf(" PPT profile tunings enabled (overwrites PPT on profile/AC change)");
+        printf("\n");
+    } else if (hw->has_asusctl) {
+        printf("  asusd hooks   : clean (no linked EPP / PPT takeover in asusd.ron)\n");
+    }
+    if (hw->charge_mode >= 0) {
+        const char *cm = hw_charge_mode_name(hw->charge_mode);
+        printf("  charger       : %s%s\n", cm ? cm : "unknown",
+               hw->charge_mode == 2
+                   ? " (NOTE: ASUS EC may cap Turbo/PPT on USB-C PD)" : "");
+    }
     printf("  asus-armoury  : %s\n", hw->has_armoury ? "yes" : "no");
-    printf("  fan curve     : %s\n", hw->has_fan_curve ? "hwmon asus_custom_fan_curve" : "missing");
-    printf("  fan rpm       : %s\n", hw->has_fan_rpm ? "hwmon asus" : "missing");
+    printf("  fan curve     : %s\n",
+           hw->has_fan_curve
+               ? (hw->has_fan_mid ? "hwmon asus_custom_fan_curve (3 fans: CPU/GPU/MID)"
+                                  : "hwmon asus_custom_fan_curve")
+               : "missing");
+    printf("  fan rpm       : %s\n",
+           hw->has_fan_rpm
+               ? (hw->has_fan_mid_rpm ? "hwmon asus (3 fans)" : "hwmon asus")
+               : "missing");
     {
         char t1[16], t2[16];
         printf("  cpu temp      : %s °C (%s", dash_if(t1, sizeof(t1), hw->cpu_temp),
@@ -1060,6 +1132,15 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
         printf("\n  aura effects  : %s\n", hw_aura_effects_label(hw, effs, sizeof(effs)));
     } else {
         printf("  aura          : no TUF kbd_rgb_mode or asusd aura interface\n");
+    }
+    if (hw->has_kbd_rgb_state) {
+        if (hw->aura_pwr_boot >= 0 && hw->aura_pwr_awake >= 0 && hw->aura_pwr_sleep >= 0)
+            printf("  kbd rgb power : boot=%s awake=%s sleep=%s (kbd_rgb_state)\n",
+                   hw->aura_pwr_boot ? "on" : "off",
+                   hw->aura_pwr_awake ? "on" : "off",
+                   hw->aura_pwr_sleep ? "on" : "off");
+        else
+            printf("  kbd rgb power : kbd_rgb_state (write-only; --aura-power boot,awake,sleep)\n");
     }
     printf("  pl sysfs      : %s\n", pl_sysfs ? "yes" : "no");
     printf("  pl iface      : %s (%d limits)\n",

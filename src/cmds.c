@@ -18,8 +18,8 @@ int cmd_is_key(const char *key)
     static const char *const keys[] = {
         "profile", "ac-profile", "battery-profile", "epp", "freq", "hz",
         "battery", "battery-oneshot", "pl", "cpu-temp", "nv-boost", "nv-temp",
-        "gpu-clock", "panel-od", "cpu-boost", "kbd", "aura", "fan",
-        "fan-curve", "fan-write", NULL
+        "gpu-clock", "panel-od", "cpu-boost", "kbd", "aura", "aura-power",
+        "fan", "fan-curve", "fan-write", NULL
     };
     if (!key || !key[0])
         return 0;
@@ -118,18 +118,27 @@ static int cmd_pl(hw_state_t *hw, const char *val, bool dry,
     return -1;
 }
 
-/* "cpu 40,60 80,120" or "gpu 40,60 80,120" */
+/* "cpu 40,60 80,120", "gpu 40,60 80,120", or "mid 40,60 80,120" */
 static int cmd_fan_curve(hw_state_t *hw, const char *val, bool dry,
                          char *err, size_t errn)
 {
     char which[8] = {0}, temps[128] = {0}, pwms[128] = {0}, extra[8] = {0};
     int n = sscanf(val, "%7s %127s %127s %7s", which, temps, pwms, extra);
-    if (n != 3 || (!ut_ascii_ieq(which, "cpu") && !ut_ascii_ieq(which, "gpu"))) {
-        errf(err, errn, "fan-curve: expected 'cpu|gpu <temps> <pwms>'");
+    if (n != 3 || (!ut_ascii_ieq(which, "cpu") && !ut_ascii_ieq(which, "gpu") &&
+                   !ut_ascii_ieq(which, "mid"))) {
+        errf(err, errn, "fan-curve: expected 'cpu|gpu|mid <temps> <pwms>'");
+        return -1;
+    }
+    if (ut_ascii_ieq(which, "mid") && (!dry || hw->has_fan_curve) &&
+        !hw->has_fan_mid) {
+        errf(err, errn, "fan-curve: no 3rd (mid) fan on this laptop");
         return -1;
     }
     fan_curve_t tmp;
-    fan_curve_t *fc = dry ? &tmp : (!ut_ascii_ieq(which, "gpu") ? &hw->fan_cpu : &hw->fan_gpu);
+    fan_curve_t *fc = dry ? &tmp
+                    : ut_ascii_ieq(which, "cpu") ? &hw->fan_cpu
+                    : ut_ascii_ieq(which, "gpu") ? &hw->fan_gpu
+                                                 : &hw->fan_mid;
     if (fan_from_csv(fc, temps, pwms) < 0) {
         errf(err, errn, "fan-curve: bad csv");
         return -1;
@@ -400,6 +409,14 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
     }
     if (ut_ascii_ieq(key, "aura"))
         return cmd_aura(hw, val, dry, err, errn);
+    if (ut_ascii_ieq(key, "aura-power")) {
+        int b = 0, a = 0, s = 0;
+        if (ctrl_aura_power_parse(val, &b, &a, &s) != 0) {
+            errf(err, errn, "aura-power: on|off|awake|<b,a,s>");
+            return -1;
+        }
+        return dry ? 0 : ctrl_set_aura_power(hw, b != 0, a != 0, s != 0);
+    }
     if (ut_ascii_ieq(key, "fan")) {
         if (ut_ascii_ieq(val, "stock"))
             return dry ? 0 : ctrl_fan_preset(hw, 0);
@@ -417,20 +434,31 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
             char side[8] = {0}, sw[8] = {0}, extra[8] = {0};
             int on;
             if (sscanf(val, "%7s %7s %7s", side, sw, extra) == 2 &&
-                (ut_ascii_ieq(side, "cpu") || ut_ascii_ieq(side, "gpu"))) {
+                (ut_ascii_ieq(side, "cpu") || ut_ascii_ieq(side, "gpu") ||
+                 ut_ascii_ieq(side, "mid"))) {
                 on = cmd_parse_bool(sw);
                 if (on < 0) {
-                    errf(err, errn, "fan: cpu|gpu on|off");
+                    errf(err, errn, "fan: cpu|gpu|mid on|off");
+                    return -1;
+                }
+                if (ut_ascii_ieq(side, "mid") && (!dry || hw->has_fan_curve) &&
+                    !hw->has_fan_mid) {
+                    errf(err, errn, "fan: no 3rd (mid) fan on this laptop");
                     return -1;
                 }
                 if (dry)
                     return 0;
-                /* the other side must be the live switch, not a stale
-                 * saved flag, or this write turns it the wrong way */
+                /* the other sides must be the live switches, not stale
+                 * saved flags, or this write turns them the wrong way */
                 hw_refresh_live(hw);
                 if (ut_ascii_ieq(side, "cpu"))
-                    return ctrl_fan_set_enabled(hw, on != 0, hw->fan_gpu_on);
-                return ctrl_fan_set_enabled(hw, hw->fan_cpu_on, on != 0);
+                    return ctrl_fan_set_enabled_ex(hw, on != 0, hw->fan_gpu_on,
+                                                   hw->fan_mid_on);
+                if (ut_ascii_ieq(side, "gpu"))
+                    return ctrl_fan_set_enabled_ex(hw, hw->fan_cpu_on, on != 0,
+                                                   hw->fan_mid_on);
+                return ctrl_fan_set_enabled_ex(hw, hw->fan_cpu_on,
+                                               hw->fan_gpu_on, on != 0);
             }
         }
         /* Saved fan curve in ~/.config/ctron/fan_curves/<name>.fc */
@@ -439,7 +467,7 @@ static int cmd_exec_impl(hw_state_t *hw, const char *key, const char *val,
             if (fcurve_parse(val, &fcm) == 0)
                 return dry ? 0 : fcurve_apply(val, hw, err, errn);
         }
-        errf(err, errn, "fan: stock|silent|cool|full|on|off|cpu on|gpu off|<saved-curve>");
+        errf(err, errn, "fan: stock|silent|cool|full|on|off|cpu|gpu|mid on|off|<saved-curve>");
         return -1;
     }
     if (ut_ascii_ieq(key, "fan-curve"))

@@ -400,6 +400,9 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
             } else if (ut_ascii_ieq(which, "gpu")) {
                 snprintf(m->fan_gpu_t, sizeof(m->fan_gpu_t), "%s", t);
                 snprintf(m->fan_gpu_p, sizeof(m->fan_gpu_p), "%s", p);
+            } else if (ut_ascii_ieq(which, "mid")) {
+                snprintf(m->fan_mid_t, sizeof(m->fan_mid_t), "%s", t);
+                snprintf(m->fan_mid_p, sizeof(m->fan_mid_p), "%s", p);
             }
         } else {
             char *eq = strchr(s, '=');
@@ -490,6 +493,8 @@ int profile_meta_parse(const char *name, profile_meta_t *m)
                 m->fan_cpu_on = atoi(val) ? 1 : 0;
             else if (ut_ascii_ieq(key, "fan_gpu"))
                 m->fan_gpu_on = atoi(val) ? 1 : 0;
+            else if (ut_ascii_ieq(key, "fan_mid"))
+                m->fan_mid_on = atoi(val) ? 1 : 0;
         }
     }
     fclose(f);
@@ -666,10 +671,15 @@ static int diff_collect(const hw_state_t *hw, const profile_meta_t *m,
         ADD_LABEL("fan-cpu");
     if (m->fan_gpu_on >= 0 && m->fan_gpu_on != (int)hw->fan_gpu_on)
         ADD_LABEL("fan-gpu");
+    if (hw->has_fan_mid && m->fan_mid_on >= 0 && m->fan_mid_on != (int)hw->fan_mid_on)
+        ADD_LABEL("fan-mid");
     if (m->fan_cpu_on != 0 && curve_differs(m->fan_cpu_t, m->fan_cpu_p, &hw->fan_cpu))
         ADD_LABEL("curve-cpu");
     if (m->fan_gpu_on != 0 && curve_differs(m->fan_gpu_t, m->fan_gpu_p, &hw->fan_gpu))
         ADD_LABEL("curve-gpu");
+    if (hw->has_fan_mid && m->fan_mid_on != 0 &&
+        curve_differs(m->fan_mid_t, m->fan_mid_p, &hw->fan_mid))
+        ADD_LABEL("curve-mid");
 
 #undef ADD_LABEL
     return ndiff;

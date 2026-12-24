@@ -48,6 +48,8 @@ static const chartdef_t CD_THERM_FANS[] = {
       ZN_NONE, -1, NULL },
     { "GPU fan", U_RPM, TS_FAN_GPU, "GPU cooling fan speed (asus hwmon)",
       ZN_NONE, -1, NULL },
+    { "MID fan", U_RPM, TS_FAN_MID, "Middle / chassis cooling fan speed (asus hwmon)",
+      ZN_NONE, -1, NULL },
 };
 static const chartdef_t CD_POWER_DET[] = {
     { "battery", U_W, TS_BAT_MW,
@@ -681,12 +683,15 @@ static void draw_therm_row(struct ncplane *n, int x, int y, int w,
 }
 
 static void draw_curve_row(struct ncplane *n, int x, int y, int w,
-                           const char *tag, bool on, const fan_curve_t *fc,
+                           const char *tag, bool on, bool ec_fac,
+                           const fan_curve_t *fc,
                            int cur_temp_c, const palette_t *pal)
 {
     char hdr[24];
-    snprintf(hdr, sizeof hdr, " %-3s [%s] ", tag, on ? "on " : "off");
-    ui_putln(n, x, y, 11, hdr, on ? pal->ok : pal->muted, on);
+    const char *st = on ? "on " : (ec_fac ? "ec " : "off");
+    bool active_src = on || ec_fac;
+    snprintf(hdr, sizeof hdr, " %-3s [%s] ", tag, st);
+    ui_putln(n, x, y, 11, hdr, active_src ? pal->ok : pal->muted, active_src);
     int cx = x + 11;
     int end = x + w;
     int active = -1;
@@ -704,7 +709,7 @@ static void draw_curve_row(struct ncplane *n, int x, int y, int w,
         int cw = ut_cells(cell);
         bool hi = (i == active);
         ui_putln(n, cx, y, cw + 1, cell,
-                 hi ? pal->accent : (on ? pal->text : pal->muted), hi);
+                 hi ? pal->accent : (active_src ? pal->text : pal->muted), hi);
         cx += cw + 2;
     }
 }
@@ -759,7 +764,8 @@ void pt_detail_thermal(struct ncplane *n, const rect_t *r)
         y++;
         used++;
     }
-    for (int i = 0; i < (int)CD_COUNT(CD_THERM_FANS) && used < avail; i++, y++, used++)
+    int nfans = (hw->has_fan_mid_rpm || telem_count(TS_FAN_MID) > 0) ? 3 : 2;
+    for (int i = 0; i < nfans && used < avail; i++, y++, used++)
         pt_stat_row(n, x, y, &CD_THERM_FANS[i], CD_THERM_FANS[i].sidx,
                  CD_THERM_FANS[i].label, ce);
     if (spaced && used < avail) {
@@ -908,15 +914,31 @@ void pt_detail_thermal(struct ncplane *n, const rect_t *r)
             used++;
         }
         if (hw->has_fan_curve) {
+            int pr = (int)hw->profile;
+            bool has_fac = (pr >= 0 && pr < HW_PROF_COUNT && hw->fan_factory_valid[pr]);
             if (used < avail) {
-                draw_curve_row(n, x, y, w, "CPU", hw->fan_cpu_on, &hw->fan_cpu,
+                bool ec_c = !hw->fan_cpu_on && !hw->fan_staged && has_fac;
+                draw_curve_row(n, x, y, w, "CPU", hw->fan_cpu_on, ec_c,
+                               ec_c ? &hw->fan_cpu_factory[pr] : &hw->fan_cpu,
                                hw->cpu_temp, pal);
                 y++;
                 used++;
             }
             if (used < avail) {
-                draw_curve_row(n, x, y, w, "GPU", hw->fan_gpu_on, &hw->fan_gpu,
+                bool ec_g = !hw->fan_gpu_on && !hw->fan_staged && has_fac;
+                draw_curve_row(n, x, y, w, "GPU", hw->fan_gpu_on, ec_g,
+                               ec_g ? &hw->fan_gpu_factory[pr] : &hw->fan_gpu,
                                hw->gpu_temp, pal);
+                y++;
+                used++;
+            }
+            if (hw->has_fan_mid && used < avail) {
+                int mt = hw->cpu_temp > hw->gpu_temp ? hw->cpu_temp : hw->gpu_temp;
+                bool ec_m = !hw->fan_mid_on && !hw->fan_staged && has_fac &&
+                            hw->fan_factory_has_mid[pr];
+                draw_curve_row(n, x, y, w, "MID", hw->fan_mid_on, ec_m,
+                               ec_m ? &hw->fan_mid_factory[pr] : &hw->fan_mid,
+                               mt, pal);
                 y++;
                 used++;
             }
@@ -928,6 +950,9 @@ void pt_detail_thermal(struct ncplane *n, const rect_t *r)
                                hw_profile_name(hw->profile),
                                hw->fan_cpu_on ? "on" : "off",
                                hw->fan_gpu_on ? "on" : "off");
+            if (hw->has_fan_mid && len > 0 && (size_t)len < sizeof st)
+                len += snprintf(st + len, sizeof st - (size_t)len,
+                                " · mid %s", hw->fan_mid_on ? "on" : "off");
             if (hw->fan_staged && len > 0 && (size_t)len < sizeof st)
                 snprintf(st + len, sizeof st - (size_t)len,
                          " · edits staged (Write pending)");

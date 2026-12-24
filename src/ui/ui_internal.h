@@ -103,7 +103,7 @@ typedef struct ui_ctx {
     bool prof_edit_dirty;       /* unsaved edits in prof_edit */
     profile_meta_t prof_edit;   /* editable working copy of selected snapshot */
     fcurve_meta_t fc_edit;      /* editable working copy of selected fan curve */
-    int fc_edit_sel;            /* 0..17 row inside Fan Curve Editor */
+    int fc_edit_sel;            /* 0..FCF_COUNT-1 row inside Fan Curve Editor */
     int fc_edit_top;            /* scroll offset for Fan Curve Editor */
     bool fc_edit_dirty;         /* unsaved edits in fc_edit */
     tinput_t prof_val_in;       /* exact value input inside right-hand Editor */
@@ -130,7 +130,7 @@ typedef struct ui_ctx {
     bool ctl_mode_pick;
 
     /* fan editor (VIEW_FANS) */
-    int fe_gpu, fe_sel, fe_input; /* fe_input: 0 none, 1 temp, 2 pwm, 3 save name */
+    int fe_fan, fe_sel, fe_input; /* fe_fan: 0 CPU, 1 GPU, 2 MID; fe_input: 0 none, 1 temp, 2 pwm, 3 save name */
     bool fe_grid;                 /* 'i': value guides on the graph */
     bool fe_all_mode;             /* 'v': drag/wheel/j/k shift all points together */
     tinput_t fe_x, fe_y, fe_save_name;
@@ -140,6 +140,7 @@ typedef struct ui_ctx {
     int fe_pr_top;
     bool fe_pr_target_cpu;
     bool fe_pr_target_gpu;
+    bool fe_pr_target_mid;
 
     /* power view (VIEW_POWER) */
     int pw_sel;
@@ -174,6 +175,7 @@ typedef struct ui_ctx {
     int sys_bat;
     int sys_kbd_idx;
     int lt_eff, lt_col;
+    int sys_aura_pwr_idx;
     bool sys_dirty;
     unsigned sys_touched;         /* SYS_T_* bits */
     tinput_t sys_bat_input;
@@ -219,6 +221,7 @@ enum {
     SYS_T_BAT      = 1 << 2,
     SYS_T_KBD      = 1 << 3,
     SYS_T_AURA     = 1 << 4,
+    SYS_T_AURA_PWR = 1 << 5,
 };
 
 /* ---- palette ----------------------------------------------------------- */

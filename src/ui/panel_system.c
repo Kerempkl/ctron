@@ -23,6 +23,7 @@ enum {
     SYS_EFFECT,
     SYS_COLOR,
     SYS_HEX,
+    SYS_AURA_PWR,
     SYS_DB_STATUS,
     SYS_DB_RELOAD,
     SYS_DB_EDITOR,
@@ -47,6 +48,7 @@ static const char *const SYS_DESCS[SYS_ROWS] = {
     "single-zone AURA keyboard effect (applied on w / Enter)",
     "single-zone AURA keyboard preset color (applied on w / Enter)",
     "custom 6-digit hex color — press e/x to type, Enter applies",
+    "TUF keyboard LED power states (boot / awake / sleep) — h/l cycles, w applies",
     "optional daeboard LED daemon — Enter starts or stops it",
     "recompile ~/.config/ctron/daeboard.binds without restarting daemon",
     "open interactive daeboard key-binds editor (shortcut: b)",
@@ -101,7 +103,32 @@ enum {
     SYS_W_BAT      = 1 << 2,
     SYS_W_KBD      = 1 << 3,
     SYS_W_AURA     = 1 << 4,
+    SYS_W_AURA_PWR = 1 << 5,
 };
+
+static const struct {
+    int boot, awake, sleep;
+    const char *label;
+    const char *tok;
+} AURA_PWR_PRESETS[] = {
+    { 1, 1, 1, "boot + awake + sleep",    "1,1,1" },
+    { 1, 1, 0, "boot + awake (no sleep)", "1,1,0" },
+    { 0, 1, 0, "awake only",              "0,1,0" },
+    { 0, 1, 1, "awake + sleep",           "0,1,1" },
+    { 0, 0, 0, "all off",                 "0,0,0" },
+};
+#define AURA_PWR_PRESET_N ((int)(sizeof(AURA_PWR_PRESETS) / sizeof(AURA_PWR_PRESETS[0])))
+
+static int aura_pwr_preset_idx(int b, int a, int s)
+{
+    for (int i = 0; i < AURA_PWR_PRESET_N; i++) {
+        if (AURA_PWR_PRESETS[i].boot == b &&
+            AURA_PWR_PRESETS[i].awake == a &&
+            AURA_PWR_PRESETS[i].sleep == s)
+            return i;
+    }
+    return -1;
+}
 
 static unsigned sys_write_mask(const hw_state_t *hw)
 {
@@ -120,6 +147,13 @@ static unsigned sys_write_mask(const hw_state_t *hw)
         m |= SYS_W_KBD;
     if (g_ui.sys_touched & SYS_T_AURA)
         m |= SYS_W_AURA;
+    if (g_ui.sys_touched & SYS_T_AURA_PWR) {
+        int idx = ut_clamp_i(g_ui.sys_aura_pwr_idx, 0, AURA_PWR_PRESET_N - 1);
+        if (hw->aura_pwr_boot != AURA_PWR_PRESETS[idx].boot ||
+            hw->aura_pwr_awake != AURA_PWR_PRESETS[idx].awake ||
+            hw->aura_pwr_sleep != AURA_PWR_PRESETS[idx].sleep)
+            m |= SYS_W_AURA_PWR;
+    }
     return m;
 }
 
@@ -170,6 +204,11 @@ void sys_sync_from_hw(void)
                     g_ui.lt_col = i;
         }
     }
+    {
+        int pi = aura_pwr_preset_idx(hw->aura_pwr_boot, hw->aura_pwr_awake,
+                                     hw->aura_pwr_sleep);
+        g_ui.sys_aura_pwr_idx = pi >= 0 ? pi : 0;
+    }
     g_ui.sys_touched = 0;
     sys_recompute_dirty();
 }
@@ -204,6 +243,11 @@ static void sys_diff_summary(char *out, size_t n)
                  AURA_COLOR_NAMES[ut_clamp_i(g_ui.lt_col, 0, AURA_COLOR_COUNT - 1)]);
         ws_sum_app(out, n, &off, e);
     }
+    if (wm & SYS_W_AURA_PWR) {
+        int idx = ut_clamp_i(g_ui.sys_aura_pwr_idx, 0, AURA_PWR_PRESET_N - 1);
+        snprintf(e, sizeof(e), "kbd power %s", AURA_PWR_PRESETS[idx].tok);
+        ws_sum_app(out, n, &off, e);
+    }
 }
 
 void sys_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
@@ -231,6 +275,13 @@ void sys_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
     }
     if (sys_write_mask(hw) & SYS_W_AURA) {
         if (ctrl_set_aura(hw, g_ui.lt_eff, g_ui.lt_col) != 0)
+            fails++;
+    }
+    if (sys_write_mask(hw) & SYS_W_AURA_PWR) {
+        int idx = ut_clamp_i(g_ui.sys_aura_pwr_idx, 0, AURA_PWR_PRESET_N - 1);
+        if (ctrl_set_aura_power(hw, AURA_PWR_PRESETS[idx].boot != 0,
+                                AURA_PWR_PRESETS[idx].awake != 0,
+                                AURA_PWR_PRESETS[idx].sleep != 0) != 0)
             fails++;
     }
     hw_refresh_live(hw);
@@ -280,6 +331,16 @@ static void sys_nudge_row(int row, int dir)
     case SYS_COLOR:
         g_ui.lt_col = (g_ui.lt_col + (dir > 0 ? 1 : AURA_COLOR_COUNT - 1)) % AURA_COLOR_COUNT;
         g_ui.sys_touched |= SYS_T_AURA;
+        break;
+    case SYS_AURA_PWR:
+        if (!hw->has_kbd_rgb_state && !hw->has_asusctl) {
+            ut_log("kbd power: not supported on this keyboard");
+            return;
+        }
+        g_ui.sys_aura_pwr_idx = (g_ui.sys_aura_pwr_idx +
+                                 (dir > 0 ? 1 : AURA_PWR_PRESET_N - 1)) %
+                                AURA_PWR_PRESET_N;
+        g_ui.sys_touched |= SYS_T_AURA_PWR;
         break;
     default:
         return;
@@ -343,7 +404,7 @@ void panel_system_draw(struct ncplane *n, const rect_t *r)
         return;
 
     static const char *const KBDS[] = { "off", "low", "med", "high" };
-    char hzv[48], odv[32], batv[48], kbdv[48], effv[48], colv[48], hexv[144], note[160];
+    char hzv[48], odv[32], batv[48], kbdv[48], effv[48], colv[48], hexv[144], pwrv[64], note[160];
 
     if (hw->hz_count == 0) {
         snprintf(hzv, sizeof(hzv), "-- (no display backend)");
@@ -392,13 +453,40 @@ void panel_system_draw(struct ncplane *n, const rect_t *r)
         else
             snprintf(hexv, sizeof(hexv), "#%s  (e to edit)", disp);
     }
+    if (!hw->has_kbd_rgb_state && !hw->has_asusctl) {
+        snprintf(pwrv, sizeof(pwrv), "-- (unsupported)");
+    } else if (!(g_ui.sys_touched & SYS_T_AURA_PWR)) {
+        if (hw->aura_pwr_boot >= 0 && hw->aura_pwr_awake >= 0 && hw->aura_pwr_sleep >= 0) {
+            int pi = aura_pwr_preset_idx(hw->aura_pwr_boot, hw->aura_pwr_awake,
+                                         hw->aura_pwr_sleep);
+            if (pi >= 0)
+                snprintf(pwrv, sizeof(pwrv), "%s", AURA_PWR_PRESETS[pi].label);
+            else
+                snprintf(pwrv, sizeof(pwrv), "%d,%d,%d (live)",
+                         hw->aura_pwr_boot, hw->aura_pwr_awake, hw->aura_pwr_sleep);
+        } else {
+            snprintf(pwrv, sizeof(pwrv), "-- (h/l to set)");
+        }
+    } else {
+        int idx = ut_clamp_i(g_ui.sys_aura_pwr_idx, 0, AURA_PWR_PRESET_N - 1);
+        if (sys_write_mask(hw) & SYS_W_AURA_PWR) {
+            if (hw->aura_pwr_boot >= 0 && hw->aura_pwr_awake >= 0 && hw->aura_pwr_sleep >= 0)
+                snprintf(pwrv, sizeof(pwrv), "%d,%d,%d → %s ●",
+                         hw->aura_pwr_boot, hw->aura_pwr_awake, hw->aura_pwr_sleep,
+                         AURA_PWR_PRESETS[idx].label);
+            else
+                snprintf(pwrv, sizeof(pwrv), "%s ●", AURA_PWR_PRESETS[idx].label);
+        } else {
+            snprintf(pwrv, sizeof(pwrv), "%s", AURA_PWR_PRESETS[idx].label);
+        }
+    }
     int up = db_up_cached(0);
     db_install_note(note, (int)sizeof(note));
 
     const char *vals[SYS_ROWS] = {
         hzv, odv,
         batv, "Enter to charge 100% once",
-        kbdv, effv, colv, hexv,
+        kbdv, effv, colv, hexv, pwrv,
         up ? "running (Enter stops)" : "stopped (Enter starts)",
         "daeboard.binds",
         "open editor (b)",
@@ -407,7 +495,7 @@ void panel_system_draw(struct ncplane *n, const rect_t *r)
     static const char *const labels[SYS_ROWS] = {
         "Refresh rate", "Panel overdrive",
         "Charge limit", "Charge one-shot",
-        "Kbd brightness", "Aura effect", "Aura color", "Custom hex",
+        "Kbd brightness", "Aura effect", "Aura color", "Custom hex", "Kbd power",
         "Daemon status", "Reload binds", "Binds editor", "Install",
     };
 

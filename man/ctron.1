@@ -293,24 +293,34 @@ lists them). \fIcolor\fP is \fBIce\fP, \fBRed\fP,
 \fBWhite\fP; \fIhex\fP is six hex digits (\fBffa500\fP). An effect the
 keyboard does not have is refused without writing.
 .TP
-.BI \-\-fan " stock|silent|cool|full|on|off"
-\fBstock\fP hands both fans back to the EC (factory control);
-\fBsilent\fP, \fBcool\fP and \fBfull\fP apply that preset to both fans;
-\fBon\fP and \fBoff\fP switch both custom fan curves on or off.
+.BI \-\-aura\-power " on|off|awake|b,a,s"
+TUF keyboard RGB boot, awake and sleep LED power states. Accepts
+\fBon\fP (\fBall\fP, \fB1,1,1\fP), \fBoff\fP (\fBnone\fP, \fB0,0,0\fP),
+\fBawake\fP (\fBnosleep\fP, \fB0,1,0\fP), or three comma\-separated
+booleans (\fB0\fP/\fB1\fP/\fBon\fP/\fBoff\fP/\fBtrue\fP/\fBfalse\fP),
+such as \fB1,1,0\fP to keep boot and awake LEDs on while disabling the
+sleep flash. Uses \fBasusctl aura power\-tuf\fP when available, or
+direct \fB/sys/class/leds/asus::kbd_backlight/kbd_rgb_state\fP sysfs.
 .TP
-.BI \-\-fan " cpu|gpu " " on|off"
+.BI \-\-fan " stock|silent|cool|full|on|off"
+\fBstock\fP hands all fans back to the EC (factory control);
+\fBsilent\fP, \fBcool\fP and \fBfull\fP apply that preset to all present fans;
+\fBon\fP and \fBoff\fP switch custom fan curves on or off.
+.TP
+.BI \-\-fan " cpu|gpu|mid " " on|off"
 Switch the custom curve of one fan (two words:
-\fB\-\-fan cpu on\fP).
+\fB\-\-fan cpu on\fP; \fBmid\fP is available on 3\-fan laptops exposing
+\fBpwm3_enable\fP).
 .TP
 .BI \-\-fan " curve"
 Apply the saved fan curve \fIcurve\fP (\fBctron fancurve list\fP).
 .TP
-.BI \-\-fan\-curve " cpu|gpu " " temps " " pwms"
+.BI \-\-fan\-curve " cpu|gpu|mid " " temps " " pwms"
 Stage a curve for one fan: two comma\-separated lists of up to eight
 integers (temperatures in \(deC, PWM 0..255), for example
-\fB\-\-fan\-curve cpu 40,60,80 80,140,220\fP. Values are clamped, the
-curve is normalised to increasing temperatures and non\-decreasing PWM,
-and it stays in memory until \fB\-\-fan\-write\fP.
+\fB\-\-fan\-curve cpu 40,60,80 80,140,220\fP (\fBmid\fP requires a 3\-fan laptop).
+Values are clamped, the curve is normalised to increasing temperatures and
+non\-decreasing PWM, and it stays in memory until \fB\-\-fan\-write\fP.
 .TP
 .B \-\-fan\-write
 Write the staged curve(s) to the EC and verify them by reading back.

@@ -175,6 +175,7 @@ void profile_meta_init(profile_meta_t *m)
     m->panel_od = -1;
     m->fan_cpu_on = -1;
     m->fan_gpu_on = -1;
+    m->fan_mid_on = -1;
     m->asusd_ac = -2;
     m->asusd_bat = -2;
 }
@@ -483,6 +484,11 @@ void profile_meta_from_hw(const hw_state_t *hw, profile_meta_t *m)
                m->fan_cpu_p, sizeof(m->fan_cpu_p));
     fan_to_csv(&hw->fan_gpu, m->fan_gpu_t, sizeof(m->fan_gpu_t),
                m->fan_gpu_p, sizeof(m->fan_gpu_p));
+    if (hw->has_fan_mid) {
+        m->fan_mid_on = hw->fan_mid_on ? 1 : 0;
+        fan_to_csv(&hw->fan_mid, m->fan_mid_t, sizeof(m->fan_mid_t),
+                   m->fan_mid_p, sizeof(m->fan_mid_p));
+    }
 }
 
 int profile_save_meta(const char *name, const profile_meta_t *m)
@@ -562,10 +568,14 @@ int profile_save_meta(const char *name, const profile_meta_t *m)
         fprintf(f, "fan_cpu = %d\n", m->fan_cpu_on ? 1 : 0);
     if (m->fan_gpu_on >= 0)
         fprintf(f, "fan_gpu = %d\n", m->fan_gpu_on ? 1 : 0);
+    if (m->fan_mid_on >= 0)
+        fprintf(f, "fan_mid = %d\n", m->fan_mid_on ? 1 : 0);
     if (m->fan_cpu_t[0] && m->fan_cpu_p[0])
         fprintf(f, "fan-curve cpu = %s %s\n", m->fan_cpu_t, m->fan_cpu_p);
     if (m->fan_gpu_t[0] && m->fan_gpu_p[0])
         fprintf(f, "fan-curve gpu = %s %s\n", m->fan_gpu_t, m->fan_gpu_p);
+    if (m->fan_mid_t[0] && m->fan_mid_p[0])
+        fprintf(f, "fan-curve mid = %s %s\n", m->fan_mid_t, m->fan_mid_p);
 
     fprintf(f, "[light]\n");
     if (m->kbd[0])
@@ -590,13 +600,15 @@ void profile_capture_line(const hw_state_t *hw, char *out, size_t n)
     else snprintf(fq, sizeof(fq), "-- MHz");
 
     int w = snprintf(out, n,
-                     "%s · epp %s · %s · boost %s · %s · od %s · bat %d%% · kbd %s · fans %s/%s",
+                     "%s · epp %s · %s · boost %s · %s · od %s · bat %d%% · kbd %s · fans %s/%s%s%s",
                      hw_profile_name(hw->profile), hw_epp_name(hw->epp),
                      fq, hw->cpu_boost ? "on" : "off",
                      hz, hw->panel_od ? "on" : "off",
                      hw->bat_limit > 0 ? hw->bat_limit : 80,
                      hw_kbd_name(hw->kbd),
-                     hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off");
+                     hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off",
+                     hw->has_fan_mid ? "/" : "",
+                     hw->has_fan_mid ? (hw->fan_mid_on ? "on" : "off") : "");
     if (w < 0 || (size_t)w >= n)
         return;
     size_t off = (size_t)w;
@@ -719,9 +731,12 @@ typedef struct {
     bool has_freq;
     int fan_cpu_on;
     int fan_gpu_on;
+    int fan_mid_on;
     bool has_curves;
+    bool has_mid_curve;
     char fc_t[128], fc_p[128];
     char fg_t[128], fg_p[128];
+    char fm_t[128], fm_p[128];
     int n_steps;
     profile_step_t steps[PROFILE_STEPS_MAX];
 } profile_plan_t;
@@ -749,6 +764,7 @@ static int profile_plan_build(const char *name, const hw_state_t *hw,
     memset(plan, 0, sizeof(*plan));
     plan->fan_cpu_on = -1;
     plan->fan_gpu_on = -1;
+    plan->fan_mid_on = -1;
 
     char path[520];
     prof_path(name, path, sizeof(path));
@@ -819,7 +835,8 @@ static int profile_plan_build(const char *name, const hw_state_t *hw,
             }
         }
 
-        if (ut_ascii_ieq(key, "fan_cpu") || ut_ascii_ieq(key, "fan_gpu")) {
+        if (ut_ascii_ieq(key, "fan_cpu") || ut_ascii_ieq(key, "fan_gpu") ||
+            ut_ascii_ieq(key, "fan_mid")) {
             int b = cmd_parse_bool(val);
             if (b < 0) {
                 char m[64];
@@ -829,8 +846,10 @@ static int profile_plan_build(const char *name, const hw_state_t *hw,
             }
             if (ut_ascii_ieq(key, "fan_cpu"))
                 plan->fan_cpu_on = b;
-            else
+            else if (ut_ascii_ieq(key, "fan_gpu"))
                 plan->fan_gpu_on = b;
+            else
+                plan->fan_mid_on = b;
             if (plan->n_steps < PROFILE_STEPS_MAX) {
                 profile_step_t *st = &plan->steps[plan->n_steps++];
                 st->kind = PSTEP_FAN_SW;
@@ -847,7 +866,8 @@ static int profile_plan_build(const char *name, const hw_state_t *hw,
             char *side = ut_trim(side_buf);
             char t[96] = {0}, p[96] = {0}, extra[8] = {0};
             fan_curve_t fc;
-            if ((!ut_ascii_ieq(side, "cpu") && !ut_ascii_ieq(side, "gpu")) ||
+            if ((!ut_ascii_ieq(side, "cpu") && !ut_ascii_ieq(side, "gpu") &&
+                 !ut_ascii_ieq(side, "mid")) ||
                 sscanf(val, "%95s %95s %7s", t, p, extra) != 2 ||
                 fan_from_csv(&fc, t, p) < 0) {
                 char m[96];
@@ -859,11 +879,16 @@ static int profile_plan_build(const char *name, const hw_state_t *hw,
             if (ut_ascii_ieq(side, "cpu")) {
                 snprintf(plan->fc_t, sizeof(plan->fc_t), "%s", t);
                 snprintf(plan->fc_p, sizeof(plan->fc_p), "%s", p);
-            } else {
+                plan->has_curves = true;
+            } else if (ut_ascii_ieq(side, "gpu")) {
                 snprintf(plan->fg_t, sizeof(plan->fg_t), "%s", t);
                 snprintf(plan->fg_p, sizeof(plan->fg_p), "%s", p);
+                plan->has_curves = true;
+            } else {
+                snprintf(plan->fm_t, sizeof(plan->fm_t), "%s", t);
+                snprintf(plan->fm_p, sizeof(plan->fm_p), "%s", p);
+                plan->has_mid_curve = true;
             }
-            plan->has_curves = true;
             if (plan->n_steps < PROFILE_STEPS_MAX) {
                 profile_step_t *st = &plan->steps[plan->n_steps++];
                 st->kind = PSTEP_FAN_CURVE;
@@ -1086,13 +1111,20 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
         fan_from_csv(&hw->fan_cpu, plan->fc_t, plan->fc_p);
     if (plan->fg_t[0] && plan->fg_p[0])
         fan_from_csv(&hw->fan_gpu, plan->fg_t, plan->fg_p);
+    if (hw->has_fan_mid && plan->fm_t[0] && plan->fm_p[0])
+        fan_from_csv(&hw->fan_mid, plan->fm_t, plan->fm_p);
     if (plan->fan_cpu_on >= 0)
         hw->fan_cpu_on = (plan->fan_cpu_on != 0);
     if (plan->fan_gpu_on >= 0)
         hw->fan_gpu_on = (plan->fan_gpu_on != 0);
+    if (hw->has_fan_mid && plan->fan_mid_on >= 0)
+        hw->fan_mid_on = (plan->fan_mid_on != 0);
 
     bool fan_applied = false;
-    if (plan->has_curves) {
+    bool write_curves = plan->has_curves || (hw->has_fan_mid && plan->has_mid_curve);
+    bool write_sw = (plan->fan_cpu_on >= 0 || plan->fan_gpu_on >= 0 ||
+                     (hw->has_fan_mid && plan->fan_mid_on >= 0));
+    if (write_curves) {
         hw->fan_staged = true;
         if (hw->has_fan_curve || hw->has_asusctl) {
             ut_progress("snapshot: fan curves");
@@ -1101,8 +1133,9 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
             else
                 fan_applied = true;
         }
-    } else if (plan->fan_cpu_on >= 0 || plan->fan_gpu_on >= 0) {
-        if (ctrl_fan_set_enabled(hw, hw->fan_cpu_on, hw->fan_gpu_on) != 0)
+    } else if (write_sw) {
+        if (ctrl_fan_set_enabled_ex(hw, hw->fan_cpu_on, hw->fan_gpu_on,
+                                    hw->fan_mid_on) != 0)
             failed++;
         else
             fan_applied = true;
@@ -1173,7 +1206,7 @@ int profile_dry_run(const char *name, const hw_state_t *hw, FILE *out,
             else
                 fprintf(out, "dry-run: %s = %s\n", st->key, st->val);
         }
-        if (plan->has_curves)
+        if (plan->has_curves || plan->has_mid_curve)
             fprintf(out, "dry-run: fan-write\n");
     }
     free(plan);

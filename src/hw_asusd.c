@@ -210,6 +210,63 @@ int hw_aura_ron_parse(const char *text, int *mode, int *rgb)
     return 0;
 }
 
+static int ron_bool_field(const char *start, const char *end, const char *key)
+{
+    size_t klen = strlen(key);
+    for (const char *p = start; p + klen < end; p++) {
+        if (strncmp(p, key, klen) != 0)
+            continue;
+        if (p > start && asc_word(p[-1]))
+            continue;
+        const char *v = p + klen;
+        while (v < end && (*v == ' ' || *v == '\t'))
+            v++;
+        if (v >= end || *v != ':')
+            continue;
+        v++;
+        while (v < end && (*v == ' ' || *v == '\t'))
+            v++;
+        if (v + 4 <= end && strncmp(v, "true", 4) == 0)
+            return 1;
+        if (v + 5 <= end && strncmp(v, "false", 5) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+int hw_aura_power_ron_parse(const char *text, int *boot, int *awake, int *sleep)
+{
+    if (boot)  *boot = -1;
+    if (awake) *awake = -1;
+    if (sleep) *sleep = -1;
+    if (!text)
+        return -1;
+    const char *en = strstr(text, "enabled:");
+    if (!en)
+        return -1;
+    const char *st = strstr(en, "states:");
+    if (!st)
+        return -1;
+    const char *kb = strstr(st, "zone: Keyboard");
+    if (!kb)
+        kb = strstr(st, "zone: \"Keyboard\"");
+    if (!kb)
+        return -1;
+    /* Find enclosing '(' .. ')' of this state tuple */
+    const char *end = strchr(kb, ')');
+    if (!end)
+        return -1;
+    int b = ron_bool_field(kb, end, "boot");
+    int a = ron_bool_field(kb, end, "awake");
+    int s = ron_bool_field(kb, end, "sleep");
+    if (b < 0 || a < 0 || s < 0)
+        return -1;
+    if (boot)  *boot = b;
+    if (awake) *awake = a;
+    if (sleep) *sleep = s;
+    return 0;
+}
+
 const char *hw_aura_mode_label(int mode, char *out, size_t n)
 {
     const char *nm = hw_aura_mode_name(mode);
@@ -314,6 +371,17 @@ void hw_aura_read(hw_state_t *hw)
     }
     if (hw->has_kbd_rgb_mode)
         hw->has_aura = true;
+    if (!hw->aura_pwr_direct_active) {
+        char *buf = hw->cache.proc_buf;
+        if (ut_read_file_all(AURA_RON, buf, 8192) == 0) {
+            int pb = -1, pa = -1, ps = -1;
+            if (hw_aura_power_ron_parse(buf, &pb, &pa, &ps) == 0) {
+                hw->aura_pwr_boot = pb;
+                hw->aura_pwr_awake = pa;
+                hw->aura_pwr_sleep = ps;
+            }
+        }
+    }
     if (hw->aura_direct_active) {
         /* Last write went straight to write-only kbd_rgb_mode sysfs, so asusd
          * D-Bus / aura_tuf.ron would reflect stale pre-write state. Keep the
@@ -445,10 +513,73 @@ void hw_asusd_ron_parse(const char *text, int *ac, int *bat)
     *bat = bat_change ? (bat_prof >= 0 ? bat_prof : -2) : -1;
 }
 
+void hw_asusd_ron_conflicts(const char *text, bool *linked_epp, bool *ppt_group)
+{
+    if (linked_epp) *linked_epp = false;
+    if (ppt_group)  *ppt_group = false;
+    if (!text)
+        return;
+
+    bool in_tunings = false;
+    int brace_depth = 0;
+    const char *p = text;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        char line[256];
+        if (len >= sizeof(line))
+            len = sizeof(line) - 1;
+        memcpy(line, p, len);
+        line[len] = '\0';
+
+        if (strstr(line, "platform_profile_linked_epp:") &&
+            strstr(line, "true")) {
+            if (linked_epp)
+                *linked_epp = true;
+        }
+        if (strstr(line, "enable_ppt_group:") && strstr(line, "true")) {
+            if (ppt_group)
+                *ppt_group = true;
+        }
+        if (strstr(line, "ac_profile_tunings:") ||
+            strstr(line, "dc_profile_tunings:")) {
+            in_tunings = true;
+            brace_depth = 0;
+        }
+        if (in_tunings) {
+            for (size_t i = 0; i < len; i++) {
+                if (line[i] == '{')
+                    brace_depth++;
+                else if (line[i] == '}') {
+                    if (--brace_depth <= 0) {
+                        in_tunings = false;
+                        brace_depth = 0;
+                        break;
+                    }
+                }
+            }
+            if (strstr(line, "enabled:") && strstr(line, "true")) {
+                if (ppt_group)
+                    *ppt_group = true;
+            }
+        }
+        p = nl ? nl + 1 : p + strlen(p);
+    }
+}
+
 void hw_asusd_auto_read(hw_state_t *hw)
 {
     hw->asusd_ac = -2;
     hw->asusd_bat = -2;
+    hw->asusd_linked_epp = false;
+    hw->asusd_ppt_group = false;
+
+    /* Read asusd.ron once for EPP/PPT hook conflict diagnostics (and as
+     * fallback for auto-profile when D-Bus is absent or mocked). */
+    char *ron = hw->cache.proc_buf;
+    bool have_ron = (ut_read_file_all("/etc/asusd/asusd.ron", ron, 8192) == 0);
+    if (have_ron)
+        hw_asusd_ron_conflicts(ron, &hw->asusd_linked_epp, &hw->asusd_ppt_group);
 
     int fac = hw_asusd_auto_flag("ChangePlatformProfileOnAc");
     int fbat = hw_asusd_auto_flag("ChangePlatformProfileOnBattery");
@@ -471,14 +602,8 @@ void hw_asusd_auto_read(hw_state_t *hw)
     if (fac != -2 || fbat != -2)
         return;                     /* partial answer: stay unknown */
 
-    /* no daemon: fall back to the config file (values may be stale
-     * right after a write — asusd flushes asynchronously). The file is
-     * multi-line: read it whole, a first-line read saw only "(" and
-     * reported every takeover as off. */
-    char buf[4096];
-    if (ut_read_file_all("/etc/asusd/asusd.ron", buf, sizeof(buf)) != 0)
-        return;
-    hw_asusd_ron_parse(buf, &hw->asusd_ac, &hw->asusd_bat);
+    if (have_ron)
+        hw_asusd_ron_parse(ron, &hw->asusd_ac, &hw->asusd_bat);
 }
 
 int hw_asusd_enforced(const hw_state_t *hw)

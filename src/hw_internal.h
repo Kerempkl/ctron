@@ -27,4 +27,7 @@ void hw_read_intel_rapl_energy(hw_state_t *hw);
 /* One-shot probe of SupportedBasicModes over D-Bus during hw_init (hw_asusd.c). */
 void hw_aura_probe_modes(hw_state_t *hw);
 
+/* ASUS charger mode reader (asus-armoury/charge_mode -> asus-nb-wmi/charge_mode). */
+int hw_read_charge_mode(void);
+
 #endif /* CTRON_HW_INTERNAL_H */

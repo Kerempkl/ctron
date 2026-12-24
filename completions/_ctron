@@ -155,8 +155,9 @@ _arguments -S \
   '*--cpu-boost=[cpufreq boost]:state:(on off)' \
   '*--kbd=[keyboard backlight]:level:(off low med high)' \
   '*--aura=[keyboard lighting]:effect:->aura' \
+  '*--aura-power=[TUF keyboard boot/awake/sleep LEDs]:state:(on off awake 1,1,1 1,1,0 0,1,0)' \
   '*--fan=[fan preset, switch or saved curve]:fan:->fan' \
-  '*--fan-curve=[stage a fan curve]:fan:(cpu gpu)' \
+  '*--fan-curve=[stage a fan curve]:fan:(cpu gpu mid)' \
   '*--fan-write[write the staged curve to the EC]' \
   ': :->command' '*: :->argument' && return 0
 
@@ -164,7 +165,7 @@ case $state in
 (modes) compadd -a modes ;;
 (aura) compadd -a effects ;;
 (fan)
-  compadd stock silent cool full on off cpu gpu
+  compadd stock silent cool full on off cpu gpu mid
   compadd -a curves
   ;;
 (command|argument)
@@ -173,8 +174,8 @@ case $state in
     [[ $state == command ]] && _describe -t commands 'ctron command' commands
     ;;
   (--fan)
-    # second word of "--fan cpu|gpu <on|off>"
-    [[ ${seen[2]} == (cpu|gpu) && ${#seen} == 2 ]] && compadd on off
+    # second word of "--fan cpu|gpu|mid <on|off>"
+    [[ ${seen[2]} == (cpu|gpu|mid) && ${#seen} == 2 ]] && compadd on off
     ;;
   (--aura)
     # optional second word of "--aura <effect> [color|hex]"

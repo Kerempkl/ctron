@@ -63,7 +63,7 @@ _ctron() {
            --dry-run --config-dir --apply-startup --mode --profile --ac-profile
            --battery-profile --epp --freq --hz --battery --battery-oneshot --pl
            --cpu-temp --nv-boost --nv-temp --gpu-clock --panel-od --cpu-boost --kbd --aura
-           --fan --fan-curve --fan-write)
+           --aura-power --fan --fan-curve --fan-write)
 
     # first word that is neither a modifier nor the value of --config-dir
     local i
@@ -123,8 +123,8 @@ _ctron() {
         ;;
     esac
 
-    # second words: "--fan cpu|gpu <on|off>" and "--aura <effect> [color]"
-    if [[ -z $flag && ( $prev == cpu || $prev == gpu ) && $fanword == --fan ]]; then
+    # second words: "--fan cpu|gpu|mid <on|off>" and "--aura <effect> [color]"
+    if [[ -z $flag && ( $prev == cpu || $prev == gpu || $prev == mid ) && $fanword == --fan ]]; then
         COMPREPLY=($(compgen -W 'on off' -- "$cur"))
         return 0
     fi
@@ -153,8 +153,9 @@ _ctron() {
     --kbd) values='off low med high' ;;
     --mode) values=$(_ctron_list modes) ;;
     --aura) values='static breathe rainbow-cycle rainbow-wave pulse comet flash stars rain highlight laser ripple' ;;
-    --fan) values="stock silent cool full on off cpu gpu $(_ctron_list curves)" ;;
-    --fan-curve) values='cpu gpu' ;;
+    --aura-power) values='on off awake 1,1,1 1,1,0 0,1,0' ;;
+    --fan) values="stock silent cool full on off cpu gpu mid $(_ctron_list curves)" ;;
+    --fan-curve) values='cpu gpu mid' ;;
     --config-dir|--csv)
         if declare -F _filedir >/dev/null; then
             [[ $prev == --config-dir ]] && _filedir -d || _filedir

@@ -45,6 +45,7 @@ const char *const PP_SF_LABELS[SF_COUNT] = {
     "Keyboard colour",
     "CPU fan curve",
     "GPU fan curve",
+    "MID fan curve",
 };
 
 /* Cached parsed metadata — loaded once on reload, zero per-frame disk I/O. */
@@ -87,6 +88,8 @@ void pp_sync_fc_edit_from_sel(void)
         g_ui.fc_edit = pp_fc_meta[g_ui.fc_sel];
         fan_to_hw8(&g_ui.fc_edit.cpu, &g_ui.fc_edit.cpu);
         fan_to_hw8(&g_ui.fc_edit.gpu, &g_ui.fc_edit.gpu);
+        if (g_ui.fc_edit.has_mid)
+            fan_to_hw8(&g_ui.fc_edit.mid, &g_ui.fc_edit.mid);
     } else {
         fcurve_meta_init(&g_ui.fc_edit);
     }
@@ -248,7 +251,7 @@ static void handle_fcurve_editor_key(uint32_t key)
         break;
     case 'j':
     case NCKEY_DOWN:
-        if (g_ui.fc_edit_sel + 1 < FCF_COUNT)
+        if (g_ui.fc_edit_sel + 1 < pp_fc_visible_count(g_ui.hw, &g_ui.fc_edit))
             g_ui.fc_edit_sel++;
         break;
     case 'k':
@@ -355,7 +358,7 @@ static void handle_editor_key(uint32_t key)
         break;
     case 'j':
     case NCKEY_DOWN:
-        if (g_ui.prof_edit_sel + 1 < SF_COUNT)
+        if (g_ui.prof_edit_sel + 1 < pp_sf_visible_count(g_ui.hw, &g_ui.prof_edit))
             g_ui.prof_edit_sel++;
         break;
     case 'k':
@@ -375,9 +378,12 @@ static void handle_editor_key(uint32_t key)
     case 'a':
     case 'A':
         if (g_ui.prof_edit_sel == SF_FAN_CPU ||
-            g_ui.prof_edit_sel == SF_FAN_GPU)
-            pp_apply_snap_fan_both(&g_ui.prof_edit,
-                                g_ui.prof_edit_sel == SF_FAN_GPU);
+            g_ui.prof_edit_sel == SF_FAN_GPU ||
+            g_ui.prof_edit_sel == SF_FAN_MID) {
+            int side = g_ui.prof_edit_sel == SF_FAN_MID ? 2
+                     : g_ui.prof_edit_sel == SF_FAN_GPU ? 1 : 0;
+            pp_apply_snap_fan_both(&g_ui.prof_edit, side);
+        }
         break;
     case 'x':
     case 'X':

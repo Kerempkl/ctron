@@ -69,9 +69,10 @@ typedef struct {
     char kbd[8];                     /* "" omitted */
     char aura[24];                   /* "static 00ffff": "" omitted */
     int asusd_ac, asusd_bat;         /* -2 omitted, -1 off, 0..2 enforced */
-    int fan_cpu_on, fan_gpu_on;      /* -1 omitted, 0 off, 1 on */
+    int fan_cpu_on, fan_gpu_on, fan_mid_on; /* -1 omitted, 0 off, 1 on */
     char fan_cpu_t[64], fan_cpu_p[64];
     char fan_gpu_t[64], fan_gpu_p[64];
+    char fan_mid_t[64], fan_mid_p[64];
     char saved[24];                  /* "# saved:" header */
     char device[64];                 /* "# device:" header */
     char topo[64];                   /* "# topo:" fingerprint header */
@@ -134,10 +135,13 @@ void profile_meta_diff(const hw_state_t *hw, const profile_meta_t *m,
 typedef struct {
     int cpu_on;          /* -1 omitted (skip CPU), 0 factory auto, 1 custom */
     int gpu_on;          /* -1 omitted (skip GPU), 0 factory auto, 1 custom */
+    int mid_on;          /* -1 omitted (skip MID), 0 factory auto, 1 custom */
     bool has_cpu;        /* CPU 8-point curve stored */
     bool has_gpu;        /* GPU 8-point curve stored */
+    bool has_mid;        /* MID 8-point curve stored (optional 3rd fan) */
     fan_curve_t cpu;
     fan_curve_t gpu;
+    fan_curve_t mid;
     char saved[24];      /* "# saved:" header */
     char note[64];       /* "# note:" header */
 } fcurve_meta_t;

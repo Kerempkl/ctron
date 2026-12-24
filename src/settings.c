@@ -24,6 +24,7 @@ prefs_t g_prefs = {
     .write_pref       = PREF_ASUSCTL_FIRST,
     .theme            = 0,
     .gpu_temp         = true,
+    .fan_safety_floor = true,
     .startup_view     = 0,
     .startup_snapshot = "",
     .swap_left        = false,
@@ -231,6 +232,42 @@ static void ensure_dirs(void)
 
 /* ---- load / save ------------------------------------------------------ */
 
+static const char *const S_FAC_PROF[HW_PROF_COUNT] = {
+    "quiet", "balanced", "performance"
+};
+
+static bool parse_fac_key(const char *key, int *prof_out, int *side_out,
+                          int *is_pwm_out)
+{
+    if (strncmp(key, "fan_fac_", 8) != 0)
+        return false;
+    const char *p = key + 8;
+    int prof = -1;
+    for (int i = 0; i < HW_PROF_COUNT; i++) {
+        size_t len = strlen(S_FAC_PROF[i]);
+        if (strncmp(p, S_FAC_PROF[i], len) == 0 && p[len] == '_') {
+            prof = i;
+            p += len + 1;
+            break;
+        }
+    }
+    if (prof < 0)
+        return false;
+    int side = -1;
+    if (strncmp(p, "cpu_", 4) == 0)      { side = 0; p += 4; }
+    else if (strncmp(p, "gpu_", 4) == 0) { side = 1; p += 4; }
+    else if (strncmp(p, "mid_", 4) == 0) { side = 2; p += 4; }
+    else return false;
+
+    if (p[0] == 't' && p[1] == '\0')      *is_pwm_out = 0;
+    else if (p[0] == 'p' && p[1] == '\0') *is_pwm_out = 1;
+    else return false;
+
+    *prof_out = prof;
+    *side_out = side;
+    return true;
+}
+
 int settings_load(hw_state_t *hw)
 {
     g_prefs.startup_snapshot[0] = '\0';
@@ -241,6 +278,12 @@ int settings_load(hw_state_t *hw)
         return -1;
 
     char ct[128] = {0}, cp[128] = {0}, gt[128] = {0}, gp[128] = {0};
+    char mt[128] = {0}, mp[128] = {0};
+    char fac_model[64] = {0};
+    char fac_t[HW_PROF_COUNT][3][48];
+    char fac_p[HW_PROF_COUNT][3][48];
+    memset(fac_t, 0, sizeof(fac_t));
+    memset(fac_p, 0, sizeof(fac_p));
     char saved_boot[SETTINGS_BOOT_ID_MAX] = {0};
     int last_pl1 = -1, last_pl2 = -1, last_pl3 = -1;
     int last_pl_off = -1, last_gpu = -1, last_cputemp = -1;
@@ -258,6 +301,7 @@ int settings_load(hw_state_t *hw)
         char *key = ut_trim(line);
         char *val = ut_trim(eq + 1);
 
+        int fprof = -1, fside = -1, fis_p = 0;
         if (!strcmp(key, "poll_ms")) {
             g_prefs.poll_ms = ut_clamp_i(atoi(val), 100, 2000);
         } else if (!strcmp(key, "write_pref")) {
@@ -266,6 +310,8 @@ int settings_load(hw_state_t *hw)
             g_prefs.theme = ut_clamp_i(atoi(val), 0, 4);
         } else if (!strcmp(key, "gpu_temp")) {
             g_prefs.gpu_temp = (atoi(val) != 0);
+        } else if (!strcmp(key, "fan_safety_floor")) {
+            g_prefs.fan_safety_floor = (atoi(val) != 0);
         } else if (!strcmp(key, "startup_view")) {
             g_prefs.startup_view = ut_clamp_i(atoi(val), 0, 4);
         } else if (!strcmp(key, "startup_snapshot")) {
@@ -318,6 +364,9 @@ int settings_load(hw_state_t *hw)
         } else if (!strcmp(key, "fan_gpu_on")) {
             if (hw && !hw->has_fan_curve)
                 hw->fan_gpu_on = (atoi(val) != 0);
+        } else if (!strcmp(key, "fan_mid_on")) {
+            if (hw && !hw->has_fan_curve)
+                hw->fan_mid_on = (atoi(val) != 0);
         } else if (!strcmp(key, "fan_cpu_t")) {
             snprintf(ct, sizeof(ct), "%s", val);
         } else if (!strcmp(key, "fan_cpu_p")) {
@@ -326,20 +375,84 @@ int settings_load(hw_state_t *hw)
             snprintf(gt, sizeof(gt), "%s", val);
         } else if (!strcmp(key, "fan_gpu_p")) {
             snprintf(gp, sizeof(gp), "%s", val);
+        } else if (!strcmp(key, "fan_mid_t")) {
+            snprintf(mt, sizeof(mt), "%s", val);
+        } else if (!strcmp(key, "fan_mid_p")) {
+            snprintf(mp, sizeof(mp), "%s", val);
+        } else if (!strcmp(key, "fan_fac_model")) {
+            snprintf(fac_model, sizeof(fac_model), "%s", val);
+        } else if (parse_fac_key(key, &fprof, &fside, &fis_p)) {
+            if (fis_p)
+                snprintf(fac_p[fprof][fside], sizeof(fac_p[fprof][fside]), "%s", val);
+            else
+                snprintf(fac_t[fprof][fside], sizeof(fac_t[fprof][fside]), "%s", val);
         }
     }
     fclose(f);
     if (!hw)
         return 0;
 
+    /* Load cached per-profile BIOS/EC factory curves ONLY when model matches
+     * the current machine (Rule 3: never show another laptop's BIOS curves). */
+    if (fac_model[0] && hw->model[0] && !strcmp(fac_model, hw->model)) {
+        for (int p = 0; p < HW_PROF_COUNT; p++) {
+            fan_curve_t fc = {0}, fg = {0}, fm = {0};
+            if (fac_t[p][0][0] && fac_p[p][0][0] &&
+                fac_t[p][1][0] && fac_p[p][1][0] &&
+                fan_from_csv(&fc, fac_t[p][0], fac_p[p][0]) >= 2 &&
+                fan_from_csv(&fg, fac_t[p][1], fac_p[p][1]) >= 2) {
+                hw->fan_cpu_factory[p] = fc;
+                hw->fan_gpu_factory[p] = fg;
+                hw->fan_factory_valid[p] = true;
+                hw->fan_factory_has_mid[p] = false;
+                if (fac_t[p][2][0] && fac_p[p][2][0] &&
+                    fan_from_csv(&fm, fac_t[p][2], fac_p[p][2]) >= 2) {
+                    hw->fan_mid_factory[p] = fm;
+                    hw->fan_factory_has_mid[p] = true;
+                }
+            }
+        }
+    }
+
     /* hwmon fan curves read during hw_init are authoritative at startup.
      * Only populate from settings.ini when no hwmon curve device exists
-     * (e.g. unit tests or non-ASUS hardware). Never mark fan_staged at init. */
+     * (e.g. unit tests or non-ASUS hardware), OR when all fans are currently
+     * in factory auto (Custom OFF) and hwmon still holds our cached BIOS
+     * factory table from an earlier pwmN_enable=3 fetch — in that case,
+     * restore the user's preserved custom curve in memory (unstaged) so
+     * re-enabling Custom ON brings it back cleanly. */
     if (!hw->has_fan_curve) {
         if (ct[0] && cp[0])
             fan_from_csv(&hw->fan_cpu, ct, cp);
         if (gt[0] && gp[0])
             fan_from_csv(&hw->fan_gpu, gt, gp);
+        if (mt[0] && mp[0])
+            fan_from_csv(&hw->fan_mid, mt, mp);
+    } else if (!hw->fan_cpu_on && !hw->fan_gpu_on &&
+               (!hw->has_fan_mid || !hw->fan_mid_on)) {
+        int ap = (int)hw->profile;
+        if (ap >= 0 && ap < HW_PROF_COUNT && hw->fan_factory_valid[ap] &&
+            fan_curves_equal(&hw->fan_cpu, &hw->fan_cpu_factory[ap]) &&
+            fan_curves_equal(&hw->fan_gpu, &hw->fan_gpu_factory[ap]) &&
+            (!hw->has_fan_mid || !hw->fan_factory_has_mid[ap] ||
+             fan_curves_equal(&hw->fan_mid, &hw->fan_mid_factory[ap]))) {
+            fan_curve_t sc = {0}, sg = {0}, sm = {0};
+            bool ok_c = ct[0] && cp[0] && fan_from_csv(&sc, ct, cp) >= 2;
+            bool ok_g = gt[0] && gp[0] && fan_from_csv(&sg, gt, gp) >= 2;
+            bool ok_m = !hw->has_fan_mid ||
+                        (mt[0] && mp[0] && fan_from_csv(&sm, mt, mp) >= 2);
+            if (ok_c && ok_g && ok_m &&
+                (!fan_curves_equal(&sc, &hw->fan_cpu_factory[ap]) ||
+                 !fan_curves_equal(&sg, &hw->fan_gpu_factory[ap]) ||
+                 (hw->has_fan_mid && hw->fan_factory_has_mid[ap] &&
+                  !fan_curves_equal(&sm, &hw->fan_mid_factory[ap])))) {
+                hw->fan_cpu = sc;
+                hw->fan_gpu = sg;
+                if (hw->has_fan_mid)
+                    hw->fan_mid = sm;
+                hw->fan_custom_preserved = true;
+            }
+        }
     }
 
     /* Restore same-boot memory for write-only power limits and NVIDIA GPU clock
@@ -391,6 +504,7 @@ int settings_save(const hw_state_t *hw)
     fprintf(f, "write_pref = %d\n", g_prefs.write_pref);
     fprintf(f, "theme = %d\n", g_prefs.theme);
     fprintf(f, "gpu_temp = %d\n", g_prefs.gpu_temp ? 1 : 0);
+    fprintf(f, "fan_safety_floor = %d\n", g_prefs.fan_safety_floor ? 1 : 0);
     fprintf(f, "startup_view = %d\n", ut_clamp_i(g_prefs.startup_view, 0, 4));
     fprintf(f, "startup_snapshot = %s\n", g_prefs.startup_snapshot);
     fprintf(f, "cpu_mhz_limit = %d\n", hw->cpu_mhz_limit);
@@ -415,6 +529,8 @@ int settings_save(const hw_state_t *hw)
     }
     fprintf(f, "fan_cpu_on = %d\n", hw->fan_cpu_on ? 1 : 0);
     fprintf(f, "fan_gpu_on = %d\n", hw->fan_gpu_on ? 1 : 0);
+    if (hw->has_fan_mid)
+        fprintf(f, "fan_mid_on = %d\n", hw->fan_mid_on ? 1 : 0);
     {
         char t[128], p[128];
         fan_to_csv(&hw->fan_cpu, t, sizeof(t), p, sizeof(p));
@@ -423,6 +539,36 @@ int settings_save(const hw_state_t *hw)
         fan_to_csv(&hw->fan_gpu, t, sizeof(t), p, sizeof(p));
         fprintf(f, "fan_gpu_t = %s\n", t);
         fprintf(f, "fan_gpu_p = %s\n", p);
+        if (hw->has_fan_mid) {
+            fan_to_csv(&hw->fan_mid, t, sizeof(t), p, sizeof(p));
+            fprintf(f, "fan_mid_t = %s\n", t);
+            fprintf(f, "fan_mid_p = %s\n", p);
+        }
+        bool any_fac = false;
+        for (int pr = 0; pr < HW_PROF_COUNT; pr++) {
+            if (hw->fan_factory_valid[pr]) {
+                any_fac = true;
+                break;
+            }
+        }
+        if (any_fac && hw->model[0]) {
+            fprintf(f, "fan_fac_model = %s\n", hw->model);
+            for (int pr = 0; pr < HW_PROF_COUNT; pr++) {
+                if (!hw->fan_factory_valid[pr])
+                    continue;
+                fan_to_csv(&hw->fan_cpu_factory[pr], t, sizeof(t), p, sizeof(p));
+                fprintf(f, "fan_fac_%s_cpu_t = %s\n", S_FAC_PROF[pr], t);
+                fprintf(f, "fan_fac_%s_cpu_p = %s\n", S_FAC_PROF[pr], p);
+                fan_to_csv(&hw->fan_gpu_factory[pr], t, sizeof(t), p, sizeof(p));
+                fprintf(f, "fan_fac_%s_gpu_t = %s\n", S_FAC_PROF[pr], t);
+                fprintf(f, "fan_fac_%s_gpu_p = %s\n", S_FAC_PROF[pr], p);
+                if (hw->fan_factory_has_mid[pr]) {
+                    fan_to_csv(&hw->fan_mid_factory[pr], t, sizeof(t), p, sizeof(p));
+                    fprintf(f, "fan_fac_%s_mid_t = %s\n", S_FAC_PROF[pr], t);
+                    fprintf(f, "fan_fac_%s_mid_p = %s\n", S_FAC_PROF[pr], p);
+                }
+            }
+        }
     }
     if (ut_atomic_commit(f, tmp, path) != 0) {
         ut_log("settings: cannot save %s", path);

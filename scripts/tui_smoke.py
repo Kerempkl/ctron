@@ -126,6 +126,8 @@ class MockSysfsRoot:
 
         self._w("/sys/firmware/acpi/platform_profile", "performance\n")
         self._w("/sys/class/leds/asus::kbd_backlight/brightness", "3\n")
+        self._w("/sys/class/leds/asus::kbd_backlight/kbd_rgb_state", "")
+        self._w("/sys/devices/platform/asus-nb-wmi/charge_mode", "1\n")
         self._w("/sys/devices/platform/asus-nb-wmi/panel_od", "1\n")
         self._w("/sys/devices/platform/asus-nb-wmi/nv_dynamic_boost", "15\n")
         self._w("/sys/devices/platform/asus-nb-wmi/nv_temp_target", "82\n")
@@ -218,6 +220,17 @@ class MockSysfsRoot:
                 "            colour1: ( r: 0, g: 229, b: 255, ),\n"
                 "        ),\n"
                 "    },\n"
+                "    enabled: (\n"
+                "        states: [\n"
+                "            (\n"
+                "                zone: Keyboard,\n"
+                "                boot: true,\n"
+                "                awake: true,\n"
+                "                sleep: true,\n"
+                "                shutdown: true,\n"
+                "            ),\n"
+                "        ],\n"
+                "    ),\n"
                 ")\n")
 
         # ryzen_smu_drv PM table 0x00540208 (live SMU limits 100/115/135 W, 95 C)
@@ -709,6 +722,18 @@ def flow_system_view():
             ok("system", "staged edit shows will write preview")
             s.key(b"r")
             time.sleep(0.25)
+            # navigate to Kbd power (SYS_AURA_PWR = row 8, 7 steps down from SYS_PANEL_OD)
+            if os.path.exists(sys_path("/sys/class/leds/asus::kbd_backlight/kbd_rgb_state")):
+                for _ in range(7):
+                    s.key(b"j")
+                m3 = s.mark()
+                s.key(b"l")
+                if not s.wait_for(b"kbd power", since=m3, timeout=6.0):
+                    fail("system", "staging Kbd power did not show kbd power preview")
+                    return
+                ok("system", "Kbd power row stages TUF boot/awake/sleep LED state")
+                s.key(b"r")
+                time.sleep(0.25)
             rc = s.quit_expect0()
             if rc != 0:
                 fail("system", f"q exit {rc!r}")
@@ -788,6 +813,19 @@ def flow_fan_staging_and_presets():
             else:
                 fail("fan", "Quiet preset load log missing")
                 return
+            if os.environ.get("CTRON_SYSFS_ROOT"):
+                # 'b' inside FAN PRESETS fetches real BIOS/EC factory curve (pwmN_enable = 3)
+                m7 = s.mark()
+                s.key(b"m")
+                if not s.wait_for(b"Fetch BIOS EC", since=m7, timeout=6.0):
+                    fail("fan", "Fetch BIOS EC button missing in FAN PRESETS modal")
+                    return
+                m8 = s.mark()
+                s.key(b"b")
+                if not s.wait_for(b"BIOS factory curve", since=m8, timeout=6.0):
+                    fail("fan", "'b' did not fetch BIOS EC factory curve")
+                    return
+                ok("fan", "'b' in FAN PRESETS fetches BIOS EC factory curve (pwmN_enable=3)")
             rc = s.quit_expect0()
             if rc != 0:
                 fail("fan", f"q exit {rc!r}")
@@ -938,6 +976,41 @@ def flow_fan_clicks():
                 return
             s.key(b"o")            # restore original enabled state
             time.sleep(0.3)
+            # Toggleable fan thermal safety floor button ('f': Safe: ON / OFF)
+            s.key(b"r")
+            time.sleep(0.2)
+            for _ in range(7):
+                s.key(b">")        # jump to hottest point (>70 °C)
+            time.sleep(0.15)
+            m = s.mark()
+            s.key(b"p")            # type 0% PWM while Safe: ON
+            time.sleep(0.1)
+            s.key(b"\x15")
+            s.key(b"0")
+            s.key(b"\r")
+            if s.wait_for(b"Safe floor", since=m, timeout=2.0):
+                ok("fan_clicks", "Safe: ON clamps >70°C point above 0% thermal safety floor")
+            else:
+                fail("fan_clicks", "Safe: ON did not clamp >70°C point to safety floor")
+                return
+            m = s.mark()
+            s.key(b"f")            # toggle Safe: OFF
+            if not s.wait_for(b"Safe: OFF", since=m, timeout=2.0):
+                fail("fan_clicks", "'f' did not toggle Safe: OFF")
+                return
+            s.key(b"p")            # now 0% PWM is allowed when Safe: OFF
+            time.sleep(0.1)
+            s.key(b"\x15")
+            s.key(b"0")
+            s.key(b"\r")
+            time.sleep(0.2)
+            m = s.mark()
+            s.key(b"f")            # toggle Safe: ON -> lifts unsafe >70°C point back
+            if s.wait_for(b"Safe: ON", since=m, timeout=2.0):
+                ok("fan_clicks", "'f' toggles Safe: OFF -> ON and re-applies thermal floor")
+            else:
+                fail("fan_clicks", "'f' did not restore Safe: ON")
+                return
             s.key(b"r")            # revert staged edits before Write
             time.sleep(0.2)
             m = s.mark()
@@ -2396,6 +2469,190 @@ def flow_offline_hybrid_tui():
             os.environ["CTRON_SYSFS_ROOT"] = old_root
 
 
+def flow_offline_3fan_mid():
+    """Offline 3-fan laptop (CPU + GPU + MID) auto-detection across CLI & TUI."""
+    old_root = os.environ.get("CTRON_SYSFS_ROOT")
+    if not old_root or not os.path.isdir(old_root):
+        return
+    tri = tempfile.mkdtemp(prefix="ctron-tui-3fan-")
+    try:
+        shutil.copytree(old_root, tri, dirs_exist_ok=True)
+        _write_tree(tri, "/sys/class/hwmon/hwmon1/fan3_input", "2400\n")
+        _write_tree(tri, "/sys/class/hwmon/hwmon2/pwm3_enable", "1\n")
+        mt = (38, 48, 58, 66, 74, 82, 90, 98)
+        mp = (25, 55, 85, 115, 150, 185, 220, 255)
+        for idx in range(8):
+            _write_tree(tri, f"/sys/class/hwmon/hwmon2/pwm3_auto_point{idx + 1}_temp", f"{mt[idx]}\n")
+            _write_tree(tri, f"/sys/class/hwmon/hwmon2/pwm3_auto_point{idx + 1}_pwm", f"{mp[idx]}\n")
+
+        os.environ["CTRON_SYSFS_ROOT"] = tri
+        with IsolatedConfig() as cfg:
+            dr = subprocess.run([BIN, "--config-dir", cfg, "--doctor", "--json"],
+                                capture_output=True, text=True, timeout=10)
+            if dr.returncode != 0 or '"fan_mid": true' not in dr.stdout:
+                fail("3fan_mid", f"--doctor --json missing fan_mid:true: rc={dr.returncode} out={dr.stdout!r}")
+                return
+            st = subprocess.run([BIN, "--config-dir", cfg, "--status", "--json"],
+                                capture_output=True, text=True, timeout=10)
+            if (st.returncode != 0 or '"has_mid": true' not in st.stdout or
+                    '"mid_rpm": 2400' not in st.stdout):
+                fail("3fan_mid", f"--status --json missing mid_rpm/has_mid: rc={st.returncode} out={st.stdout!r}")
+                return
+            ok("3fan_mid", "--doctor and --status JSON report fan_mid/mid_rpm=2400")
+
+            s = Session("3fan_mid")
+            try:
+                if not s.wait_render(6.0):
+                    fail("3fan_mid", "no frame rendered")
+                    return
+                # Switch to 2 Fans -> MID button appears, 'd' selects MID, 'l' stages MID
+                m = s.mark()
+                s.key(b"2")
+                if not s.wait_for(b"MID", since=m, timeout=6.0):
+                    fail("3fan_mid", "2 Fans missing conditional MID pill on 3-fan host")
+                    return
+                s.key(b"d")
+                time.sleep(0.2)
+                m2 = s.mark()
+                s.key(b"l")
+                if not s.wait_for(b"staged MID", since=m2, timeout=4.0):
+                    fail("3fan_mid", "'d' + 'l' did not stage MID fan point")
+                    return
+                ok("3fan_mid", "2 Fans renders MID pill and edits MID curve via 'd'")
+                # 'm' presets modal shows [✓ MID] target toggle
+                s.key(b"r")
+                time.sleep(0.2)
+                m3 = s.mark()
+                s.key(b"m")
+                if not s.wait_for(b"MID]", since=m3, timeout=4.0):
+                    fail("3fan_mid", "FAN PRESETS modal missing MID target button")
+                    return
+                s.key(b"\x1b")
+                time.sleep(0.2)
+                ok("3fan_mid", "FAN PRESETS modal renders [✓ MID] target toggle")
+                # 5 Telemetry -> THERMAL detail shows MID FAN + MID curve row
+                m4 = s.mark()
+                s.key(b"5")
+                if not s.wait_for(b"TELEMETRY", since=m4, timeout=6.0):
+                    fail("3fan_mid", "'5' did not open Telemetry")
+                    return
+                s.key(b"\r")
+                time.sleep(0.2)
+                m5 = s.mark()
+                s.key(b"7")
+                if not s.wait_for(b"MID FAN", since=m5, timeout=6.0):
+                    fail("3fan_mid", "THERMAL detail missing MID FAN stat row")
+                    return
+                ok("3fan_mid", "Telemetry THERMAL detail renders MID FAN RPM + curve")
+                s.key(b"\x1b")
+                time.sleep(0.15)
+                rc = s.quit_expect0()
+                if rc != 0:
+                    fail("3fan_mid", f"q exit {rc!r}")
+            finally:
+                s.close()
+    finally:
+        shutil.rmtree(tri, ignore_errors=True)
+        os.environ["CTRON_SYSFS_ROOT"] = old_root
+
+
+def flow_offline_bios_ec_view():
+    """Offline Custom OFF -> Read EC (b) -> persistent active BIOS curve + ghost overlay."""
+    old_root = os.environ.get("CTRON_SYSFS_ROOT")
+    if not old_root or not os.path.isdir(old_root):
+        return
+    ec = tempfile.mkdtemp(prefix="ctron-tui-ecfac-")
+    try:
+        shutil.copytree(old_root, ec, dirs_exist_ok=True)
+        # Start in Custom OFF (pwmN_enable = 2) with no prior BIOS cache
+        _write_tree(ec, "/sys/class/hwmon/hwmon2/pwm1_enable", "2\n")
+        _write_tree(ec, "/sys/class/hwmon/hwmon2/pwm2_enable", "2\n")
+        os.environ["CTRON_SYSFS_ROOT"] = ec
+
+        with IsolatedConfig():
+            # Session 1: uncached Custom OFF -> Read EC ('b') -> active BIOS curve -> save on quit
+            s = Session("bios_ec_1")
+            try:
+                if not s.wait_render(6.0):
+                    fail("bios_ec", "session 1 no frame rendered")
+                    return
+                m = s.mark()
+                s.key(b"2")
+                if not s.wait_for(b"Read EC (b)", since=m, timeout=6.0):
+                    fail("bios_ec", "uncached Custom OFF missing 'Read EC (b)' button")
+                    return
+                if b"inactive" not in s.bytes_since(m):
+                    fail("bios_ec", "uncached Custom OFF missing honest 'inactive' label")
+                    return
+                ok("bios_ec", "uncached Custom OFF shows honest inactive warning + Read EC (b)")
+
+                m2 = s.mark()
+                s.key(b"b")
+                if not s.wait_for(b"ACTIVE: BIOS EC Factory", since=m2, timeout=6.0):
+                    fail("bios_ec", "'b' did not switch view to ACTIVE: BIOS EC Factory")
+                    return
+                ok("bios_ec", "'b' in 2 Fans reads and displays active BIOS EC factory curve")
+
+                # WYSIWYG nudge from EC Auto -> STAGED Custom + ghost ref -> 'r' returns to EC Auto
+                m3 = s.mark()
+                s.key(b"k")
+                if not s.wait_for(b"BIOS EC ref", since=m3, timeout=4.0):
+                    fail("bios_ec", "editing from EC Auto did not show dimmed BIOS EC ref ghost")
+                    return
+                m4 = s.mark()
+                s.key(b"r")
+                if not s.wait_for(b"ACTIVE: BIOS EC Factory", since=m4, timeout=4.0):
+                    fail("bios_ec", "'r' did not revert cleanly back to ACTIVE: BIOS EC Factory")
+                    return
+                ok("bios_ec", "WYSIWYG edit shows BIOS ghost ref and 'r' reverts to EC Auto")
+
+                rc = s.quit_expect0()
+                if rc != 0:
+                    fail("bios_ec", f"session 1 q exit {rc!r}")
+                    return
+            finally:
+                s.close()
+
+            # Session 2: fresh launch while still Custom OFF immediately shows cached BIOS EC curve
+            s2 = Session("bios_ec_2")
+            try:
+                if not s2.wait_render(6.0):
+                    fail("bios_ec", "session 2 no frame rendered")
+                    return
+                m5 = s2.mark()
+                s2.key(b"2")
+                if not s2.wait_for(b"ACTIVE: BIOS EC Factory", since=m5, timeout=6.0):
+                    fail("bios_ec", "reopened session did not auto-display cached BIOS EC curve")
+                    return
+                ok("bios_ec", "reopened Custom OFF session displays cached BIOS EC curve without writing sysfs")
+
+                # Telemetry THERMAL detail shows [ec ] badge for active BIOS curve
+                m6 = s2.mark()
+                s2.key(b"5")
+                if not s2.wait_for(b"TELEMETRY", since=m6, timeout=6.0):
+                    fail("bios_ec", "'5' did not open Telemetry")
+                    return
+                s2.key(b"\r")
+                time.sleep(0.2)
+                m7 = s2.mark()
+                s2.key(b"7")
+                if not s2.wait_for(b"[ec ]", since=m7, timeout=6.0):
+                    fail("bios_ec", "Telemetry THERMAL detail missing [ec ] active BIOS curve badge")
+                    return
+                ok("bios_ec", "Telemetry THERMAL detail renders active BIOS curve with [ec ] badge")
+
+                s2.key(b"\x1b")
+                time.sleep(0.15)
+                rc2 = s2.quit_expect0()
+                if rc2 != 0:
+                    fail("bios_ec", f"session 2 q exit {rc2!r}")
+            finally:
+                s2.close()
+    finally:
+        shutil.rmtree(ec, ignore_errors=True)
+        os.environ["CTRON_SYSFS_ROOT"] = old_root
+
+
 def main():
     global BIN
     args = sys.argv[1:]
@@ -2439,6 +2696,8 @@ def main():
     ]
     if offline:
         flows.append(flow_offline_hybrid_tui)
+        flows.append(flow_offline_3fan_mid)
+        flows.append(flow_offline_bios_ec_view)
     total = len(flows)
     if wanted:
         flows = [f for f in flows if any(w in f.__name__ for w in wanted)]

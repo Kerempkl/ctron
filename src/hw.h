@@ -375,6 +375,12 @@ int hw_profile_from_name(const char *s);            /* -1 when unknown */
  *                           platform_profile_choices (defaults to "quiet") */
 int hw_profile_from_acpi(const char *s);
 const char *hw_acpi_profile_token(hw_profile_t p, const char *choices);
+/* Live ACPI platform_profile sysfs helpers (supports both legacy
+ * /sys/firmware/acpi/platform_profile and kernel 6.14+/7.x
+ * /sys/class/platform-profile/platform-profile-0/profile). */
+const char *hw_platform_profile_path(void);
+int hw_read_platform_profile(void);
+int hw_read_platform_profile_choices(char *out, size_t n);
 
 /* Upper bound for sane laptop fan RPM reads; ASUS EC glitch spikes (>10400)
  * are rejected as -1 (Rule 3: honest reads). Pure, unit-tested. */
@@ -448,10 +454,13 @@ typedef struct hw_state {
     bool has_armoury;      /* /sys/class/firmware-attributes/asus-armoury */
     bool has_fan_curve;    /* hwmon asus_custom_fan_curve */
     bool has_fan_rpm;      /* hwmon asus (fan*_input) */
+    bool has_fan_mid;      /* 3rd fan curve (pwm3_enable on asus_custom_fan_curve) */
+    bool has_fan_mid_rpm;  /* 3rd fan tachometer (fan3_input on hwmon asus) */
     bool has_nvidia_smi;
     bool has_kbd_led;
-    bool has_kbd_rgb_mode; /* /sys/class/leds/asus::kbd_backlight/kbd_rgb_mode */
-    bool has_epp;          /* cpufreq/energy_performance_preference present */
+    bool has_kbd_rgb_mode;  /* /sys/class/leds/asus::kbd_backlight/kbd_rgb_mode */
+    bool has_kbd_rgb_state; /* /sys/class/leds/asus::kbd_backlight/kbd_rgb_state */
+    bool has_epp;           /* cpufreq/energy_performance_preference present */
 
     /* live values */
     hw_profile_t profile;
@@ -516,10 +525,11 @@ typedef struct hw_state {
     int busiest_util;          /* highest thread utilisation, % (-1) */
     hw_paths_t paths;                         /* cached device paths */
     hw_cache_t cache;                         /* per-instance poll/probe caches */
-    int rpm_cpu, rpm_gpu;  /* -1 unknown (0 = fan stopped, honest) */
+    int rpm_cpu, rpm_gpu, rpm_mid; /* -1 unknown (0 = fan stopped, honest) */
     int bat_pct;           /* -1 unknown */
     char bat_status[16];
     bool ac_online;
+    int charge_mode;       /* ASUS charger mode: -1 unknown, 0 none, 1 AC barrel, 2 USB-C PD, 3 both */
     bool bat_mw_known;     /* bat_mw valid */
     int bat_mw;            /* mW, >0 discharging, <0 charging */
     int bat_limit;         /* charge_control_end_threshold, 0 unknown */
@@ -641,10 +651,14 @@ typedef struct hw_state {
      * While daeboard is up it owns the keyboard and nothing here is read. */
     bool has_aura;                     /* kbd_rgb_mode sysfs or asusd TUF iface */
     bool aura_direct_active;           /* last write went straight to kbd_rgb_mode */
+    bool aura_pwr_direct_active;       /* last power write went to kbd_rgb_state */
     int aura_mode;                     /* live AuraModeNum, -1 unknown */
     int aura_rgb;                      /* live colour 0xRRGGBB, -1 unknown */
     int aura_modes[AURA_MODES_MAX];    /* asusd SupportedBasicModes indices */
     int aura_mode_n;                   /* 0 = unknown */
+    int aura_pwr_boot;                 /* TUF kbd_rgb_state: -1 unknown, 0 off, 1 on */
+    int aura_pwr_awake;
+    int aura_pwr_sleep;
 
     /* GPU core-clock lock (nvidia-smi -lgc), session-tracked: the
      * driver exposes no way to read the lock back, so this is what
@@ -668,11 +682,23 @@ typedef struct hw_state {
      * hw_profile_t asusd enforces on that power source */
     int asusd_ac;
     int asusd_bat;
+    bool asusd_linked_epp;     /* asusd.ron platform_profile_linked_epp: true */
+    bool asusd_ppt_group;      /* asusd.ron PPT profile tuning enabled */
 
-    /* fan curves (editor copies; hwmon stock snapshot kept) */
-    fan_curve_t fan_cpu, fan_gpu;
-    fan_curve_t fan_cpu_stock, fan_gpu_stock;
-    bool fan_cpu_on, fan_gpu_on;
+    /* fan curves (editor copies; hwmon stock snapshot kept; real BIOS/EC
+     * factory tables cached per platform profile via pwmN_enable=3) */
+    fan_curve_t fan_cpu, fan_gpu, fan_mid;
+    fan_curve_t fan_cpu_stock, fan_gpu_stock, fan_mid_stock;
+    fan_curve_t fan_cpu_factory[HW_PROF_COUNT];
+    fan_curve_t fan_gpu_factory[HW_PROF_COUNT];
+    fan_curve_t fan_mid_factory[HW_PROF_COUNT];
+    bool fan_factory_valid[HW_PROF_COUNT];
+    bool fan_factory_has_mid[HW_PROF_COUNT];
+    bool fan_cpu_on, fan_gpu_on, fan_mid_on;
+    /* true when hw->fan_cpu/gpu/mid hold the user's preserved custom curves
+     * while sysfs currently holds a BIOS factory table from pwmN_enable=3
+     * (Custom OFF), so live hwmon refreshes do not overwrite them. */
+    bool fan_custom_preserved;
     /* session latch: the hwmon sysfs path proved unwritable (no
      * sudoers rule) — ctrl_fan_write skips its doomed tee attempts */
     bool fan_sysfs_dead;
@@ -719,13 +745,22 @@ int hw_asusd_enforced(const hw_state_t *hw);
  * *ac and *bat: -1 auto-switching off, 0..2 the hw_profile_t, -2 unknown
  * (change flag on but the profile name unreadable). */
 void hw_asusd_ron_parse(const char *buf, int *ac, int *bat);
+/* Pure: detect active asusd EPP/PPT takeover hooks in asusd.ron body. */
+void hw_asusd_ron_conflicts(const char *text, bool *linked_epp, bool *ppt_group);
+/* Pure: parse TUF keyboard boot/awake/sleep flags from aura_tuf.ron. 0 on ok. */
+int hw_aura_power_ron_parse(const char *text, int *boot, int *awake, int *sleep);
+/* Pure: human-readable / JSON token for ASUS charge_mode (0..3), or NULL. */
+const char *hw_charge_mode_name(int mode);
+const char *hw_charge_mode_json(int mode);
 
 /* fan-curve hwmon base through the path cache (the write layer uses
  * it so reads and writes can never disagree) */
 int hw_path_fan_curve(hw_state_t *hw, char *out, size_t n);
 
-/* Unconditional live read of the fan curve hwmon into cpu/gpu (either may be NULL).
+/* Unconditional live read of the fan curve hwmon into cpu/gpu/mid (any may be NULL).
  * Returns 0 on success, -1 if no fan curve hwmon path exists. */
+int hw_fan_hwmon_read_live_ex(hw_state_t *hw, fan_curve_t *cpu,
+                              fan_curve_t *gpu, fan_curve_t *mid);
 int hw_fan_hwmon_read_live(hw_state_t *hw, fan_curve_t *cpu, fan_curve_t *gpu);
 
 /* Read the keyboard LED mode + colour straight from asusd (no daeboard

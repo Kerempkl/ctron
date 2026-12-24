@@ -51,6 +51,12 @@ int  fan_pwm_to_pct(int pwm);
 int  fan_pct_to_pwm(int pct);
 int  fan_eval_pwm(const fan_curve_t *fc, int temp_c);
 bool fan_curves_equal(const fan_curve_t *a, const fan_curve_t *b);
+/* Thermal safety guardrail (>70 °C): minimum safe PWM = (temp - 70) * 1.2%
+ * (0 for <= 70 °C; 12% at 80 °C, 24% at 90 °C, 36% at 100 °C, 42% at 105 °C).
+ * fan_apply_safety_floor() raises any point below its floor while keeping
+ * monotonic non-decreasing PWM; returns true if any point was lifted. Pure. */
+int  fan_safe_min_pwm(int temp_c);
+bool fan_apply_safety_floor(fan_curve_t *fc);
 
 /* Scale every pwm by num/den (clamped). Used by the Silent/Cool presets. */
 void fan_scale(fan_curve_t *dst, const fan_curve_t *src, int num, int den);
@@ -91,6 +97,7 @@ typedef struct {
     fan_preset_src_t src;
     bool cpu_en;   /* asusd enabled flag for this profile (ron only) */
     bool gpu_en;
+    bool mid_en;   /* 3rd fan (MID) enabled flag when present */
 } fan_preset_info_t;
 
 struct hw_state;
@@ -98,17 +105,23 @@ struct hw_state;
 /* Pure built-in snapshot fill (no file/hardware access) — exported for
  * tests so the tables can be pinned without /etc present. */
 int fan_preset_builtin(fan_preset_t preset, fan_curve_t *cpu, fan_curve_t *gpu);
+int fan_preset_builtin_mid(fan_preset_t preset, fan_curve_t *mid);
 
-/* Retrieve preset curves. For QUIET/BALANCED/PERF, tries /etc/asusd/fan_curves.ron
- * first, falling back to the built-in snapshot. For ACTIVE, re-reads live sysfs
- * hwmon curves. Either cpu or gpu may be NULL if caller only wants one.
- * info (optional) reports the source and asusd's enabled flags.
- * Returns 0 on success, -1 on failure. */
+/* Retrieve preset curves. For QUIET/BALANCED/PERF, returns clean OEM factory
+ * reference tables; for ACTIVE, re-reads live sysfs hwmon curves. Any output
+ * curve pointer may be NULL. info (optional) reports the source and asusd's
+ * enabled flags. Returns 0 on success, -1 on failure. */
+int fan_preset_get_ex(struct hw_state *hw, fan_preset_t preset,
+                      fan_curve_t *cpu, fan_curve_t *gpu, fan_curve_t *mid,
+                      fan_preset_info_t *info);
 int fan_preset_get(struct hw_state *hw, fan_preset_t preset, fan_curve_t *cpu,
                    fan_curve_t *gpu, fan_preset_info_t *info);
 
-/* Pure RON parser for /etc/asusd/fan_curves.ron content. cpu_en/gpu_en
+/* Pure RON parser for /etc/asusd/fan_curves.ron content. cpu_en/gpu_en/mid_en
  * (optional) receive the profile's enabled flags, true when absent. */
+int fan_ron_parse_ex(const char *text, fan_preset_t preset, fan_curve_t *cpu,
+                     fan_curve_t *gpu, fan_curve_t *mid,
+                     bool *cpu_en, bool *gpu_en, bool *mid_en);
 int fan_ron_parse(const char *text, fan_preset_t preset, fan_curve_t *cpu,
                   fan_curve_t *gpu, bool *cpu_en, bool *gpu_en);
 

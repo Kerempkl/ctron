@@ -1851,6 +1851,139 @@ static void check_v0170_smu_cpuid_and_pm(void)
     }
 }
 
+static void check_v0180_tier1_parse(void)
+{
+    /* 1. charge_mode labels + JSON tokens */
+    CHECK(!strcmp(hw_charge_mode_name(0), "none") &&
+          !strcmp(hw_charge_mode_name(1), "AC barrel") &&
+          !strcmp(hw_charge_mode_name(2), "USB-C PD") &&
+          !strcmp(hw_charge_mode_name(3), "AC + USB-C") &&
+          hw_charge_mode_name(-1) == NULL && hw_charge_mode_name(9) == NULL,
+          "hw_charge_mode_name maps 0..3 and rejects out-of-range");
+    CHECK(!strcmp(hw_charge_mode_json(0), "none") &&
+          !strcmp(hw_charge_mode_json(1), "ac_barrel") &&
+          !strcmp(hw_charge_mode_json(2), "usb_c_pd") &&
+          !strcmp(hw_charge_mode_json(3), "both") &&
+          hw_charge_mode_json(-1) == NULL,
+          "hw_charge_mode_json maps 0..3");
+
+    /* 2. asusd.ron conflict diagnostics */
+    bool lepp = true, pptg = true;
+    hw_asusd_ron_conflicts(
+        "(\n"
+        "    platform_profile_linked_epp: false,\n"
+        "    ac_profile_tunings: {\n"
+        "        Performance: (\n"
+        "            enabled: false,\n"
+        "        ),\n"
+        "    },\n"
+        "    other_feature: (\n"
+        "        enabled: true,\n"
+        "    ),\n"
+        ")\n", &lepp, &pptg);
+    CHECK(!lepp && !pptg, "asusd_ron_conflicts: clean RON + unrelated enabled:true");
+
+    hw_asusd_ron_conflicts(
+        "(\n"
+        "    platform_profile_linked_epp: true,\n"
+        "    dc_profile_tunings: {\n"
+        "        Quiet: (\n"
+        "            enabled: true,\n"
+        "        ),\n"
+        "    },\n"
+        ")\n", &lepp, &pptg);
+    CHECK(lepp && pptg, "asusd_ron_conflicts: detects linked_epp and dc_profile_tunings");
+
+    hw_asusd_ron_conflicts("(\n    enable_ppt_group: true,\n)\n", &lepp, &pptg);
+    CHECK(!lepp && pptg, "asusd_ron_conflicts: detects legacy enable_ppt_group");
+    hw_asusd_ron_conflicts(NULL, &lepp, &pptg);
+    CHECK(!lepp && !pptg, "asusd_ron_conflicts: NULL safe");
+
+    /* 3. aura_tuf.ron power state parser + word-boundary check */
+    int pb = -1, pa = -1, ps = -1;
+    static const char *TUF_PWR_RON =
+        "(\n"
+        "    enabled: (\n"
+        "        states: [\n"
+        "            (\n"
+        "                zone: Keyboard,\n"
+        "                reboot: true,\n"
+        "                boot: false,\n"
+        "                awake: true,\n"
+        "                sleep: false,\n"
+        "                shutdown: true,\n"
+        "            ),\n"
+        "        ],\n"
+        "    ),\n"
+        ")\n";
+    CHECK(hw_aura_power_ron_parse(TUF_PWR_RON, &pb, &pa, &ps) == 0 &&
+          pb == 0 && pa == 1 && ps == 0,
+          "hw_aura_power_ron_parse parses Keyboard tuple and ignores reboot decoy");
+    CHECK(hw_aura_power_ron_parse("( enabled: ( states: [] ) )", &pb, &pa, &ps) == -1 &&
+          hw_aura_power_ron_parse(NULL, &pb, &pa, &ps) == -1,
+          "hw_aura_power_ron_parse rejects missing Keyboard / NULL");
+
+    /* 4. Coupled PL stepping anchored at edited rail */
+    int p1 = 90, p2 = 75, p3 = 80;
+    ctrl_pl_order_from(3, 0, &p1, &p2, &p3, 15, 120, 35, 135, 35, 150);
+    CHECK(p1 == 90 && p2 == 90 && p3 == 90,
+          "ctrl_pl_order_from anchor=0 pushes PL2 & PL3 up");
+
+    p1 = 80; p2 = 60; p3 = 90;
+    ctrl_pl_order_from(3, 1, &p1, &p2, &p3, 15, 120, 35, 135, 35, 150);
+    CHECK(p1 == 60 && p2 == 60 && p3 == 90,
+          "ctrl_pl_order_from anchor=1 pulls PL1 down when PL2 drops");
+
+    p1 = 60; p2 = 100; p3 = 80;
+    ctrl_pl_order_from(3, 1, &p1, &p2, &p3, 15, 120, 35, 135, 35, 150);
+    CHECK(p1 == 60 && p2 == 100 && p3 == 100,
+          "ctrl_pl_order_from anchor=1 pushes PL3 up when PL2 rises");
+
+    p1 = 80; p2 = 90; p3 = 65;
+    ctrl_pl_order_from(3, 2, &p1, &p2, &p3, 15, 120, 35, 135, 35, 150);
+    CHECK(p1 == 65 && p2 == 65 && p3 == 65,
+          "ctrl_pl_order_from anchor=2 pulls PL2 & PL1 down when PL3 drops");
+
+    p1 = 60; p2 = 45; p3 = 0;
+    ctrl_pl_order_from(2, 1, &p1, &p2, &p3, 15, 100, 25, 120, 0, 0);
+    CHECK(p1 == 45 && p2 == 45,
+          "ctrl_pl_order_from 2-limit anchor=1 pulls PL1 down");
+
+    /* 5. ctrl_aura_power_parse + ctrl_aura_tuf_state_fmt */
+    int b = -1, a = -1, s = -1;
+    CHECK(ctrl_aura_power_parse("on", &b, &a, &s) == 0 && b == 1 && a == 1 && s == 1,
+          "aura_power_parse on");
+    CHECK(ctrl_aura_power_parse("ALL", &b, &a, &s) == 0 && b == 1 && a == 1 && s == 1,
+          "aura_power_parse ALL");
+    CHECK(ctrl_aura_power_parse("off", &b, &a, &s) == 0 && b == 0 && a == 0 && s == 0,
+          "aura_power_parse off");
+    CHECK(ctrl_aura_power_parse("awake", &b, &a, &s) == 0 && b == 0 && a == 1 && s == 0,
+          "aura_power_parse awake");
+    CHECK(ctrl_aura_power_parse("1,1,0", &b, &a, &s) == 0 && b == 1 && a == 1 && s == 0,
+          "aura_power_parse 1,1,0");
+    CHECK(ctrl_aura_power_parse(" false , on , 0 ", &b, &a, &s) == 0 &&
+          b == 0 && a == 1 && s == 0,
+          "aura_power_parse mixed bool tokens with spaces");
+    CHECK(ctrl_aura_power_parse("", &b, &a, &s) == -1 &&
+          ctrl_aura_power_parse("1,1", &b, &a, &s) == -1 &&
+          ctrl_aura_power_parse("1,1,0,1", &b, &a, &s) == -1 &&
+          ctrl_aura_power_parse("1,2,0", &b, &a, &s) == -1 &&
+          ctrl_aura_power_parse(NULL, &b, &a, &s) == -1,
+          "aura_power_parse rejects malformed inputs");
+
+    char fmt[32] = "";
+    CHECK(ctrl_aura_tuf_state_fmt(1, 1, 1, 0, fmt, sizeof fmt) == 0 &&
+          !strcmp(fmt, "1 1 1 0 1"),
+          "aura_tuf_state_fmt cmd=1 1,1,0 -> 1 1 1 0 1");
+    CHECK(ctrl_aura_tuf_state_fmt(0, 0, 1, 0, fmt, sizeof fmt) == 0 &&
+          !strcmp(fmt, "0 0 1 0 0"),
+          "aura_tuf_state_fmt cmd=0 0,1,0 -> 0 0 1 0 0");
+    CHECK(ctrl_aura_tuf_state_fmt(2, 1, 1, 1, fmt, sizeof fmt) == -1 &&
+          ctrl_aura_tuf_state_fmt(1, 2, 1, 1, fmt, sizeof fmt) == -1 &&
+          ctrl_aura_tuf_state_fmt(1, 1, 1, 1, fmt, 4) == -1,
+          "aura_tuf_state_fmt rejects invalid cmd/flags/buffer");
+}
+
 void test_hw_parse_run(void)
 {
     check_power_fmt();
@@ -1869,4 +2002,5 @@ void test_hw_parse_run(void)
     check_intel_phase_b_parse();
     check_step1_fixes_parse();
     check_v0170_smu_cpuid_and_pm();
+    check_v0180_tier1_parse();
 }

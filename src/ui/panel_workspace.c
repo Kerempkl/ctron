@@ -88,6 +88,17 @@ void ws_fmt_val_mem_int(char *out, size_t n, int live, int set_val,
                             const char *unit, const char *range)
 {
     if (live > 0) {
+        if (set_valid && set_val > 0 && !touched && staged == live) {
+            int tol = (unit && !strcmp(unit, " W")) ? 2 : 1;
+            int diff = live - set_val;
+            if (diff < 0)
+                diff = -diff;
+            if (diff > tol) {
+                snprintf(out, n, "%d%s ⚠drift (set %d%s)",
+                         live, unit, set_val, unit);
+                return;
+            }
+        }
         ws_fmt_val_int(out, n, live, staged, unit, range);
         return;
     }

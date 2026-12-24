@@ -298,6 +298,37 @@ static int read_panel_od(void)
     return (v == 0 || v == 1) ? v : -1;
 }
 
+int hw_read_charge_mode(void)
+{
+    int v = -1;
+    if (hw_armoury_read_int("charge_mode", &v) == 0 && v >= 0 && v <= 3)
+        return v;
+    v = nbwmi_read("charge_mode");
+    return (v >= 0 && v <= 3) ? v : -1;
+}
+
+const char *hw_charge_mode_name(int mode)
+{
+    switch (mode) {
+    case 0: return "none";
+    case 1: return "AC barrel";
+    case 2: return "USB-C PD";
+    case 3: return "AC + USB-C";
+    default: return NULL;
+    }
+}
+
+const char *hw_charge_mode_json(int mode)
+{
+    switch (mode) {
+    case 0: return "none";
+    case 1: return "ac_barrel";
+    case 2: return "usb_c_pd";
+    case 3: return "both";
+    default: return NULL;
+    }
+}
+
 static int rapl_scan_pkg(const char *base, int *pl1_idx, int *pl2_idx)
 {
     char p[256], name[64] = {0};
@@ -542,7 +573,8 @@ static void fan_read_one(const char *base, const char *pwm, fan_curve_t *fc)
         fan_default(fc); /* empty table (never written): editor seed */
 }
 
-int hw_fan_hwmon_read_live(hw_state_t *hw, fan_curve_t *cpu, fan_curve_t *gpu)
+int hw_fan_hwmon_read_live_ex(hw_state_t *hw, fan_curve_t *cpu,
+                              fan_curve_t *gpu, fan_curve_t *mid)
 {
     char base[256];
     if (hw_path_fan_curve(hw, base, sizeof(base)) != 0)
@@ -551,7 +583,20 @@ int hw_fan_hwmon_read_live(hw_state_t *hw, fan_curve_t *cpu, fan_curve_t *gpu)
         fan_read_one(base, "pwm1", cpu);
     if (gpu)
         fan_read_one(base, "pwm2", gpu);
+    if (mid) {
+        char p[300];
+        snprintf(p, sizeof(p), "%s/pwm3_enable", base);
+        if (ut_path_exists(p))
+            fan_read_one(base, "pwm3", mid);
+        else
+            fan_default(mid);
+    }
     return 0;
+}
+
+int hw_fan_hwmon_read_live(hw_state_t *hw, fan_curve_t *cpu, fan_curve_t *gpu)
+{
+    return hw_fan_hwmon_read_live_ex(hw, cpu, gpu, NULL);
 }
 
 void hw_fan_hwmon_read(hw_state_t *hw)
@@ -559,37 +604,101 @@ void hw_fan_hwmon_read(hw_state_t *hw)
     char base[256];
     if (hw_path_fan_curve(hw, base, sizeof(base)) != 0) {
         hw->has_fan_curve = false;
+        hw->has_fan_mid = false;
         if (hw->fan_cpu.n == 0) {
             fan_default(&hw->fan_cpu);
             fan_default(&hw->fan_gpu);
+            fan_default(&hw->fan_mid);
         }
         return;
     }
     hw->has_fan_curve = true;
+    char p3[300];
+    snprintf(p3, sizeof(p3), "%s/pwm3_enable", base);
+    hw->has_fan_mid = ut_path_exists(p3);
     /* staged edits are the user's intent: a live refresh must not
      * clobber staged curve points OR staged enable flags */
     if (!hw->fan_staged) {
-        hw_fan_hwmon_read_live(hw, &hw->fan_cpu, &hw->fan_gpu);
+        fan_curve_t sys_cpu = {0}, sys_gpu = {0}, sys_mid = {0};
+        hw_fan_hwmon_read_live_ex(hw, &sys_cpu, &sys_gpu,
+                                  hw->has_fan_mid ? &sys_mid : NULL);
         char p[300];
         snprintf(p, sizeof(p), "%s/pwm1_enable", base);
-        hw->fan_cpu_on = fan_raw_is_on(ut_read_int(p));
+        bool cpu_on = fan_raw_is_on(ut_read_int(p));
         snprintf(p, sizeof(p), "%s/pwm2_enable", base);
-        hw->fan_gpu_on = fan_raw_is_on(ut_read_int(p));
+        bool gpu_on = fan_raw_is_on(ut_read_int(p));
+        bool mid_on = hw->has_fan_mid ? fan_raw_is_on(ut_read_int(p3)) : false;
+        hw->fan_cpu_on = cpu_on;
+        hw->fan_gpu_on = gpu_on;
+        hw->fan_mid_on = mid_on;
+
+        bool any_on = cpu_on || gpu_on || mid_on;
+        bool keep_custom = hw->fan_custom_preserved && !any_on &&
+                           hw->fan_cpu.n > 0 && hw->fan_gpu.n > 0 &&
+                           (!hw->has_fan_mid || hw->fan_mid.n > 0);
+        if (any_on)
+            hw->fan_custom_preserved = false;
+        if (!keep_custom) {
+            hw->fan_cpu = sys_cpu;
+            hw->fan_gpu = sys_gpu;
+            if (hw->has_fan_mid)
+                hw->fan_mid = sys_mid;
+        }
     }
 }
 
 /* ---- profile / epp / kbd reads --------------------------------------- */
 
+const char *hw_platform_profile_path(void)
+{
+    if (ut_path_exists("/sys/firmware/acpi/platform_profile"))
+        return "/sys/firmware/acpi/platform_profile";
+    if (ut_path_exists("/sys/class/platform-profile/platform-profile-0/profile"))
+        return "/sys/class/platform-profile/platform-profile-0/profile";
+    return "/sys/firmware/acpi/platform_profile";
+}
+
+int hw_read_platform_profile(void)
+{
+    char buf[64] = {0};
+    if (ut_read_file("/sys/firmware/acpi/platform_profile",
+                     buf, sizeof(buf)) == 0) {
+        int p = hw_profile_from_acpi(buf);
+        if (p >= 0)
+            return p;
+    }
+    buf[0] = '\0';
+    if (ut_read_file("/sys/class/platform-profile/platform-profile-0/profile",
+                     buf, sizeof(buf)) == 0) {
+        int p = hw_profile_from_acpi(buf);
+        if (p >= 0)
+            return p;
+    }
+    return -1;
+}
+
+int hw_read_platform_profile_choices(char *out, size_t n)
+{
+    if (!out || n == 0)
+        return -1;
+    out[0] = '\0';
+    if (ut_read_file("/sys/firmware/acpi/platform_profile_choices",
+                     out, n) == 0 && out[0])
+        return 0;
+    if (ut_read_file("/sys/class/platform-profile/platform-profile-0/choices",
+                     out, n) == 0 && out[0])
+        return 0;
+    return -1;
+}
+
 static void read_profile(hw_state_t *hw)
 {
-    char buf[128] = {0};
-    if (ut_read_file("/sys/firmware/acpi/platform_profile", buf, sizeof(buf)) == 0) {
-        int p = hw_profile_from_acpi(buf);
-        if (p >= 0) {
-            hw->profile = (hw_profile_t)p;
-            return;
-        }
+    int p = hw_read_platform_profile();
+    if (p >= 0) {
+        hw->profile = (hw_profile_t)p;
+        return;
     }
+    char buf[128] = {0};
     if (hw->has_asusctl) {
         const char *av[] = { "asusctl", "profile", "get", NULL };
         if (ut_exec_argv(av, buf, sizeof(buf)) == 0) {
@@ -880,7 +989,10 @@ void hw_init(hw_state_t *hw)
     hw->gpu_temp_mc = -1;
     hw->rpm_cpu = -1;
     hw->rpm_gpu = -1;
+    hw->rpm_mid = -1;
     hw->bat_pct = -1;
+    hw->charge_mode = -1;
+    hw->aura_pwr_boot = hw->aura_pwr_awake = hw->aura_pwr_sleep = -1;
     hw->bat_health = -1;
     hw->bat_now_mwh = hw->bat_full_mwh = hw->bat_design_mwh = -1;
     hw->bat_cycles = -1;
@@ -1011,7 +1123,8 @@ void hw_init(hw_state_t *hw)
     hw->has_armoury    = ut_path_exists("/sys/class/firmware-attributes/asus-armoury");
     hw->has_nvidia_smi = !mock_sys && ut_have_cmd("nvidia-smi");
     hw->has_kbd_led      = ut_path_exists("/sys/class/leds/asus::kbd_backlight/brightness");
-    hw->has_kbd_rgb_mode = ut_path_exists("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode");
+    hw->has_kbd_rgb_mode  = ut_path_exists("/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode");
+    hw->has_kbd_rgb_state = ut_path_exists("/sys/class/leds/asus::kbd_backlight/kbd_rgb_state");
 
     /* Power-limit write interface (probe, no sudo): official armoury attribute
      * first; next native ryzen_smu MP1 mailbox on supported AMD silicon;
@@ -1078,12 +1191,14 @@ void hw_init(hw_state_t *hw)
     hw_fan_hwmon_read(hw);
     hw->fan_cpu_stock = hw->fan_cpu;
     hw->fan_gpu_stock = hw->fan_gpu;
+    hw->fan_mid_stock = hw->fan_mid;
 
     hw_read_sysfs_pl(hw);
     hw_read_tcc_live(hw);
     hw->nv_boost = read_nv_boost();
     hw->nv_temp = read_nv_temp();
     hw->panel_od = (read_panel_od() == 1);
+    hw->charge_mode = hw_read_charge_mode();
     hw->cpu_boost = hw_cpu_boost_read_live(hw, NULL);
 
     /* Fixed GPU properties (clock ceilings, TGP limits, PCIe max, driver,
@@ -1162,6 +1277,7 @@ void hw_refresh_live(hw_state_t *hw)
     v = read_panel_od();
     if (v >= 0)
         hw->panel_od = (v == 1);
+    hw->charge_mode = hw_read_charge_mode();
     {
         bool bknown = false;
         bool bon = hw_cpu_boost_read_live(hw, &bknown);

@@ -39,6 +39,7 @@ enum {
     SF_AURA,
     SF_FAN_CPU,
     SF_FAN_GPU,
+    SF_FAN_MID,
     SF_COUNT
 };
 
@@ -47,7 +48,10 @@ enum {
     FCF_CPU_PT1  = 1,  /* 1..8 */
     FCF_GPU_MODE = 9,
     FCF_GPU_PT1  = 10, /* 10..17 */
-    FCF_COUNT    = 18
+    FCF_MID_MODE = 18,
+    FCF_MID_PT1  = 19, /* 19..26 */
+    FCF_COUNT_2  = 18,
+    FCF_COUNT    = 27
 };
 
 /* Shared caches & label table (panel_profiles.c) */
@@ -64,14 +68,16 @@ void pp_select_fcurve(int idx);
 
 /* Field inspection & formatting (panel_profiles_draw.c) */
 bool        pp_field_is_omitted(const profile_meta_t *m, int f);
+int         pp_sf_visible_count(const hw_state_t *hw, const profile_meta_t *m);
+int         pp_fc_visible_count(const hw_state_t *hw, const fcurve_meta_t *fm);
 const char *pp_asusd_opt(int v);
 void        pp_field_format(const profile_meta_t *m, const hw_state_t *hw, int f,
                             char *val, size_t vn, bool *omitted, bool *differs);
 
 /* Snapshot editing & core limits grid (panel_profiles_edit.c) */
-int  pp_identify_curve_source(const fan_curve_t *fc8, bool gpu,
+int  pp_identify_curve_source(const fan_curve_t *fc8, int side,
                               char *tag, size_t tagn);
-void pp_apply_snap_fan_both(profile_meta_t *m, bool from_gpu);
+void pp_apply_snap_fan_both(profile_meta_t *m, int from_side);
 void pp_toggle_skip_field(profile_meta_t *m, const hw_state_t *hw, int f);
 void pp_step_field(profile_meta_t *m, const hw_state_t *hw, int f, int dir);
 void pp_capture_live_curve(profile_meta_t *m, const hw_state_t *hw, int f);
@@ -81,7 +87,7 @@ void pp_save_edited_snapshot(bool exit_to_list);
 void pp_prof_cores_open(void);
 
 /* Saved fan curve editor (panel_profiles_fcurve.c) */
-bool pp_fc_row_is_gpu(int row);
+int  pp_fc_row_side(int row); /* 0 = CPU, 1 = GPU, 2 = MID */
 int  pp_fc_row_pt(int row);
 void pp_fc_toggle_skip(fcurve_meta_t *fm, const hw_state_t *hw, int row);
 void pp_fc_step_row(fcurve_meta_t *fm, const hw_state_t *hw,

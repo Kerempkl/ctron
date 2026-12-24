@@ -412,13 +412,17 @@ int ctrl_set_profile(hw_state_t *hw, hw_profile_t p)
     }
     if (rc != 0) {
         char choices[128] = {0};
-        (void)ut_read_file("/sys/firmware/acpi/platform_profile_choices",
-                           choices, sizeof(choices));
+        (void)hw_read_platform_profile_choices(choices, sizeof(choices));
         const char *acpi = hw_acpi_profile_token(p, choices);
-        rc = ut_priv_write("/sys/firmware/acpi/platform_profile", acpi);
+        rc = ut_priv_write(hw_platform_profile_path(), acpi);
     }
     if (rc == 0) {
         hw->profile = p;
+        /* Profile switches intentionally load the new profile's EC power/temp
+         * table; clear prior session targets so no stale drift badge fires
+         * unless the user re-applies custom limits afterwards. */
+        hw->pl_set_valid = false;
+        hw->cpu_temp_set_valid = false;
         ut_log("profile: %s", name);
     } else {
         ut_log("profile: FAILED (need asusctl or passwordless sudo)");
@@ -826,10 +830,8 @@ int ctrl_set_cpu_max_mhz_core(hw_state_t *hw, int cpu, int mhz)
 /* live active platform profile; -2 unreadable */
 int ctrl_active_profile_read(void)
 {
-    char b[32];
-    if (ut_read_file("/sys/firmware/acpi/platform_profile", b, sizeof(b)) != 0)
-        return -2;
-    return hw_profile_from_acpi(b);
+    int p = hw_read_platform_profile();
+    return p >= 0 ? p : -2;
 }
 
 /* asusd power-source profile takeover. ac/bat: -2 leave alone,

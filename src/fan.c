@@ -301,6 +301,29 @@ int fan_pct_to_pwm(int pct)
     return (ut_clamp_i(pct, 0, 100) * 255 + 50) / 100;
 }
 
+int fan_safe_min_pwm(int temp_c)
+{
+    if (temp_c <= 70)
+        return 0;
+    int pct = ((temp_c - 70) * 12 + 5) / 10; /* (temp - 70) * 1.2% */
+    return fan_pct_to_pwm(pct);
+}
+
+bool fan_apply_safety_floor(fan_curve_t *fc)
+{
+    if (!fc || fc->n < 1)
+        return false;
+    fan_curve_t orig = *fc;
+    int n = fc->n <= FAN_POINTS ? fc->n : FAN_POINTS;
+    for (int i = 0; i < n; i++) {
+        int floor_pwm = fan_safe_min_pwm(fc->temp_c[i]);
+        if (fc->pwm[i] < floor_pwm)
+            fc->pwm[i] = floor_pwm;
+    }
+    fan_enforce_from(fc, 0);
+    return !fan_curves_equal(&orig, fc);
+}
+
 int fan_eval_pwm(const fan_curve_t *fc, int temp_c)
 {
     if (!fc || fc->n < 1)
@@ -379,6 +402,14 @@ static const int S_SNAPSHOT_PERF_CPU_P[FAN_POINTS]  = { 47, 105, 135, 163, 205, 
 static const int S_SNAPSHOT_PERF_GPU_T[FAN_POINTS]  = { 58, 62, 71, 76, 84, 91, 98, 105 };
 static const int S_SNAPSHOT_PERF_GPU_P[FAN_POINTS]  = { 78, 113, 158, 193, 210, 220, 230, 255 };
 
+/* Reference 3rd (MID / chassis) fan curves for 3-fan ASUS models. */
+static const int S_SNAPSHOT_QUIET_MID_T[FAN_POINTS] = { 40, 55, 62, 68, 74, 80, 88, 105 };
+static const int S_SNAPSHOT_QUIET_MID_P[FAN_POINTS] = { 0,  20, 35, 48, 62, 76, 92, 105 };
+static const int S_SNAPSHOT_BAL_MID_T[FAN_POINTS]   = { 40, 52, 60, 66, 72, 78, 85, 95 };
+static const int S_SNAPSHOT_BAL_MID_P[FAN_POINTS]   = { 20, 48, 72, 96, 125, 155, 185, 210 };
+static const int S_SNAPSHOT_PERF_MID_T[FAN_POINTS]  = { 38, 55, 64, 72, 78, 84, 92, 105 };
+static const int S_SNAPSHOT_PERF_MID_P[FAN_POINTS]  = { 40, 82, 118, 152, 185, 215, 238, 255 };
+
 const char *fan_preset_name(fan_preset_t p)
 {
     switch (p) {
@@ -447,8 +478,9 @@ static int parse_fan_block(const char *block, const char *fan_tag, fan_curve_t *
     return 0;
 }
 
-int fan_ron_parse(const char *text, fan_preset_t preset, fan_curve_t *cpu,
-                  fan_curve_t *gpu, bool *cpu_en, bool *gpu_en)
+int fan_ron_parse_ex(const char *text, fan_preset_t preset, fan_curve_t *cpu,
+                     fan_curve_t *gpu, fan_curve_t *mid,
+                     bool *cpu_en, bool *gpu_en, bool *mid_en)
 {
     if (!text)
         return -1;
@@ -485,16 +517,32 @@ int fan_ron_parse(const char *text, fan_preset_t preset, fan_curve_t *cpu,
         *cpu_en = true;
     if (gpu_en)
         *gpu_en = true;
-    if (cpu) {
-        if (parse_fan_block(block, "fan: CPU", cpu, cpu_en) == 0)
+    if (mid_en)
+        *mid_en = true;
+    if (cpu || cpu_en) {
+        fan_curve_t tmp;
+        if (parse_fan_block(block, "fan: CPU", cpu ? cpu : &tmp, cpu_en) == 0)
             rc = 0;
     }
-    if (gpu) {
-        if (parse_fan_block(block, "fan: GPU", gpu, gpu_en) == 0)
+    if (gpu || gpu_en) {
+        fan_curve_t tmp;
+        if (parse_fan_block(block, "fan: GPU", gpu ? gpu : &tmp, gpu_en) == 0)
+            rc = 0;
+    }
+    if (mid || mid_en) {
+        fan_curve_t tmp;
+        if (parse_fan_block(block, "fan: MID", mid ? mid : &tmp, mid_en) == 0 ||
+            parse_fan_block(block, "fan: Mid", mid ? mid : &tmp, mid_en) == 0)
             rc = 0;
     }
     free(block);
     return rc;
+}
+
+int fan_ron_parse(const char *text, fan_preset_t preset, fan_curve_t *cpu,
+                  fan_curve_t *gpu, bool *cpu_en, bool *gpu_en)
+{
+    return fan_ron_parse_ex(text, preset, cpu, gpu, NULL, cpu_en, gpu_en, NULL);
 }
 
 /* Pure built-in snapshot fill — no file or hardware access. */
@@ -535,17 +583,44 @@ int fan_preset_builtin(fan_preset_t preset, fan_curve_t *cpu, fan_curve_t *gpu)
     return 0;
 }
 
-int fan_preset_get(hw_state_t *hw, fan_preset_t preset, fan_curve_t *cpu,
-                   fan_curve_t *gpu, fan_preset_info_t *info)
+int fan_preset_builtin_mid(fan_preset_t preset, fan_curve_t *mid)
+{
+    const int *mt = NULL, *mp = NULL;
+    switch (preset) {
+    case FAN_PRESET_QUIET:
+        mt = S_SNAPSHOT_QUIET_MID_T; mp = S_SNAPSHOT_QUIET_MID_P;
+        break;
+    case FAN_PRESET_BALANCED:
+        mt = S_SNAPSHOT_BAL_MID_T; mp = S_SNAPSHOT_BAL_MID_P;
+        break;
+    case FAN_PRESET_PERF:
+        mt = S_SNAPSHOT_PERF_MID_T; mp = S_SNAPSHOT_PERF_MID_P;
+        break;
+    default:
+        return -1;
+    }
+    if (mid && mt && mp) {
+        mid->n = FAN_POINTS;
+        for (int i = 0; i < FAN_POINTS; i++) {
+            mid->temp_c[i] = mt[i];
+            mid->pwm[i] = mp[i];
+        }
+    }
+    return 0;
+}
+
+int fan_preset_get_ex(hw_state_t *hw, fan_preset_t preset, fan_curve_t *cpu,
+                      fan_curve_t *gpu, fan_curve_t *mid, fan_preset_info_t *info)
 {
     if (info) {
         info->src = FAN_PSRC_DEFAULT;
         info->cpu_en = true;
         info->gpu_en = true;
+        info->mid_en = true;
     }
 
     if (preset == FAN_PRESET_ACTIVE) {
-        if (hw && hw_fan_hwmon_read_live(hw, cpu, gpu) == 0) {
+        if (hw && hw_fan_hwmon_read_live_ex(hw, cpu, gpu, mid) == 0) {
             if (info)
                 info->src = FAN_PSRC_HWMON;
             return 0;
@@ -553,12 +628,14 @@ int fan_preset_get(hw_state_t *hw, fan_preset_t preset, fan_curve_t *cpu,
         if (hw) {
             if (cpu) *cpu = hw->fan_cpu_stock;
             if (gpu) *gpu = hw->fan_gpu_stock;
+            if (mid) *mid = hw->fan_mid_stock;
             if (info)
                 info->src = FAN_PSRC_STOCK;
             return 0;
         }
         if (cpu) fan_default(cpu);
         if (gpu) fan_default(gpu);
+        if (mid) fan_default(mid);
         return 0; /* info stays DEFAULT */
     }
 
@@ -571,15 +648,26 @@ int fan_preset_get(hw_state_t *hw, fan_preset_t preset, fan_curve_t *cpu,
         char *buf = malloc(8192);
         if (buf) {
             if (ut_read_file_all("/etc/asusd/fan_curves.ron", buf, 8192) == 0) {
-                bool c_en = true, g_en = true;
-                if (fan_ron_parse(buf, preset, NULL, NULL, &c_en, &g_en) == 0) {
+                bool c_en = true, g_en = true, m_en = true;
+                if (fan_ron_parse_ex(buf, preset, NULL, NULL, NULL,
+                                     &c_en, &g_en, &m_en) == 0) {
                     info->cpu_en = c_en;
                     info->gpu_en = g_en;
+                    info->mid_en = m_en;
                 }
             }
             free(buf);
         }
     }
-    return fan_preset_builtin(preset, cpu, gpu);
+    int rc = fan_preset_builtin(preset, cpu, gpu);
+    if (rc == 0 && mid)
+        rc = fan_preset_builtin_mid(preset, mid);
+    return rc;
+}
+
+int fan_preset_get(hw_state_t *hw, fan_preset_t preset, fan_curve_t *cpu,
+                   fan_curve_t *gpu, fan_preset_info_t *info)
+{
+    return fan_preset_get_ex(hw, preset, cpu, gpu, NULL, info);
 }
 

@@ -60,7 +60,12 @@ bool ctrl_pl_limits(const hw_state_t *hw,
                     int *pl3_min, int *pl3_max);
 /* Clamp each value into its window, then enforce pl1 <= pl2 [<= pl3] —
  * exactly what the write path will do. Shared with the POWER staging
- * so what is staged is what gets written. */
+ * so what is staged is what gets written.
+ * ctrl_pl_order_from() anchors the edited rail (anchor: 0=PL1, 1=PL2, 2=PL3),
+ * pushing higher rails up or pulling lower rails down cleanly. */
+void ctrl_pl_order_from(int pl_n, int anchor, int *pl1, int *pl2, int *pl3,
+                        int smin, int smax, int pmin, int pmax,
+                        int fmin, int fmax);
 void ctrl_pl_order(int pl_n, int *pl1, int *pl2, int *pl3,
                    int smin, int smax, int pmin, int pmax,
                    int fmin, int fmax);
@@ -145,6 +150,19 @@ int ctrl_aura_supported(const hw_state_t *hw, int effect_idx);
  * Returns 0 on success, -1 on invalid input. Unit-tested. */
 int ctrl_aura_tuf_sysfs_fmt(int cmd, int mode_num, const char *hex,
                             int speed, char *out, size_t n);
+/* Pure: parse TUF keyboard RGB power state string:
+ *   "on"|"all" -> 1,1,1; "off"|"none" -> 0,0,0; "awake"|"nosleep" -> 0,1,0;
+ *   or three comma-separated bools ("1,1,0", "on,on,off", "true,true,false").
+ * Returns 0 on success, -1 on invalid input. Unit-tested. */
+int ctrl_aura_power_parse(const char *s, int *boot, int *awake, int *sleep);
+/* Pure: format the 5-integer payload for TUF kbd_rgb_state sysfs:
+ *   "<cmd> <boot> <awake> <sleep> <shutdown>" (shutdown follows boot).
+ * Returns 0 on success, -1 on invalid input. Unit-tested. */
+int ctrl_aura_tuf_state_fmt(int cmd, int boot, int awake, int sleep,
+                            char *out, size_t n);
+/* Set TUF keyboard RGB boot/awake/sleep power states via asusctl or direct
+ * kbd_rgb_state sysfs. Explicit user action only. */
+int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep);
 
 extern const char *const AURA_EFFECTS[];
 extern const int AURA_EFFECT_COUNT;
@@ -166,12 +184,28 @@ typedef enum {
     FAN_W_FAILED,      /* nothing landed anywhere: keep staging, fail */
 } fan_write_verdict_t;
 
+fan_write_verdict_t fan_write_verdict_ex(int rc, int vok_cpu, int vok_gpu,
+                                         int vok_mid, bool has_mid, int a_ok);
 fan_write_verdict_t fan_write_verdict(int rc, int vok_cpu, int vok_gpu, int a_ok);
 
 /* Write in-memory curves to the EC (sysfs) and to asusctl (persistence). */
 int ctrl_fan_write(hw_state_t *hw);
+int ctrl_fan_set_enabled_ex(hw_state_t *hw, bool cpu_on, bool gpu_on, bool mid_on);
 int ctrl_fan_set_enabled(hw_state_t *hw, bool cpu_on, bool gpu_on);
 /* preset: 0 stock, 1 silent, 2 cool, 3 full (writes immediately) */
 int ctrl_fan_preset(hw_state_t *hw, int preset);
+/* Reset active profile's hwmon fan curves to real BIOS/EC factory tables
+ * via pwm1_enable=3 / pwm2_enable=3 [/ pwm3_enable=3] (leaves EC in factory
+ * auto), cache them in hw->fan_*_factory[hw->profile], and read them back into
+ * cpu_out/gpu_out/mid_out (any may be NULL). Preserves hw->fan_cpu/gpu/mid.
+ * Explicit user action only; never called from poll loops. Returns 0 on success. */
+int ctrl_fan_read_factory_ex(hw_state_t *hw, fan_curve_t *cpu_out,
+                             fan_curve_t *gpu_out, fan_curve_t *mid_out);
+int ctrl_fan_read_factory(hw_state_t *hw, fan_curve_t *cpu_out, fan_curve_t *gpu_out);
+/* Turn all custom fan curves OFF (factory auto) and read the active profile's
+ * real BIOS/EC factory curve into hw->fan_*_factory[hw->profile] while keeping
+ * hw->fan_cpu/gpu/mid preserved. Sets *factory_ok (optional) when BIOS tables
+ * were fetched via pwmN_enable=3. Returns 0 when Custom OFF succeeded. */
+int ctrl_fan_disable_with_factory(hw_state_t *hw, bool *factory_ok);
 
 #endif /* CTRON_CONTROL_H */

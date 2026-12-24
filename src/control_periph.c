@@ -458,6 +458,164 @@ int ctrl_set_aura_hex(hw_state_t *hw, const char *hex)
     return ctrl_set_aura_ex(hw, ctrl_aura_effect_idx("static"), hex);
 }
 
+static int aura_parse_bool_tok(const char *s, size_t len)
+{
+    while (len > 0 && (*s == ' ' || *s == '\t')) { s++; len--; }
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
+    if (len == 0 || len >= 16)
+        return -1;
+    char tok[16];
+    memcpy(tok, s, len);
+    tok[len] = '\0';
+    if (ut_ascii_ieq(tok, "1") || ut_ascii_ieq(tok, "on") || ut_ascii_ieq(tok, "true"))
+        return 1;
+    if (ut_ascii_ieq(tok, "0") || ut_ascii_ieq(tok, "off") || ut_ascii_ieq(tok, "false"))
+        return 0;
+    return -1;
+}
+
+int ctrl_aura_power_parse(const char *s, int *boot, int *awake, int *sleep)
+{
+    if (!s || !s[0])
+        return -1;
+    while (*s == ' ' || *s == '\t')
+        s++;
+    size_t slen = strlen(s);
+    while (slen > 0 && (s[slen - 1] == ' ' || s[slen - 1] == '\t'))
+        slen--;
+    if (slen == 0 || slen >= 48)
+        return -1;
+
+    char buf[48];
+    memcpy(buf, s, slen);
+    buf[slen] = '\0';
+
+    int b = -1, a = -1, sl = -1;
+    if (ut_ascii_ieq(buf, "on") || ut_ascii_ieq(buf, "all")) {
+        b = 1; a = 1; sl = 1;
+    } else if (ut_ascii_ieq(buf, "off") || ut_ascii_ieq(buf, "none")) {
+        b = 0; a = 0; sl = 0;
+    } else if (ut_ascii_ieq(buf, "awake") || ut_ascii_ieq(buf, "nosleep")) {
+        b = 0; a = 1; sl = 0;
+    } else {
+        const char *c1 = strchr(buf, ',');
+        const char *c2 = c1 ? strchr(c1 + 1, ',') : NULL;
+        if (!c1 || !c2 || strchr(c2 + 1, ','))
+            return -1;
+        b = aura_parse_bool_tok(buf, (size_t)(c1 - buf));
+        a = aura_parse_bool_tok(c1 + 1, (size_t)(c2 - (c1 + 1)));
+        sl = aura_parse_bool_tok(c2 + 1, strlen(c2 + 1));
+        if (b < 0 || a < 0 || sl < 0)
+            return -1;
+    }
+
+    if (boot)  *boot = b;
+    if (awake) *awake = a;
+    if (sleep) *sleep = sl;
+    return 0;
+}
+
+int ctrl_aura_tuf_state_fmt(int cmd, int boot, int awake, int sleep,
+                            char *out, size_t n)
+{
+    if (!out || n == 0 || (cmd != 0 && cmd != 1))
+        return -1;
+    if ((boot != 0 && boot != 1) || (awake != 0 && awake != 1) ||
+        (sleep != 0 && sleep != 1))
+        return -1;
+    /* shutdown animation follows boot state */
+    int w = snprintf(out, n, "%d %d %d %d %d", cmd, boot, awake, sleep, boot);
+    return (w > 0 && (size_t)w < n) ? 0 : -1;
+}
+
+static int aura_write_tuf_state_sysfs(hw_state_t *hw, bool boot, bool awake, bool sleep)
+{
+    if (!hw->has_kbd_rgb_state)
+        return -1;
+    int b = boot ? 1 : 0, a = awake ? 1 : 0, s = sleep ? 1 : 0;
+    char payload[32];
+    if (ctrl_aura_tuf_state_fmt(1, b, a, s, payload, sizeof(payload)) != 0)
+        return -1;
+    const char *path = "/sys/class/leds/asus::kbd_backlight/kbd_rgb_state";
+    int rc = ut_priv_write(path, payload);
+    if (rc != 0) {
+        /* Some TUF firmwares reject cmd=1 (save); retry transient cmd=0 */
+        if (ctrl_aura_tuf_state_fmt(0, b, a, s, payload, sizeof(payload)) == 0)
+            rc = ut_priv_write(path, payload);
+    }
+    if (rc == 0) {
+        hw->aura_pwr_boot = b;
+        hw->aura_pwr_awake = a;
+        hw->aura_pwr_sleep = s;
+        hw->aura_pwr_direct_active = true;
+        ut_log("aura power: boot=%s awake=%s sleep=%s via kbd_rgb_state (write-only sysfs)",
+               b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+        return 0;
+    }
+    ut_log("aura power: boot=%s awake=%s sleep=%s FAILED (kbd_rgb_state sysfs)",
+           b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+    return -1;
+}
+
+int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep)
+{
+    if (!hw)
+        return -1;
+    int b = boot ? 1 : 0, a = awake ? 1 : 0, s = sleep ? 1 : 0;
+
+    if (hw->has_asusctl && ctrl_use_asusctl_first()) {
+        const char *av[] = {
+            "asusctl", "aura", "power-tuf", "--keyboard",
+            "--boot",  b ? "true" : "false",
+            "--awake", a ? "true" : "false",
+            "--sleep", s ? "true" : "false",
+            NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) == 0) {
+            hw->aura_pwr_boot = b;
+            hw->aura_pwr_awake = a;
+            hw->aura_pwr_sleep = s;
+            hw->aura_pwr_direct_active = false;
+            ut_log("aura power: boot=%s awake=%s sleep=%s",
+                   b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+            return 0;
+        }
+        if (hw->has_kbd_rgb_state)
+            return aura_write_tuf_state_sysfs(hw, boot, awake, sleep);
+        ut_log("aura power: boot=%s awake=%s sleep=%s FAILED (asusctl)",
+               b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+        return -1;
+    }
+
+    if (hw->has_kbd_rgb_state)
+        return aura_write_tuf_state_sysfs(hw, boot, awake, sleep);
+
+    if (hw->has_asusctl) {
+        const char *av[] = {
+            "asusctl", "aura", "power-tuf", "--keyboard",
+            "--boot",  b ? "true" : "false",
+            "--awake", a ? "true" : "false",
+            "--sleep", s ? "true" : "false",
+            NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) == 0) {
+            hw->aura_pwr_boot = b;
+            hw->aura_pwr_awake = a;
+            hw->aura_pwr_sleep = s;
+            hw->aura_pwr_direct_active = false;
+            ut_log("aura power: boot=%s awake=%s sleep=%s",
+                   b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+            return 0;
+        }
+        ut_log("aura power: boot=%s awake=%s sleep=%s FAILED (asusctl)",
+               b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+        return -1;
+    }
+
+    ut_log("aura power: no kbd_rgb_state sysfs and asusctl not available");
+    return -1;
+}
+
 
 /* ---- fans ------------------------------------------------------------- */
 
@@ -500,13 +658,16 @@ static int fan_enable_ok(const char *base, const char *pwm, bool on)
 static void fan_verify_hw8(const char *base,
                            const fan_curve_t *cpu8, bool cpu_on,
                            const fan_curve_t *gpu8, bool gpu_on,
-                           int *cpu_ok, int *gpu_ok,
-                           int *en_cpu, int *en_gpu)
+                           const fan_curve_t *mid8, bool mid_on, bool has_mid,
+                           int *cpu_ok, int *gpu_ok, int *mid_ok,
+                           int *en_cpu, int *en_gpu, int *en_mid)
 {
     *en_cpu = fan_enable_ok(base, "pwm1", cpu_on);
     *en_gpu = fan_enable_ok(base, "pwm2", gpu_on);
+    *en_mid = has_mid ? fan_enable_ok(base, "pwm3", mid_on) : 1;
     *cpu_ok = cpu_on ? 0 : (*en_cpu ? FAN_POINTS : 0);
     *gpu_ok = gpu_on ? 0 : (*en_gpu ? FAN_POINTS : 0);
+    *mid_ok = has_mid ? (mid_on ? 0 : (*en_mid ? FAN_POINTS : 0)) : FAN_POINTS;
 
     char p[300];
     for (int i = 0; i < FAN_POINTS; i++) {
@@ -527,12 +688,21 @@ static void fan_verify_hw8(const char *base,
             if (t == gpu8->temp_c[i] && w == gpu8->pwm[i])
                 (*gpu_ok)++;
         }
+        if (has_mid && mid_on) {
+            snprintf(p, sizeof(p), "%s/pwm3_auto_point%d_temp", base, i + 1);
+            t = ut_read_int(p);
+            snprintf(p, sizeof(p), "%s/pwm3_auto_point%d_pwm", base, i + 1);
+            w = ut_read_int(p);
+            if (t == mid8->temp_c[i] && w == mid8->pwm[i])
+                (*mid_ok)++;
+        }
     }
 }
 
 static int fan_write_asusctl(const hw_state_t *hw,
                              const fan_curve_t *cpu8,
-                             const fan_curve_t *gpu8)
+                             const fan_curve_t *gpu8,
+                             const fan_curve_t *mid8)
 {
     const char *prof = hw_profile_name(hw->profile);
     char data[256];
@@ -551,6 +721,14 @@ static int fan_write_asusctl(const hw_state_t *hw,
         const char *av[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "false", "--fan", "gpu", NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) != 0)
+            ok = 0;
+    }
+    if (hw->has_fan_mid && !hw->fan_mid_on) {
+        const char *av[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--enable-fan-curve", "false", "--fan", "mid", NULL
         };
         if (ctrl_asusctl_exec_ok(av) != 0)
             ok = 0;
@@ -586,12 +764,28 @@ static int fan_write_asusctl(const hw_state_t *hw,
         if (ctrl_asusctl_exec_ok(av4) != 0)
             ok = 0;
     }
+    if (hw->has_fan_mid && hw->fan_mid_on) {
+        fan_curve_data_str(mid8, data, sizeof(data));
+        const char *av5[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--fan", "mid", "--data", data, NULL
+        };
+        if (ctrl_asusctl_exec_ok(av5) != 0)
+            ok = 0;
+        const char *av6[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--enable-fan-curve", "true", "--fan", "mid", NULL
+        };
+        if (ctrl_asusctl_exec_ok(av6) != 0)
+            ok = 0;
+    }
     return ok;
 }
 
 static int fan_write_sysfs(hw_state_t *hw, const char *base,
                            const fan_curve_t *cpu8,
-                           const fan_curve_t *gpu8)
+                           const fan_curve_t *gpu8,
+                           const fan_curve_t *mid8)
 {
     char path[300], val[16];
 
@@ -607,6 +801,12 @@ static int fan_write_sysfs(hw_state_t *hw, const char *base,
     }
     if (!hw->fan_gpu_on) {
         snprintf(path, sizeof(path), "%s/pwm2_enable", base);
+        snprintf(val, sizeof(val), "%d", fan_enable_raw(false));
+        if (ut_priv_write(path, val) != 0)
+            goto denied;
+    }
+    if (hw->has_fan_mid && !hw->fan_mid_on) {
+        snprintf(path, sizeof(path), "%s/pwm3_enable", base);
         snprintf(val, sizeof(val), "%d", fan_enable_raw(false));
         if (ut_priv_write(path, val) != 0)
             goto denied;
@@ -634,6 +834,16 @@ static int fan_write_sysfs(hw_state_t *hw, const char *base,
             if (ut_priv_write(path, val) != 0)
                 goto denied;
         }
+        if (hw->has_fan_mid && hw->fan_mid_on) {
+            snprintf(path, sizeof(path), "%s/pwm3_auto_point%d_temp", base, i + 1);
+            snprintf(val, sizeof(val), "%d", mid8->temp_c[i]);
+            if (ut_priv_write(path, val) != 0)
+                goto denied;
+            snprintf(path, sizeof(path), "%s/pwm3_auto_point%d_pwm", base, i + 1);
+            snprintf(val, sizeof(val), "%d", mid8->pwm[i]);
+            if (ut_priv_write(path, val) != 0)
+                goto denied;
+        }
     }
 
     /* 3. Enable (1) active fans LAST so points and disables cannot clear them. */
@@ -649,6 +859,12 @@ static int fan_write_sysfs(hw_state_t *hw, const char *base,
         if (ut_priv_write(path, val) != 0)
             goto denied;
     }
+    if (hw->has_fan_mid && hw->fan_mid_on) {
+        snprintf(path, sizeof(path), "%s/pwm3_enable", base);
+        snprintf(val, sizeof(val), "%d", fan_enable_raw(true));
+        if (ut_priv_write(path, val) != 0)
+            goto denied;
+    }
     return 0;
 
 denied:
@@ -660,10 +876,12 @@ denied:
     return -1;
 }
 
-fan_write_verdict_t fan_write_verdict(int rc, int vok_cpu, int vok_gpu, int a_ok)
+fan_write_verdict_t fan_write_verdict_ex(int rc, int vok_cpu, int vok_gpu,
+                                         int vok_mid, bool has_mid, int a_ok)
 {
     if (rc == 0) {
-        if (vok_cpu == FAN_POINTS && vok_gpu == FAN_POINTS)
+        bool mid_ok = !has_mid || vok_mid == FAN_POINTS;
+        if (vok_cpu == FAN_POINTS && vok_gpu == FAN_POINTS && mid_ok)
             return FAN_W_VERIFIED;
         if (vok_cpu >= 0)
             return FAN_W_VERIFY_FAIL;
@@ -676,13 +894,18 @@ fan_write_verdict_t fan_write_verdict(int rc, int vok_cpu, int vok_gpu, int a_ok
     return FAN_W_FAILED;
 }
 
+fan_write_verdict_t fan_write_verdict(int rc, int vok_cpu, int vok_gpu, int a_ok)
+{
+    return fan_write_verdict_ex(rc, vok_cpu, vok_gpu, FAN_POINTS, false, a_ok);
+}
+
 int ctrl_fan_write(hw_state_t *hw)
 {
     char base[256];
     int rc = -1;
     int enable_bad = 0;
-    int vok_cpu = -1, vok_gpu = -1; /* -1: no hwmon, not verified */
-    int a_ok = -1;                  /* -1: not attempted */
+    int vok_cpu = -1, vok_gpu = -1, vok_mid = -1; /* -1: no hwmon, not verified */
+    int a_ok = -1;                                /* -1: not attempted */
     bool sysfs_ok = false;
 
     /* Always target the real live platform_profile so asusctl --mod-profile
@@ -691,9 +914,10 @@ int ctrl_fan_write(hw_state_t *hw)
     if (live_prof >= 0)
         hw->profile = (hw_profile_t)live_prof;
 
-    fan_curve_t cpu8, gpu8;
+    fan_curve_t cpu8, gpu8, mid8;
     fan_to_hw8(&hw->fan_cpu, &cpu8);
     fan_to_hw8(&hw->fan_gpu, &gpu8);
+    fan_to_hw8(&hw->fan_mid, &mid8);
 
     bool have_hwmon = (fan_curve_base(hw, base, sizeof(base)) == 0);
 
@@ -703,21 +927,21 @@ int ctrl_fan_write(hw_state_t *hw)
      * then direct/sudo sysfs fallback when asusctl is absent, disabled by
      * preference, or fails. */
     if (hw->has_asusctl && ctrl_use_asusctl_first())
-        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8);
+        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8, &mid8);
 
     if (have_hwmon && !hw->fan_sysfs_dead && a_ok != 1) {
-        if (fan_write_sysfs(hw, base, &cpu8, &gpu8) == 0)
+        if (fan_write_sysfs(hw, base, &cpu8, &gpu8, &mid8) == 0)
             sysfs_ok = true;
     }
 
     if (hw->has_asusctl && a_ok < 0)
-        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8);
+        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8, &mid8);
 
-    /* Rule 4: whenever asus_custom_fan_curve hwmon exists, read back both
-     * enable flags and all 8+8 curve points — whether written via sysfs
-     * OR via asusctl/asusd. Retry briefly in case asusd is still flushing. */
+    /* Rule 4: whenever asus_custom_fan_curve hwmon exists, read back all
+     * enable flags and curve points — whether written via sysfs OR via
+     * asusctl/asusd. Retry briefly in case asusd is still flushing. */
     if (have_hwmon) {
-        int en_cpu = 0, en_gpu = 0;
+        int en_cpu = 0, en_gpu = 0, en_mid = 1;
         bool wrote_any = (a_ok == 1 || sysfs_ok);
         int tries = wrote_any ? 3 : 1;
         for (int t = 0; t < tries; t++) {
@@ -725,37 +949,60 @@ int ctrl_fan_write(hw_state_t *hw)
                 usleep(50 * 1000);
             fan_verify_hw8(base, &cpu8, hw->fan_cpu_on,
                            &gpu8, hw->fan_gpu_on,
-                           &vok_cpu, &vok_gpu, &en_cpu, &en_gpu);
-            if (en_cpu && en_gpu &&
-                vok_cpu == FAN_POINTS && vok_gpu == FAN_POINTS)
+                           &mid8, hw->fan_mid_on, hw->has_fan_mid,
+                           &vok_cpu, &vok_gpu, &vok_mid,
+                           &en_cpu, &en_gpu, &en_mid);
+            if (en_cpu && en_gpu && en_mid &&
+                vok_cpu == FAN_POINTS && vok_gpu == FAN_POINTS &&
+                (!hw->has_fan_mid || vok_mid == FAN_POINTS))
                 break;
         }
         if (wrote_any) {
-            if (!en_cpu || !en_gpu) {
+            if (!en_cpu || !en_gpu || !en_mid) {
                 rc = -1;
                 a_ok = 0; /* asusd claimed ok, but EC enable did not land */
                 enable_bad = 1;
-                ut_log("fan enable read-back: cpu %s, gpu %s",
-                       en_cpu ? "ok" : "FAILED", en_gpu ? "ok" : "FAILED");
+                if (hw->has_fan_mid)
+                    ut_log("fan enable read-back: cpu %s, gpu %s, mid %s",
+                           en_cpu ? "ok" : "FAILED",
+                           en_gpu ? "ok" : "FAILED",
+                           en_mid ? "ok" : "FAILED");
+                else
+                    ut_log("fan enable read-back: cpu %s, gpu %s",
+                           en_cpu ? "ok" : "FAILED", en_gpu ? "ok" : "FAILED");
             } else {
                 rc = 0;
-                if (vok_cpu != FAN_POINTS || vok_gpu != FAN_POINTS)
+                if (vok_cpu != FAN_POINTS || vok_gpu != FAN_POINTS ||
+                    (hw->has_fan_mid && vok_mid != FAN_POINTS))
                     a_ok = 0; /* force FAN_W_VERIFY_FAIL instead of unverified ok */
             }
         }
     }
 
-    switch (fan_write_verdict(rc, vok_cpu, vok_gpu, a_ok)) {
+    switch (fan_write_verdict_ex(rc, vok_cpu, vok_gpu, vok_mid,
+                                 hw->has_fan_mid, a_ok)) {
     case FAN_W_VERIFIED:
         if (hw->fan_cpu_on)
             hw->fan_cpu = cpu8;
         if (hw->fan_gpu_on)
             hw->fan_gpu = gpu8;
+        if (hw->has_fan_mid && hw->fan_mid_on)
+            hw->fan_mid = mid8;
+        if (hw->fan_cpu_on || hw->fan_gpu_on ||
+            (hw->has_fan_mid && hw->fan_mid_on))
+            hw->fan_custom_preserved = false;
         hw->fan_staged = false;
         rc = 0;
-        ut_log("fan curves written (cpu %s, gpu %s) · verified %d/%d + %d/%d pts, enable ok",
-               hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off",
-               vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS);
+        if (hw->has_fan_mid)
+            ut_log("fan curves written (cpu %s, gpu %s, mid %s) · verified %d/%d + %d/%d + %d/%d pts, enable ok",
+                   hw->fan_cpu_on ? "on" : "off",
+                   hw->fan_gpu_on ? "on" : "off",
+                   hw->fan_mid_on ? "on" : "off",
+                   vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS, vok_mid, FAN_POINTS);
+        else
+            ut_log("fan curves written (cpu %s, gpu %s) · verified %d/%d + %d/%d pts, enable ok",
+                   hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off",
+                   vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS);
         if (!hw->fan_cpu_on && hw->fan_gpu_on)
             ut_log("note: CPU custom off with GPU on — ASUS EC keeps both on auto until both are enabled");
         else if (hw->fan_cpu_on && !hw->fan_gpu_on)
@@ -763,9 +1010,16 @@ int ctrl_fan_write(hw_state_t *hw)
         break;
     case FAN_W_VERIFY_FAIL:
         /* read-back mismatch: keep staging so retry 'w' is not clobbered */
-        ut_log("fan curves written (cpu %s, gpu %s) · VERIFY FAILED: cpu %d/%d, gpu %d/%d pts",
-               hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off",
-               vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS);
+        if (hw->has_fan_mid)
+            ut_log("fan curves written (cpu %s, gpu %s, mid %s) · VERIFY FAILED: cpu %d/%d, gpu %d/%d, mid %d/%d pts",
+                   hw->fan_cpu_on ? "on" : "off",
+                   hw->fan_gpu_on ? "on" : "off",
+                   hw->fan_mid_on ? "on" : "off",
+                   vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS, vok_mid, FAN_POINTS);
+        else
+            ut_log("fan curves written (cpu %s, gpu %s) · VERIFY FAILED: cpu %d/%d, gpu %d/%d pts",
+                   hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off",
+                   vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS);
         rc = -1;
         break;
     case FAN_W_ASUSCTL:
@@ -773,6 +1027,11 @@ int ctrl_fan_write(hw_state_t *hw)
             hw->fan_cpu = cpu8;
         if (hw->fan_gpu_on)
             hw->fan_gpu = gpu8;
+        if (hw->has_fan_mid && hw->fan_mid_on)
+            hw->fan_mid = mid8;
+        if (hw->fan_cpu_on || hw->fan_gpu_on ||
+            (hw->has_fan_mid && hw->fan_mid_on))
+            hw->fan_custom_preserved = false;
         hw->fan_staged = false;
         ut_log("fan curves applied via asusctl/asusd (no fan hwmon; unverified)");
         if (!hw->fan_cpu_on && hw->fan_gpu_on)
@@ -802,18 +1061,331 @@ int ctrl_fan_write(hw_state_t *hw)
     return rc;
 }
 
-int ctrl_fan_set_enabled(hw_state_t *hw, bool cpu_on, bool gpu_on)
+int ctrl_fan_set_enabled_ex(hw_state_t *hw, bool cpu_on, bool gpu_on, bool mid_on)
 {
     bool prev_cpu = hw->fan_cpu_on;
     bool prev_gpu = hw->fan_gpu_on;
+    bool prev_mid = hw->fan_mid_on;
     hw->fan_cpu_on = cpu_on;
     hw->fan_gpu_on = gpu_on;
+    if (hw->has_fan_mid)
+        hw->fan_mid_on = mid_on;
     int rc = ctrl_fan_write(hw);
     if (rc != 0) {
         hw->fan_cpu_on = prev_cpu;
         hw->fan_gpu_on = prev_gpu;
+        hw->fan_mid_on = prev_mid;
     }
     return rc;
+}
+
+int ctrl_fan_set_enabled(hw_state_t *hw, bool cpu_on, bool gpu_on)
+{
+    bool mid_on = (cpu_on == gpu_on) ? cpu_on : hw->fan_mid_on;
+    return ctrl_fan_set_enabled_ex(hw, cpu_on, gpu_on, mid_on);
+}
+
+static int fan_read_factory_sysfs(hw_state_t *hw, const char *base, bool allow_sudo)
+{
+    char path[300];
+    int (*wr)(const char *, const char *) = allow_sudo ? ut_priv_write : ut_write_file;
+    snprintf(path, sizeof(path), "%s/pwm1_enable", base);
+    if (wr(path, "3") != 0)
+        return -1;
+    snprintf(path, sizeof(path), "%s/pwm2_enable", base);
+    if (wr(path, "3") != 0)
+        return -1;
+    if (hw->has_fan_mid) {
+        snprintf(path, sizeof(path), "%s/pwm3_enable", base);
+        if (wr(path, "3") != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int fan_read_factory_asusctl(hw_state_t *hw, const char *base,
+                                    fan_curve_t *fc_cpu, fan_curve_t *fc_gpu,
+                                    fan_curve_t *fc_mid)
+{
+    const char *prof = hw_profile_name(hw->profile);
+
+    /* Snapshot the user's current custom curves so we can restore their data
+     * into asusd's fan_curves.ron (disabled) after reading the BIOS table. */
+    fan_curve_t prev_cpu = hw->fan_cpu;
+    fan_curve_t prev_gpu = hw->fan_gpu;
+    fan_curve_t prev_mid = hw->fan_mid;
+    if (prev_cpu.n <= 0 || prev_gpu.n <= 0)
+        hw_fan_hwmon_read_live_ex(hw, prev_cpu.n <= 0 ? &prev_cpu : NULL,
+                                  prev_gpu.n <= 0 ? &prev_gpu : NULL,
+                                  (hw->has_fan_mid && prev_mid.n <= 0) ? &prev_mid : NULL);
+
+    const char *av_def[] = {
+        "asusctl", "fan-curve", "--mod-profile", prof, "--default", NULL
+    };
+    if (ctrl_asusctl_exec_ok(av_def) != 0) {
+        const char *av_def2[] = { "asusctl", "fan-curve", "--default", NULL };
+        if (ctrl_asusctl_exec_ok(av_def2) != 0)
+            return -1;
+    }
+
+    /* Read real BIOS/EC curves back from world-readable hwmon; retry briefly
+     * in case asusd is still flushing pwmN_enable=3 -> sysfs. */
+    for (int t = 0; t < 3; t++) {
+        if (t > 0)
+            usleep(50 * 1000);
+        if (hw_fan_hwmon_read_live_ex(hw, fc_cpu, fc_gpu,
+                                      hw->has_fan_mid ? fc_mid : NULL) != 0)
+            return -1;
+        bool same_as_prev =
+            (prev_cpu.n > 0 && fan_curves_equal(fc_cpu, &prev_cpu)) &&
+            (prev_gpu.n > 0 && fan_curves_equal(fc_gpu, &prev_gpu)) &&
+            (!hw->has_fan_mid || prev_mid.n <= 0 ||
+             fan_curves_equal(fc_mid, &prev_mid));
+        if (!same_as_prev)
+            break;
+    }
+
+    /* Restore preserved custom curve data back into fan_curves.ron so
+     * --default never destroys the user's stored custom curve, then force
+     * enabled=false because asusctl --data auto-enables curves in asusd 6.x. */
+    bool restored_any = false;
+    char data[256];
+    fan_curve_t p8;
+    if (prev_cpu.n > 0 && !fan_curves_equal(&prev_cpu, fc_cpu)) {
+        fan_to_hw8(&prev_cpu, &p8);
+        fan_curve_data_str(&p8, data, sizeof(data));
+        const char *av[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--fan", "cpu", "--data", data, NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) == 0)
+            restored_any = true;
+    }
+    if (prev_gpu.n > 0 && !fan_curves_equal(&prev_gpu, fc_gpu)) {
+        fan_to_hw8(&prev_gpu, &p8);
+        fan_curve_data_str(&p8, data, sizeof(data));
+        const char *av[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--fan", "gpu", "--data", data, NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) == 0)
+            restored_any = true;
+    }
+    if (hw->has_fan_mid && prev_mid.n > 0 && !fan_curves_equal(&prev_mid, fc_mid)) {
+        fan_to_hw8(&prev_mid, &p8);
+        fan_curve_data_str(&p8, data, sizeof(data));
+        const char *av[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--fan", "mid", "--data", data, NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) == 0)
+            restored_any = true;
+    }
+
+    if (restored_any) {
+        const char *av_off[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--enable-fan-curves", "false", NULL
+        };
+        if (ctrl_asusctl_exec_ok(av_off) != 0) {
+            const char *av_c[] = {
+                "asusctl", "fan-curve", "--mod-profile", prof,
+                "--enable-fan-curve", "false", "--fan", "cpu", NULL
+            };
+            const char *av_g[] = {
+                "asusctl", "fan-curve", "--mod-profile", prof,
+                "--enable-fan-curve", "false", "--fan", "gpu", NULL
+            };
+            (void)ctrl_asusctl_exec_ok(av_c);
+            (void)ctrl_asusctl_exec_ok(av_g);
+            if (hw->has_fan_mid) {
+                const char *av_m[] = {
+                    "asusctl", "fan-curve", "--mod-profile", prof,
+                    "--enable-fan-curve", "false", "--fan", "mid", NULL
+                };
+                (void)ctrl_asusctl_exec_ok(av_m);
+            }
+        }
+    }
+
+    /* Rule 4 read-back verify: EC must be left in factory auto (enable != 1). */
+    for (int t = 0; t < 3; t++) {
+        if (t > 0)
+            usleep(50 * 1000);
+        char p[300];
+        snprintf(p, sizeof(p), "%s/pwm1_enable", base);
+        bool c_on = fan_raw_is_on(ut_read_int(p));
+        snprintf(p, sizeof(p), "%s/pwm2_enable", base);
+        bool g_on = fan_raw_is_on(ut_read_int(p));
+        bool m_on = false;
+        if (hw->has_fan_mid) {
+            snprintf(p, sizeof(p), "%s/pwm3_enable", base);
+            m_on = fan_raw_is_on(ut_read_int(p));
+        }
+        if (!c_on && !g_on && !m_on)
+            break;
+    }
+    return 0;
+}
+
+static int fan_read_factory_impl(hw_state_t *hw, fan_curve_t *cpu_out,
+                                 fan_curve_t *gpu_out, fan_curve_t *mid_out,
+                                 bool *used_asusctl_out)
+{
+    if (used_asusctl_out)
+        *used_asusctl_out = false;
+    char base[256];
+    if (!hw || fan_curve_base(hw, base, sizeof(base)) != 0) {
+        ut_log("fan factory read: no asus_custom_fan_curve hwmon");
+        return -1;
+    }
+    int live_prof = ctrl_active_profile_read();
+    if (live_prof >= 0 && live_prof < HW_PROF_COUNT)
+        hw->profile = (hw_profile_t)live_prof;
+
+    fan_curve_t fc_cpu = {0}, fc_gpu = {0}, fc_mid = {0};
+    const char *via = NULL;
+
+    /* 1. Direct rootless sysfs (udev rule / root / mock sysfs): fastest (~2 ms),
+     *    never touches asusd or fan_curves.ron. */
+    if (fan_read_factory_sysfs(hw, base, false) == 0) {
+        if (hw_fan_hwmon_read_live_ex(hw, &fc_cpu, &fc_gpu,
+                                      hw->has_fan_mid ? &fc_mid : NULL) != 0) {
+            ut_log("fan factory read: hwmon read-back failed");
+            return -1;
+        }
+        hw->fan_sysfs_dead = false;
+        via = "pwmN_enable=3";
+    } else if (hw->has_asusctl &&
+               fan_read_factory_asusctl(hw, base, &fc_cpu, &fc_gpu, &fc_mid) == 0) {
+        /* 2. Passwordless asusctl/asusd D-Bus fallback (preserves custom data). */
+        if (used_asusctl_out)
+            *used_asusctl_out = true;
+        via = "asusctl --default";
+    } else if (fan_read_factory_sysfs(hw, base, true) == 0) {
+        /* 3. Passwordless sudo -n tee fallback (asusd-free sudoers installs). */
+        if (hw_fan_hwmon_read_live_ex(hw, &fc_cpu, &fc_gpu,
+                                      hw->has_fan_mid ? &fc_mid : NULL) != 0) {
+            ut_log("fan factory read: hwmon read-back failed");
+            return -1;
+        }
+        hw->fan_sysfs_dead = false;
+        via = "sudo pwmN_enable=3";
+    } else {
+        ut_log("fan factory read: FAILED (needs udev/sysfs write access, asusctl, or sudo -n)");
+        return -1;
+    }
+
+    int p = (int)hw->profile;
+    if (p >= 0 && p < HW_PROF_COUNT) {
+        hw->fan_cpu_factory[p] = fc_cpu;
+        hw->fan_gpu_factory[p] = fc_gpu;
+        if (hw->has_fan_mid)
+            hw->fan_mid_factory[p] = fc_mid;
+        hw->fan_factory_valid[p] = true;
+        hw->fan_factory_has_mid[p] = hw->has_fan_mid;
+    }
+    if (cpu_out)
+        *cpu_out = fc_cpu;
+    if (gpu_out)
+        *gpu_out = fc_gpu;
+    if (mid_out && hw->has_fan_mid)
+        *mid_out = fc_mid;
+    /* EC is now in factory auto (enable=2). Keep hw->fan_cpu/gpu/mid intact so
+     * re-enabling Custom ON restores the user's custom curves without loss. */
+    hw->fan_cpu_on = false;
+    hw->fan_gpu_on = false;
+    if (hw->has_fan_mid)
+        hw->fan_mid_on = false;
+    if (hw->fan_cpu.n > 0 && hw->fan_gpu.n > 0 &&
+        (!fan_curves_equal(&hw->fan_cpu, &fc_cpu) ||
+         !fan_curves_equal(&hw->fan_gpu, &fc_gpu) ||
+         (hw->has_fan_mid && hw->fan_mid.n > 0 &&
+          !fan_curves_equal(&hw->fan_mid, &fc_mid)))) {
+        hw->fan_custom_preserved = true;
+    }
+    ut_log("fan factory curves read from EC (%s, %s)",
+           hw_profile_name(hw->profile), via);
+    return 0;
+}
+
+int ctrl_fan_read_factory_ex(hw_state_t *hw, fan_curve_t *cpu_out,
+                             fan_curve_t *gpu_out, fan_curve_t *mid_out)
+{
+    return fan_read_factory_impl(hw, cpu_out, gpu_out, mid_out, NULL);
+}
+
+int ctrl_fan_read_factory(hw_state_t *hw, fan_curve_t *cpu_out, fan_curve_t *gpu_out)
+{
+    return ctrl_fan_read_factory_ex(hw, cpu_out, gpu_out, NULL);
+}
+
+int ctrl_fan_disable_with_factory(hw_state_t *hw, bool *factory_ok)
+{
+    if (factory_ok)
+        *factory_ok = false;
+    if (!hw)
+        return -1;
+
+    int live_prof = ctrl_active_profile_read();
+    if (live_prof >= 0 && live_prof < HW_PROF_COUNT)
+        hw->profile = (hw_profile_t)live_prof;
+    int p = (int)hw->profile;
+    bool already_cached = (p >= 0 && p < HW_PROF_COUNT && hw->fan_factory_valid[p]);
+
+    /* When asusctl is primary:
+     *  - If this profile's BIOS curve is not cached yet, read it via
+     *    fan_read_factory_impl() (direct sysfs if writable, else passwordless
+     *    asusctl --default + restore custom data + disable). If direct sysfs
+     *    handled the read, also tell asusd enabled=false so fan_curves.ron
+     *    stays in sync.
+     *  - If already cached and sysfs is not directly writable, just disable via
+     *    asusctl (fast, zero --default churn; 'b' still forces a live refresh). */
+    if (hw->has_asusctl && ctrl_use_asusctl_first()) {
+        bool used_asusctl = false;
+        if (!already_cached &&
+            fan_read_factory_impl(hw, NULL, NULL, NULL, &used_asusctl) == 0) {
+            if (!used_asusctl)
+                (void)ctrl_fan_set_enabled_ex(hw, false, false, false);
+            hw->fan_staged = false;
+            if (factory_ok)
+                *factory_ok = true;
+            return 0;
+        }
+        int rc = ctrl_fan_set_enabled_ex(hw, false, false, false);
+        if (rc == 0 && !hw->fan_sysfs_dead) {
+            char base[256];
+            if (fan_curve_base(hw, base, sizeof(base)) == 0 &&
+                fan_read_factory_sysfs(hw, base, false) == 0) {
+                fan_curve_t fc = {0}, fg = {0}, fm = {0};
+                if (hw_fan_hwmon_read_live_ex(hw, &fc, &fg,
+                                              hw->has_fan_mid ? &fm : NULL) == 0 &&
+                    p >= 0 && p < HW_PROF_COUNT) {
+                    hw->fan_cpu_factory[p] = fc;
+                    hw->fan_gpu_factory[p] = fg;
+                    if (hw->has_fan_mid)
+                        hw->fan_mid_factory[p] = fm;
+                    hw->fan_factory_valid[p] = true;
+                    hw->fan_factory_has_mid[p] = hw->has_fan_mid;
+                    if (factory_ok)
+                        *factory_ok = true;
+                }
+            }
+        }
+        return rc;
+    }
+
+    /* Direct sysfs / no-asusctl path: pwmN_enable=3 disables custom mode AND
+     * populates pwmN_auto_point* with the active BIOS curve in one operation. */
+    if (!hw->fan_sysfs_dead &&
+        ctrl_fan_read_factory_ex(hw, NULL, NULL, NULL) == 0) {
+        hw->fan_staged = false;
+        if (factory_ok)
+            *factory_ok = true;
+        return 0;
+    }
+
+    return ctrl_fan_set_enabled_ex(hw, false, false, false);
 }
 
 int ctrl_fan_preset(hw_state_t *hw, int preset)
@@ -825,14 +1397,20 @@ int ctrl_fan_preset(hw_state_t *hw, int preset)
     fan_preset_t bp = (hw->profile == HW_QUIET)       ? FAN_PRESET_QUIET
                     : (hw->profile == HW_PERFORMANCE) ? FAN_PRESET_PERF
                                                       : FAN_PRESET_BALANCED;
-    fan_curve_t ref_cpu, ref_gpu;
+    fan_curve_t ref_cpu, ref_gpu, ref_mid;
     fan_preset_builtin(bp, &ref_cpu, &ref_gpu);
+    fan_preset_builtin_mid(bp, &ref_mid);
 
     switch (preset) {
     case 1: /* silent */
         fan_preset_builtin(FAN_PRESET_QUIET, &ref_cpu, &ref_gpu);
+        fan_preset_builtin_mid(FAN_PRESET_QUIET, &ref_mid);
         fan_scale(&hw->fan_cpu, &ref_cpu, 85, 100);
         fan_scale(&hw->fan_gpu, &ref_gpu, 85, 100);
+        if (hw->has_fan_mid) {
+            fan_scale(&hw->fan_mid, &ref_mid, 85, 100);
+            hw->fan_mid_on = true;
+        }
         hw->fan_cpu_on = true;
         hw->fan_gpu_on = true;
         break;
@@ -841,6 +1419,11 @@ int ctrl_fan_preset(hw_state_t *hw, int preset)
         fan_scale(&hw->fan_gpu, &ref_gpu, 125, 100);
         hw->fan_cpu.pwm[FAN_POINTS - 1] = 255;
         hw->fan_gpu.pwm[FAN_POINTS - 1] = 255;
+        if (hw->has_fan_mid) {
+            fan_scale(&hw->fan_mid, &ref_mid, 125, 100);
+            hw->fan_mid.pwm[FAN_POINTS - 1] = 255;
+            hw->fan_mid_on = true;
+        }
         hw->fan_cpu_on = true;
         hw->fan_gpu_on = true;
         break;
@@ -851,6 +1434,12 @@ int ctrl_fan_preset(hw_state_t *hw, int preset)
             hw->fan_cpu.pwm[i] = 255;
             hw->fan_gpu.pwm[i] = 255;
         }
+        if (hw->has_fan_mid) {
+            hw->fan_mid = ref_mid;
+            for (int i = 4; i < FAN_POINTS; i++)
+                hw->fan_mid.pwm[i] = 255;
+            hw->fan_mid_on = true;
+        }
         hw->fan_cpu_on = true;
         hw->fan_gpu_on = true;
         break;
@@ -859,6 +1448,10 @@ int ctrl_fan_preset(hw_state_t *hw, int preset)
         hw->fan_gpu = ref_gpu;
         hw->fan_cpu_on = false;
         hw->fan_gpu_on = false;
+        if (hw->has_fan_mid) {
+            hw->fan_mid = ref_mid;
+            hw->fan_mid_on = false;
+        }
         break;
     }
     return ctrl_fan_write(hw);

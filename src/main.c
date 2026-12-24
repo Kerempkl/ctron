@@ -83,8 +83,9 @@ static void print_usage(const char *prog)
     printf("  --daeboard-stop     ask the daemon to quit\n");
     printf("  --daeboard-reload   recompile ~/.config/ctron/daeboard.binds\n");
     printf("  --aura <effect> [color|hex]\n");
-    printf("  --fan stock|silent|cool|full|on|off|cpu on|cpu off|gpu on|gpu off|<curve>\n");
-    printf("  --fan-curve cpu|gpu <temps> <pwms>\n");
+    printf("  --aura-power <on|off|awake|b,a,s>  TUF keyboard boot/awake/sleep LEDs\n");
+    printf("  --fan stock|silent|cool|full|on|off|cpu|gpu|mid on|off|<curve>\n");
+    printf("  --fan-curve cpu|gpu|mid <temps> <pwms>\n");
     printf("  --fan-write             write in-memory curve to the EC\n");
     printf("  --dry-run               validate flags/mode/snapshot without writing\n\n");
     printf("Config: %s [--config-dir DIR]\n", prog);
@@ -602,9 +603,10 @@ static int run_cli_with_hw(hw_state_t *hw, int argc, char **argv,
 
         /* multi-token flags: --fan-curve cpu T P (3 tokens after the flag),
          * --aura effect [color|hex] (1-2 tokens) */
-        /* --fan cpu on  /  --fan gpu off  (two tokens; presets stay one) */
+        /* --fan cpu on / --fan gpu off / --fan mid on (two tokens; presets stay one) */
         if (!val && !strcmp(key, "fan") && i + 2 < argc &&
-            (!strcmp(argv[i + 1], "cpu") || !strcmp(argv[i + 1], "gpu")) &&
+            (!strcmp(argv[i + 1], "cpu") || !strcmp(argv[i + 1], "gpu") ||
+             !strcmp(argv[i + 1], "mid")) &&
             argv[i + 2][0] != '-') {
             char joined[32];
             snprintf(joined, sizeof(joined), "%s %s", argv[i + 1], argv[i + 2]);

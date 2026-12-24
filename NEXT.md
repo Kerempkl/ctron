@@ -16,7 +16,7 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.17.0`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.18.0`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
@@ -95,8 +95,6 @@ Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.17.0`: Intel Faz A+B, güvenl
 - UI dil tablosu (EN/TR)
 - Polkit helper (`SECURITY.md` Phase 3 — koşul: çok-kullanıcılı kurulum ihtiyacı)
 - Per-key klavye rengi (bu klavye tek bölgeli)
-- AURA güç durumları (açılış/uyku/kapanış LED animasyonları —
-  `asusctl aura power-tuf` / `kbd_rgb_state`)
 - `daeboard` daemon-taraflı işler (soket efekt komutları, NixOS unit, AUR) —
   daemon repo'sunda yaşar, ctron'da değil
 
