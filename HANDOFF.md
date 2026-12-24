@@ -8,7 +8,33 @@
 
 ---
 
-## Latest session — 2026-12-23 (Release `v0.16.2` — Architectural Hygiene, <8 KiB Stacks, Zero-`hw_init` Config CLI & Build Polish)
+## Latest session — 2026-12-24 (Release `v0.16.3` — Hardware/EC Reliability Fixes & Live ASUS TUF A-series Verification)
+
+**Antigravity / ASUS TUF A-series** — executed live hardware verification probes (Step 0) and landed all Step 1 P0/P1 reliability fixes from clean-room reference notes (`../ctron-refs/plan-fixes-and-deps.md`), cutting **`v0.16.3`**:
+
+- **Live Step 0 hardware findings (ASUS TUF A16 FA608PP, Dragon Range Ryzen 9 8940HX + RTX 5070 / driver `620.85.02`):**
+  - `nvidia-smi -lgc 0,1500` caps boost at 1500 MHz while keeping idle at `P8 / 180 MHz / 5.93 W` (whereas old `1500,1500` pinned idle at `P5 / 1492 MHz / 7.30 W`).
+  - `/sys/class/leds/asus::kbd_backlight/kbd_rgb_mode` is world-writable (`--w--w--w-`, `DIRECT_WRITE_OK`) even while `asusd` artificially restricts unlisted `FA608PP` to `static only` (`SupportedBasicModes = au 1 0`) — confirming `v0.17.0` direct TUF RGB independence; `asus-armoury/attributes/panel_overdrive` is also present (`current_value = 1`).
+  - Measured Dragon Range EC profile transition flush: steady-state SMU writes (`65/85/95 W`) persist cleanly, while `Quiet -> Balanced` triggers two EC stock-table flushes (`~+0.6 s` and `~+1.5 s`), wiping SMU writes sent at `0.3 s` or `1.1 s`; settling `>= 3.0 s` post-profile-switch holds `65/85/95 W` past `t=5.2 s` live.
+- **P0 & P1 fixes (`src/control_periph.c`, `src/profile.c`, `src/ui/panel_power.c`, `src/control.{h,c}`, `src/control_internal.h`, `src/control_power.c`, `src/hw.{h,c}`, `src/hw_parse.c`, `src/hw_sensors.c`, `HARDWARE.md`):**
+  - **B1:** `fan_write_sysfs()` writes `pwmN_enable = 2` (off fans) FIRST → 8×2 curve points → `pwmN_enable = 1` (on fans) LAST (matching disable-first order in `fan_write_asusctl()`), preventing `asus-wmi`'s global custom-curve reset when disabling one fan.
+  - **B2 + EC settle:** `profile_import()` applies fan curves (`ctrl_fan_write()`) strictly BEFORE `pl`/`cpu-temp` writes, and both `profile_import()` and `pw_apply_writes()` wait `>= 3000 ms` post-profile-switch on `ryzen_smu`/`ryzenadj` (`1000 ms` on armoury/RAPL; `0 ms` under `CTRON_SYSFS_ROOT`).
+  - **B3:** Shared `ctrl_asusctl_exec_ok()` + unit-tested `ctrl_asusctl_out_ok()` across all `asusctl` invocations (`profile`, `asusd` auto-profile, `leds`, `battery limit`/`oneshot`, `aura`, `fan-curve`).
+  - **B4:** `ctrl_gpu_clock_lock()` switched from `<mhz>,<mhz>` to `0,<mhz>`.
+  - **B5:** Added `hw_profile_from_acpi()` + `hw_acpi_profile_token()` for `"low-power"` ↔ `"quiet"` fallback across `hw.c`, `hw_sensors.c`, and `control.c`.
+  - **B7:** `power_supply_find("Battery", ...)` skips `scope == "Device"` peripheral batteries and ranks `charge_control_end_threshold` > `BAT*` > other system batteries; `ctrl_set_battery_limit()` tries `hw->paths.battery` before `BAT*` glob.
+  - **B8:** Added `hw_sanitize_fan_rpm()` (`HW_FAN_RPM_MAX = 10400`) filtering EC glitch spikes (`25500` → `-1`) without dropping the cached hwmon path.
+- **Tests & verification (`tests/test_hw_parse.c`, `tests/test_sysfs_mock.c`):**
+  - Added `check_step1_fixes_parse()` and `check_mock_v0163_fixes()` (`1505 + 19 = 1524` checks).
+  - Offline checks: GCC `HARDEN=1 LTO=1 -Werror -Wframe-larger-than=8192` + `make check-security` (`47 checks, elf=1`), Clang `HARDEN=1 -Werror -Wframe-larger-than=8192` + `make check-security` (`47 checks, elf=1`), `clang --analyze -analyzer-werror` (all 8 modified `.c` files, 0 findings), UBSan+LSan `make all test` (`1524 checks`, 0 UB, 0 leaks), `make check-version` (`0.16.3`), `make check-help`, `groff -man -Tutf8 -z -ww man/ctron.1`, `LANG=C.UTF-8 make comptest`, `LANG=C.UTF-8 make tuitest-offline` (`19/19` flows, `91` checks): ALL PASS.
+  - Live checks on ASUS TUF A16 FA608PP: `./build/ctron --gpu-clock 1500` (idle stayed `P8 / 180 MHz / 5.96 W`, `--gpu-clock reset` clean) and temp-config `ctron snapshot apply` (`Quiet -> Balanced` + `pl = 65,85,95` verified holding `65/85/95 W` at `t=0.2 s` and `t=5.2 s`, then restored to `70/90/100 W`): ALL PASS.
+- **Next:** commit `v0.16.3`; then proceed to Step 2 (`v0.17.0` — `asusd`-free TUF `kbd_rgb_mode`/`kbd_rgb_state` + full `AuraModeNum` table, CPUID-based `ryzen_smu` + 8 KiB `pm_table` + `rsmu_cmd`, `asus-armoury` PL3/periph paths, and `99-ctron.rules`/`tmpfiles` updates).
+
+Signed: **Antigravity** — `v0.16.3` live-verified and offline-hardened.
+
+---
+
+## Previous session — 2026-12-23 (Release `v0.16.2` — Architectural Hygiene, <8 KiB Stacks, Zero-`hw_init` Config CLI & Build Polish)
 
 **Antigravity / ASUS TUF A-series** — closed every remaining `REVIEW.md §2.2–§2.5` architectural hygiene item in 5 clean atomic commits atop `v0.16.1` (`3c36543`), added a prominent unverified-Intel-hardware note to `README.md`, enforced `-Wframe-larger-than=8192` in CI, and cut **`v0.16.2`**:
 

@@ -13,6 +13,7 @@
 
 #include "cmds.h"
 #include "control.h"
+#include "control_internal.h"
 #include "daeboard.h"
 #include "fan.h"
 #include "hw.h"
@@ -2035,6 +2036,223 @@ static void check_mock_intel_phase_b(void)
     }
 }
 
+/* Regression tests for v0.16.3 fixes:
+ *   B1: fan_write_sysfs writes disabled (2) flags BEFORE points & enabled (1)
+ *   B2: profile_import applies fan curves BEFORE PL/SMU writes
+ *   B5: platform_profile low-power read/write fallback
+ *   B7: battery discovery skips scope=Device & prefers charge_control_end_threshold
+ *   B8: fan RPM EC glitch filter (>10400 RPM -> -1) */
+static void check_mock_v0163_fixes(void)
+{
+    char root[] = "/tmp/ctron-v0163-sys-XXXXXX";
+    char cfg[]  = "/tmp/ctron-v0163-cfg-XXXXXX";
+    CHECK(mkdtemp(root) != NULL && mkdtemp(cfg) != NULL, "v0163: mkdtemp");
+
+    const char *old_cfg = getenv("CTRON_CONFIG");
+    char saved_cfg[256] = {0};
+    if (old_cfg)
+        snprintf(saved_cfg, sizeof saved_cfg, "%s", old_cfg);
+
+    mock_write_common_stubs(root, "ASUS TUF Gaming A16", "AuthenticAMD",
+                            "AMD Ryzen 9 Test", 2);
+
+    /* B5: low-power only choices */
+    mock_write_str(root, "/sys/firmware/acpi/platform_profile", "low-power\n");
+    mock_write_str(root, "/sys/firmware/acpi/platform_profile_choices",
+                   "low-power balanced performance\n");
+
+    /* B7: peripheral Bluetooth mouse battery (lexically first!) + aux BAT0 + main BAT1 */
+    mock_write_str(root, "/sys/class/power_supply/00_hidpp_mouse/type", "Battery\n");
+    mock_write_str(root, "/sys/class/power_supply/00_hidpp_mouse/scope", "Device\n");
+    mock_write_str(root, "/sys/class/power_supply/00_hidpp_mouse/capacity", "12\n");
+    mock_write_str(root, "/sys/class/power_supply/00_hidpp_mouse/status", "Discharging\n");
+
+    mock_write_str(root, "/sys/class/power_supply/BAT0/type", "Battery\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/scope", "System\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/capacity", "44\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT0/status", "Discharging\n");
+
+    mock_write_str(root, "/sys/class/power_supply/BAT1/type", "Battery\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT1/scope", "System\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT1/capacity", "88\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT1/status", "Not charging\n");
+    mock_write_str(root, "/sys/class/power_supply/BAT1/charge_control_end_threshold", "80\n");
+
+    /* B8: asus hwmon fan RPM with EC glitch spike on CPU fan1 */
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/name", "asus\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/fan1_input", "25500\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon0/fan2_input", "3200\n");
+
+    /* B1 & B2: asus_custom_fan_curve hwmon + 3-limit asus-armoury */
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/name", "asus_custom_fan_curve\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/pwm1_enable", "2\n");
+    mock_write_str(root, "/sys/class/hwmon/hwmon1/pwm2_enable", "2\n");
+    for (int i = 1; i <= 8; i++) {
+        char p[128], v[16];
+        snprintf(v, sizeof v, "%d\n", 30 + (i - 1) * 10);
+        snprintf(p, sizeof p, "/sys/class/hwmon/hwmon1/pwm1_auto_point%d_temp", i);
+        mock_write_str(root, p, v);
+        snprintf(p, sizeof p, "/sys/class/hwmon/hwmon1/pwm2_auto_point%d_temp", i);
+        mock_write_str(root, p, v);
+        snprintf(v, sizeof v, "%d\n", i * 25);
+        snprintf(p, sizeof p, "/sys/class/hwmon/hwmon1/pwm1_auto_point%d_pwm", i);
+        mock_write_str(root, p, v);
+        snprintf(p, sizeof p, "/sys/class/hwmon/hwmon1/pwm2_auto_point%d_pwm", i);
+        mock_write_str(root, p, v);
+    }
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value", "45\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/min_value", "15\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/max_value", "100\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/current_value", "55\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/min_value", "15\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl2_sppt/max_value", "115\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/current_value", "65\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/min_value", "15\n");
+    mock_write_str(root, "/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl3_fppt/max_value", "135\n");
+
+    setenv("CTRON_SYSFS_ROOT", root, 1);
+    setenv("CTRON_CONFIG", cfg, 1);
+
+    hw_state_t hw;
+    hw_init(&hw);
+    hw_refresh_live(&hw);
+
+    /* B5 checks */
+    char pbuf[64] = {0};
+    CHECK(hw.profile == HW_QUIET && ctrl_active_profile_read() == HW_QUIET,
+          "v0163 B5: low-power read as HW_QUIET");
+    CHECK(ctrl_set_profile(&hw, HW_BALANCED) == 0 &&
+          ut_read_file("/sys/firmware/acpi/platform_profile", pbuf, sizeof pbuf) == 0 &&
+          !strcmp(pbuf, "balanced"),
+          "v0163 B5: balanced write works with low-power choices");
+    CHECK(ctrl_set_profile(&hw, HW_QUIET) == 0 &&
+          ut_read_file("/sys/firmware/acpi/platform_profile", pbuf, sizeof pbuf) == 0 &&
+          !strcmp(pbuf, "low-power"),
+          "v0163 B5: HW_QUIET writes low-power when quiet absent from choices");
+    hw.profile = HW_PERFORMANCE;
+    hw_refresh_fast(&hw);
+    CHECK(hw.profile == HW_QUIET,
+          "v0163 B5: fast poll reads low-power back as HW_QUIET");
+
+    /* B7 checks */
+    CHECK(hw.bat_pct == 88 && hw.bat_limit == 80 &&
+          strstr(hw.paths.battery, "BAT1") != NULL,
+          "v0163 B7: ignores scope=Device mouse battery and prefers BAT1 with threshold");
+
+    /* B8 checks */
+    CHECK(hw.rpm_cpu == -1 && hw.rpm_gpu == 3200 && hw.paths.fan_rpm[0] != '\0',
+          "v0163 B8: 25500 RPM EC glitch filtered to -1 without dropping hwmon path");
+
+    /* B1: prove disabled fan (2) is written BEFORE points & enabled fan (1) */
+    if (geteuid() != 0) {
+        char en2[640];
+        snprintf(en2, sizeof en2, "%s/sys/class/hwmon/hwmon1/pwm2_enable", root);
+        chmod(en2, 0444);
+        fan_from_csv(&hw.fan_cpu, "35,45,55,65,75,85,95,100", "40,70,100,130,160,190,220,250");
+        hw.fan_cpu_on = true;
+        hw.fan_gpu_on = false;
+        hw.fan_sysfs_dead = false;
+        CHECK(ctrl_fan_write(&hw) != 0 &&
+              ut_read_int("/sys/class/hwmon/hwmon1/pwm1_auto_point1_temp") == 30 &&
+              ut_read_int("/sys/class/hwmon/hwmon1/pwm1_enable") == 2,
+              "v0163 B1: pwm2_enable=2 runs BEFORE cpu points and pwm1_enable=1");
+        chmod(en2, 0644);
+        hw.fan_sysfs_dead = false;
+    }
+    hw.fan_cpu_on = true;
+    hw.fan_gpu_on = false;
+    CHECK(ctrl_fan_write(&hw) == 0 && !hw.fan_staged &&
+          ut_read_int("/sys/class/hwmon/hwmon1/pwm1_enable") == 1 &&
+          ut_read_int("/sys/class/hwmon/hwmon1/pwm2_enable") == 2 &&
+          ut_read_int("/sys/class/hwmon/hwmon1/pwm1_auto_point1_temp") == 35,
+          "v0163 B1: single-fan custom write succeeds (cpu=1, gpu=2)");
+
+    /* B2: prove profile_import writes fan curves strictly BEFORE PL/SMU */
+    {
+        char pdir[320], pth[384];
+        snprintf(pdir, sizeof pdir, "%s/profiles", cfg);
+        ut_mkdir_p(pdir);
+        snprintf(pth, sizeof pth, "%s/ord.ctr", pdir);
+        FILE *f = fopen(pth, "w");
+        CHECK(f != NULL, "v0163 B2: open ord.ctr");
+        if (f) {
+            fputs("# ctron snapshot\n"
+                  "profile = balanced\n"
+                  "pl = 60,75,85\n"
+                  "fan_cpu = 1\n"
+                  "fan_gpu = 1\n"
+                  "fan-curve cpu = 38,48,58,68,78,84,90,98 35,65,95,125,155,185,215,250\n"
+                  "fan-curve gpu = 42,52,62,72,78,84,90,98 40,70,100,130,160,190,220,255\n",
+                  f);
+            fclose(f);
+        }
+        char err[128] = {0};
+        CHECK(profile_import("ord", &hw, err, sizeof err) == 0 && !hw.fan_staged,
+              "v0163 B2: profile_import applies curves + PL in one call");
+        CHECK(ut_read_int("/sys/class/hwmon/hwmon1/pwm1_enable") == 1 &&
+              ut_read_int("/sys/class/hwmon/hwmon1/pwm1_auto_point1_temp") == 38 &&
+              ut_read_int("/sys/class/firmware-attributes/asus-armoury/attributes/ppt_pl1_spl/current_value") == 60,
+              "v0163 B2: both fan curves and armoury PL landed");
+        /* ut_log_get(0) is newest-first: pl (newer, smaller idx) must appear
+         * closer to index 0 than fan curves (older, larger idx), which in turn
+         * must be newer than profile. */
+        int idx_prof = -1, idx_fan = -1, idx_pl = -1;
+        int nlog = ut_log_count();
+        for (int i = 0; i < nlog && i < 10; i++) {
+            char lb[256] = {0};
+            if (ut_log_get(i, lb, sizeof lb) != 0)
+                continue;
+            if (idx_pl < 0 && strstr(lb, "pl: 60/75/85 W"))
+                idx_pl = i;
+            if (idx_fan < 0 && strstr(lb, "fan curves written"))
+                idx_fan = i;
+            if (idx_prof < 0 && strstr(lb, "profile: Balanced"))
+                idx_prof = i;
+        }
+        CHECK(idx_pl >= 0 && idx_fan >= 0 && idx_prof >= 0 &&
+              idx_pl < idx_fan && idx_fan < idx_prof,
+              "v0163 B2: snapshot order is profile -> fan curves -> PL");
+    }
+
+    /* B7 edge: non-BAT* battery name (CMB0) + device-only host */
+    {
+        char r2[] = "/tmp/ctron-v0163-bat-XXXXXX";
+        CHECK(mkdtemp(r2) != NULL, "v0163 B7b: mkdtemp");
+        mock_write_common_stubs(r2, "ASUS TUF Gaming A16", "AuthenticAMD",
+                                "AMD Ryzen 9 Test", 2);
+        mock_write_str(r2, "/sys/class/power_supply/hidpp_0/type", "Battery\n");
+        mock_write_str(r2, "/sys/class/power_supply/hidpp_0/scope", "Device\n");
+        mock_write_str(r2, "/sys/class/power_supply/hidpp_0/capacity", "33\n");
+        setenv("CTRON_SYSFS_ROOT", r2, 1);
+        hw_state_t hw_devonly;
+        hw_init(&hw_devonly);
+        hw_refresh_live(&hw_devonly);
+        CHECK(hw_devonly.bat_pct == -1 && hw_devonly.paths.battery[0] == '\0',
+              "v0163 B7b: host with only scope=Device battery reports no laptop battery");
+
+        mock_write_str(r2, "/sys/class/power_supply/CMB0/type", "Battery\n");
+        mock_write_str(r2, "/sys/class/power_supply/CMB0/capacity", "72\n");
+        mock_write_str(r2, "/sys/class/power_supply/CMB0/status", "Discharging\n");
+        mock_write_str(r2, "/sys/class/power_supply/CMB0/charge_control_end_threshold", "80\n");
+        hw_state_t hw_cmb;
+        hw_init(&hw_cmb);
+        hw_refresh_live(&hw_cmb);
+        CHECK(hw_cmb.bat_pct == 72 &&
+              ctrl_set_battery_limit(&hw_cmb, 75) == 0 &&
+              ut_read_int("/sys/class/power_supply/CMB0/charge_control_end_threshold") == 75,
+              "v0163 B7b: non-BAT* CMB0 battery discovered and limit written");
+        mock_rm_rf(r2);
+    }
+
+    unsetenv("CTRON_SYSFS_ROOT");
+    if (old_cfg)
+        setenv("CTRON_CONFIG", saved_cfg, 1);
+    else
+        unsetenv("CTRON_CONFIG");
+    mock_rm_rf(root);
+    mock_rm_rf(cfg);
+}
+
 void test_sysfs_mock_run(void)
 {
     check_pl_order();
@@ -2047,4 +2265,5 @@ void test_sysfs_mock_run(void)
     check_mock_sysfs_control_and_cmds();
     check_mock_hybrid_profiles();
     check_mock_intel_phase_b();
+    check_mock_v0163_fixes();
 }

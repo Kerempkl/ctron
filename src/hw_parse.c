@@ -34,6 +34,68 @@ int hw_profile_from_name(const char *s)
     return -1;
 }
 
+static bool acpi_choices_has(const char *choices, const char *tok)
+{
+    if (!choices || !tok || !tok[0])
+        return false;
+    size_t tl = strlen(tok);
+    const char *p = choices;
+    while (*p) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            p++;
+        const char *s = p;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+            p++;
+        size_t len = (size_t)(p - s);
+        if (len == tl && ut_ascii_ineq(s, tok, tl))
+            return true;
+    }
+    return false;
+}
+
+int hw_profile_from_acpi(const char *s)
+{
+    if (!s)
+        return -1;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        s++;
+    const char *e = s;
+    while (*e && *e != ' ' && *e != '\t' && *e != '\r' && *e != '\n')
+        e++;
+    size_t n = (size_t)(e - s);
+    if (n == 0)
+        return -1;
+    if ((n == 5 && ut_ascii_ineq(s, "quiet", 5)) ||
+        (n == 9 && ut_ascii_ineq(s, "low-power", 9)))
+        return HW_QUIET;
+    if (n == 8 && ut_ascii_ineq(s, "balanced", 8))
+        return HW_BALANCED;
+    if (n == 11 && ut_ascii_ineq(s, "performance", 11))
+        return HW_PERFORMANCE;
+    return -1;
+}
+
+const char *hw_acpi_profile_token(hw_profile_t p, const char *choices)
+{
+    if (p == HW_PERFORMANCE)
+        return "performance";
+    if (p == HW_BALANCED)
+        return "balanced";
+    if (p == HW_QUIET) {
+        if (acpi_choices_has(choices, "quiet"))
+            return "quiet";
+        if (acpi_choices_has(choices, "low-power"))
+            return "low-power";
+        return "quiet";
+    }
+    return "balanced";
+}
+
+int hw_sanitize_fan_rpm(int raw)
+{
+    return (raw >= 0 && raw <= HW_FAN_RPM_MAX) ? raw : -1;
+}
+
 const char *hw_cpu_vendor_name(hw_cpu_vendor_t v)
 {
     switch (v) {

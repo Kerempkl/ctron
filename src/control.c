@@ -28,6 +28,28 @@ bool ctrl_use_asusctl_first(void)
     return g_prefs.write_pref == 0;
 }
 
+int ctrl_asusctl_out_ok(int rc, const char *out)
+{
+    if (rc != 0)
+        return -1;
+    if (out && out[0] &&
+        (strstr(out, "ERROR") || strstr(out, "Error:") ||
+         strstr(out, "DBus.Error") || strstr(out, "Failed to connect") ||
+         strstr(out, "NotSupported") || strstr(out, "Not supported") ||
+         strstr(out, "MethodError")))
+        return -1;
+    return 0;
+}
+
+/* asusctl 6.x prints "[ERROR asusctl] ..." or D-Bus error strings while
+ * STILL exiting 0 — inspect combined stdout+stderr before claiming ok. */
+int ctrl_asusctl_exec_ok(const char *const argv[])
+{
+    char out[384] = {0};
+    int rc = ut_exec_argv_both(argv, out, sizeof(out));
+    return ctrl_asusctl_out_ok(rc, out);
+}
+
 /* amd-pstate gives every CPU its own cpufreq policy (related_cpus holds a
  * single member each), so a limit must be written to all of them. Writing
  * cpu0 alone left the remaining cores clamped at base on dual-CCD Ryzen.
@@ -386,12 +408,13 @@ int ctrl_set_profile(hw_state_t *hw, hw_profile_t p)
 
     if (hw->has_asusctl && ctrl_use_asusctl_first()) {
         const char *av[] = { "asusctl", "profile", "set", name, NULL };
-        rc = ut_exec_argv(av, NULL, 0);
+        rc = ctrl_asusctl_exec_ok(av);
     }
     if (rc != 0) {
-        const char *acpi = (p == HW_QUIET) ? "quiet"
-                         : (p == HW_PERFORMANCE) ? "performance"
-                         : "balanced";
+        char choices[128] = {0};
+        (void)ut_read_file("/sys/firmware/acpi/platform_profile_choices",
+                           choices, sizeof(choices));
+        const char *acpi = hw_acpi_profile_token(p, choices);
         rc = ut_priv_write("/sys/firmware/acpi/platform_profile", acpi);
     }
     if (rc == 0) {
@@ -806,7 +829,7 @@ int ctrl_active_profile_read(void)
     char b[32];
     if (ut_read_file("/sys/firmware/acpi/platform_profile", b, sizeof(b)) != 0)
         return -2;
-    return hw_profile_from_name(b);
+    return hw_profile_from_acpi(b);
 }
 
 /* asusd power-source profile takeover. ac/bat: -2 leave alone,
@@ -852,7 +875,7 @@ int ctrl_set_asusd_auto(hw_state_t *hw, int ac, int bat)
                 "asusctl", "profile", "set", opt,
                 hw_profile_name((hw_profile_t)mode), NULL
             };
-            if (ut_exec_argv(aav, NULL, 0) != 0) {
+            if (ctrl_asusctl_exec_ok(aav) != 0) {
                 ut_log("asusd %s auto-profile: asusctl FAILED", which);
                 rc = -1;
             }
@@ -869,7 +892,7 @@ int ctrl_set_asusd_auto(hw_state_t *hw, int ac, int bat)
                 "asusctl", "profile", "set",
                 hw_profile_name((hw_profile_t)prev_active), NULL
             };
-            if (ut_exec_argv(rav, NULL, 0) == 0) {
+            if (ctrl_asusctl_exec_ok(rav) == 0) {
                 hw->profile = (hw_profile_t)prev_active;
                 ut_log("asusd auto-profile: active mode restored to %s",
                        hw_profile_name((hw_profile_t)prev_active));

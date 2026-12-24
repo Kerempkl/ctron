@@ -110,21 +110,25 @@ Notes:
   — no `ryzenadj` binary or `/dev/mem` access required. `ryzenadj` is kept
   only as an optional fallback when `ryzen_smu` is not loaded. SMU limits are
   still volatile across reboot, suspend and platform-profile transitions
-  (`1 Power` and `.ctr` / `mode` applies always write platform profiles
-  *before* SMU limits so `asusctl` / EC transitions do not clobber them).
+  (`1 Power` and `.ctr` applies write platform profiles → fan curves first
+  and wait ≥ 3000 ms on `ryzen_smu`/`ryzenadj` [1000 ms on armoury/RAPL]
+  after a profile transition — measured live on Dragon Range where the EC
+  flushes its stock profile power table at ~0.6 s and again around ~1.5 s
+  after a `platform_profile` write — before writing PL/SMU limits).
   Optional least-privilege hardening: install `contrib/ctron-ppt` at
   `/usr/local/bin/ctron-ppt` + sudoers `NOPASSWD: /usr/local/bin/ctron-ppt`
   (see `SECURITY.md §4.3`).
-- **GPU clock lock (ASUS TUF A-series, verified 2026-10-04)**: laptop GPU power
+- **GPU clock lock (ASUS TUF A-series, updated 2026-12-24)**: laptop GPU power
   limits are locked (`power.limit` reads `[N/A]`) and the nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` rows apply without any
   observable effect on this machine. The working lever is the core
-  clock: `nvidia-smi -lgc <mhz>,<mhz>` (reset `-rgc`) — a 1400 lock
-  pins the core at 1395 MHz (driver clock grid) under load. On driver
-  615.71.09 the applications-clocks queries are deprecated and no
-  event-reason bit marks the lock, so ctron verifies by sampling
-  `clocks.current.graphics` (every sample must stay at or below the
-  lock). Needs a sudoers rule for the real path
+  clock cap: `nvidia-smi -lgc 0,<mhz>` (reset `-rgc`), which caps boost
+  at `<mhz>` under load while letting the GPU drop back to idle P8
+  (e.g. 180 MHz on RTX 5070 / driver `620.85.02`, vs `<mhz>,<mhz>` pinning
+  idle at P5/1492 MHz). On modern drivers the applications-clocks queries
+  are deprecated and no event-reason bit marks the lock, so ctron verifies
+  by sampling `clocks.current.graphics` (every sample must stay at or below
+  the cap). Needs a sudoers rule for the real path
   (`/usr/sbin/nvidia-smi`); the persistence-mode warning is cosmetic.
 - **CCD disable vs CPU boost ceilings (ASUS TUF A-series, measured 2026-10-06)**:
   under full GPU load (114 W) the CPU boost ceiling oscillates on its
@@ -378,20 +382,24 @@ Notlar:
   `0x008`/`0x028`) üzerinden canlı geri okumayla doğrular — harici `ryzenadj`
   ikilisine veya `/dev/mem` erişimine gerek kalmaz. `ryzenadj` yalnızca
   `ryzen_smu` yüklü değilken isteğe bağlı yedek olarak tutulur. SMU limitleri
-  reboot, suspend ve profil geçişlerinde yine uçucudur (`1 Power`, `.ctr` ve
-  `mode` uygulamaları her zaman önce platform profilini, ardından SMU
-  limitlerini yazar). İsteğe bağlı en-az-yetki sarmalayıcısı için bkz.
-  `contrib/ctron-ppt` ve `SECURITY.md §4.3`.
-- **GPU saat kilidi (ASUS TUF A-series, 2026-10-04'te doğrulandı)**: laptop GPU
+  reboot, suspend ve profil geçişlerinde yine uçucudur (`1 Power` ve `.ctr`
+  uygulamaları önce platform profili → fan eğrilerini yazar ve Dragon Range'de
+  EC'nin profil güç tablosunu `platform_profile` yazımından ~0,6 sn ve ~1,5 sn
+  sonra iki kez yenilediği canlı ölçüldüğü için `ryzen_smu`/`ryzenadj`'de
+  en az 3000 ms [armoury/RAPL'da 1000 ms] bekleyip PL/SMU limitlerini yazar). İsteğe bağlı en-az-yetki sarmalayıcısı
+  için bkz. `contrib/ctron-ppt` ve `SECURITY.md §4.3`.
+- **GPU saat kilidi (ASUS TUF A-series, 2026-12-24 güncellendi)**: laptop GPU
   watt limitleri kilitlidir (`power.limit` = `[N/A]`) ve nb-wmi
   `nv_dynamic_boost` / `nv_temp_target` satırları bu makinede
   gözlemlenebilir etki vermeden uygulanır. Çalışılan manivela çekirdek
-  saatidir: `nvidia-smi -lgc <mhz>,<mhz>` (sıfırlama `-rgc`) — 1400
-  kilidi, yük altında çekirdeği 1395 MHz'de (sürücü saati ızgarası)
-  sabitler. 615.71.09 sürücüsünde applications-clocks sorguları
+  saati tavanıdır: `nvidia-smi -lgc 0,<mhz>` (sıfırlama `-rgc`) — yük
+  altında çekirdeği `<mhz>` tavanında tutarken boşta P8'e inmesine izin
+  verir (RTX 5070 / `620.85.02` sürücüsünde canlı doğrulandı: `0,1500`
+  boşta `P8 / 180 MHz` kalırken eski `1500,1500` boşta `P5 / 1492 MHz`'e
+  sabitliyordu). Güncel sürücülerde applications-clocks sorguları
   deprecated ve kilit için hiçbir event-reason biti yanmıyor; ctron
   bu yüzden `clocks.current.graphics` örnekleyerek doğrular (her
-  örnek kilidin altında kalmalı). Gerçek yol için sudoers kuralı
+  örnek tavanın altında kalmalı). Gerçek yol için sudoers kuralı
   gerekir (`/usr/sbin/nvidia-smi`); persistence-mode uyarısı
   kozmetiktir.
 - **CCD kapatma vs CPU boost tavanları (ASUS TUF A-series, 2026-10-06'da

@@ -353,6 +353,17 @@ typedef enum {
 typedef enum { HW_QUIET = 0, HW_BALANCED, HW_PERFORMANCE, HW_PROF_COUNT } hw_profile_t;
 const char *hw_profile_name(hw_profile_t p);        /* Quiet/Balanced/Performance */
 int hw_profile_from_name(const char *s);            /* -1 when unknown */
+/* Pure ACPI platform_profile helpers (unit-tested):
+ *   hw_profile_from_acpi  : maps "quiet"/"low-power", "balanced", "performance"
+ *   hw_acpi_profile_token : resolves HW_QUIET to "quiet" or "low-power" using
+ *                           platform_profile_choices (defaults to "quiet") */
+int hw_profile_from_acpi(const char *s);
+const char *hw_acpi_profile_token(hw_profile_t p, const char *choices);
+
+/* Upper bound for sane laptop fan RPM reads; ASUS EC glitch spikes (>10400)
+ * are rejected as -1 (Rule 3: honest reads). Pure, unit-tested. */
+#define HW_FAN_RPM_MAX 10400
+int hw_sanitize_fan_rpm(int raw);
 
 typedef enum {
     HW_EPP_UNKNOWN = -1,

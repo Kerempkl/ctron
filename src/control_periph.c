@@ -122,7 +122,8 @@ int ctrl_gpu_clock_lock(hw_state_t *hw, int mhz)
 
     char out[256] = {0};
     char pair[24];
-    snprintf(pair, sizeof(pair), "%d,%d", mhz, mhz);
+    /* 0,<mhz>: cap boost ceiling at mhz while letting idle drop to P8 */
+    snprintf(pair, sizeof(pair), "0,%d", mhz);
     const char *av[] = { "sudo", "-n", bin, "-lgc", pair, NULL };
     int rc = ut_exec_argv_both(av, out, sizeof(out));
     if (rc != 0 || !strstr(out, "GPU clocks set to")) {
@@ -210,7 +211,7 @@ int ctrl_set_kbd(hw_state_t *hw, hw_kbd_t lvl)
 
     if (hw->has_asusctl && ctrl_use_asusctl_first()) {
         const char *av[] = { "asusctl", "leds", "set", hw_kbd_name(lvl), NULL };
-        rc = ut_exec_argv(av, NULL, 0);
+        rc = ctrl_asusctl_exec_ok(av);
     }
     if (rc != 0) {
         /* the leds node takes an integer level, not the name — a
@@ -317,7 +318,7 @@ int ctrl_set_aura_ex(hw_state_t *hw, int effect_idx, const char *hex)
     }
     av[n] = NULL;
 
-    int rc = ut_exec_argv(av, NULL, 0);
+    int rc = ctrl_asusctl_exec_ok(av);
     if (rc != 0) {
         ut_log("aura: %s #%s FAILED", effect, hex);
         return -1;
@@ -381,20 +382,6 @@ static int fan_curve_base(hw_state_t *hw, char *out, size_t n)
     /* same path cache the read layer uses, so reads and writes can
      * never disagree after a renumber */
     return hw_path_fan_curve(hw, out, n);
-}
-
-/* asusctl 6.x prints "[ERROR asusctl] ..." or D-Bus error strings while
- * STILL exiting 0 — inspect combined stdout+stderr before claiming ok. */
-static int asusctl_exec_ok(const char *const argv[])
-{
-    char out[384] = {0};
-    int rc = ut_exec_argv_both(argv, out, sizeof(out));
-    if (rc != 0)
-        return -1;
-    if (strstr(out, "ERROR") || strstr(out, "Error:") ||
-        strstr(out, "DBus.Error") || strstr(out, "Failed to connect"))
-        return -1;
-    return 0;
 }
 
 /* "30c:40,45c:90,..." for asusctl fan-curve --data (always 8 points). */
@@ -467,41 +454,52 @@ static int fan_write_asusctl(const hw_state_t *hw,
     char data[256];
     int ok = 1;
 
+    /* Disable off fans first so EC auto-reset cannot clear an active fan. */
+    if (!hw->fan_cpu_on) {
+        const char *av[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--enable-fan-curve", "false", "--fan", "cpu", NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) != 0)
+            ok = 0;
+    }
+    if (!hw->fan_gpu_on) {
+        const char *av[] = {
+            "asusctl", "fan-curve", "--mod-profile", prof,
+            "--enable-fan-curve", "false", "--fan", "gpu", NULL
+        };
+        if (ctrl_asusctl_exec_ok(av) != 0)
+            ok = 0;
+    }
+
     if (hw->fan_cpu_on) {
         fan_curve_data_str(cpu8, data, sizeof(data));
         const char *av1[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "cpu", "--data", data, NULL
         };
-        if (asusctl_exec_ok(av1) != 0)
+        if (ctrl_asusctl_exec_ok(av1) != 0)
             ok = 0;
-    }
-    {
         const char *av2[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
-            "--enable-fan-curve", hw->fan_cpu_on ? "true" : "false",
-            "--fan", "cpu", NULL
+            "--enable-fan-curve", "true", "--fan", "cpu", NULL
         };
-        if (asusctl_exec_ok(av2) != 0)
+        if (ctrl_asusctl_exec_ok(av2) != 0)
             ok = 0;
     }
-
     if (hw->fan_gpu_on) {
         fan_curve_data_str(gpu8, data, sizeof(data));
         const char *av3[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "gpu", "--data", data, NULL
         };
-        if (asusctl_exec_ok(av3) != 0)
+        if (ctrl_asusctl_exec_ok(av3) != 0)
             ok = 0;
-    }
-    {
         const char *av4[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
-            "--enable-fan-curve", hw->fan_gpu_on ? "true" : "false",
-            "--fan", "gpu", NULL
+            "--enable-fan-curve", "true", "--fan", "gpu", NULL
         };
-        if (asusctl_exec_ok(av4) != 0)
+        if (ctrl_asusctl_exec_ok(av4) != 0)
             ok = 0;
     }
     return ok;
@@ -513,9 +511,24 @@ static int fan_write_sysfs(hw_state_t *hw, const char *base,
 {
     char path[300], val[16];
 
-    /* Probe the first writable node immediately: if permission is denied
-     * (no udev/sudoers rule for hwmon*), bail in < 80 ms instead of
-     * spawning 34 doomed sudo tee invocations (~3.5 s freeze). */
+    /* 1. Write disabled (2) flags FIRST: in asus-wmi, writing pwmN_enable = 2
+     *    resets custom-curve enable across ALL fans in the EC, so disabling a
+     *    fan after enabling another would silently turn the other off too.
+     *    This also serves as an immediate permission probe (<80 ms bail). */
+    if (!hw->fan_cpu_on) {
+        snprintf(path, sizeof(path), "%s/pwm1_enable", base);
+        snprintf(val, sizeof(val), "%d", fan_enable_raw(false));
+        if (ut_priv_write(path, val) != 0)
+            goto denied;
+    }
+    if (!hw->fan_gpu_on) {
+        snprintf(path, sizeof(path), "%s/pwm2_enable", base);
+        snprintf(val, sizeof(val), "%d", fan_enable_raw(false));
+        if (ut_priv_write(path, val) != 0)
+            goto denied;
+    }
+
+    /* 2. Write 8-point curves for active fans (point writes clear enable). */
     for (int i = 0; i < FAN_POINTS; i++) {
         if (hw->fan_cpu_on) {
             snprintf(path, sizeof(path), "%s/pwm1_auto_point%d_temp", base, i + 1);
@@ -539,15 +552,19 @@ static int fan_write_sysfs(hw_state_t *hw, const char *base,
         }
     }
 
-    /* Points clear pwmN_enable in the driver; write enable flags last. */
-    snprintf(path, sizeof(path), "%s/pwm1_enable", base);
-    snprintf(val, sizeof(val), "%d", fan_enable_raw(hw->fan_cpu_on));
-    if (ut_priv_write(path, val) != 0)
-        goto denied;
-    snprintf(path, sizeof(path), "%s/pwm2_enable", base);
-    snprintf(val, sizeof(val), "%d", fan_enable_raw(hw->fan_gpu_on));
-    if (ut_priv_write(path, val) != 0)
-        goto denied;
+    /* 3. Enable (1) active fans LAST so points and disables cannot clear them. */
+    if (hw->fan_cpu_on) {
+        snprintf(path, sizeof(path), "%s/pwm1_enable", base);
+        snprintf(val, sizeof(val), "%d", fan_enable_raw(true));
+        if (ut_priv_write(path, val) != 0)
+            goto denied;
+    }
+    if (hw->fan_gpu_on) {
+        snprintf(path, sizeof(path), "%s/pwm2_enable", base);
+        snprintf(val, sizeof(val), "%d", fan_enable_raw(true));
+        if (ut_priv_write(path, val) != 0)
+            goto denied;
+    }
     return 0;
 
 denied:

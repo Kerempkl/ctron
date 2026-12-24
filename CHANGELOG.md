@@ -9,6 +9,20 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [0.16.3] — 2026-12-24
+
+### Fixed
+- **Direct sysfs fan-curve single-fan disable ordering (`src/control_periph.c`):** `fan_write_sysfs()` now writes disabled (`pwmN_enable = 2`) flags first, 8-point curves second, and enabled (`pwmN_enable = 1`) flags last (with matching disable-first order in `fan_write_asusctl()`). Previously, disabling one fan after enabling the other triggered `asus-wmi`'s global custom-curve reset and silently turned off the active fan.
+- **Snapshot apply order & Dragon Range EC profile settle (`src/profile.c`, `src/ui/panel_power.c`, `HARDWARE.md`):** `profile_import()` now applies fan curves and custom-fan enables *before* `pl` / `cpu-temp` writes (preventing ASUS EC fan-mode changes from wiping freshly written PPT/SMU limits), and both `profile_import()` and `pw_apply_writes()` now wait until `>= 3000 ms` post-profile-switch on `ryzen_smu`/`ryzenadj` (`1000 ms` on armoury/RAPL; `0 ms` under `CTRON_SYSFS_ROOT`) so Dragon Range's two-stage EC profile power-table flush (~0.6 s and ~1.5 s, verified live on ASUS TUF A-series) cannot overwrite newly applied SMU limits.
+- **`asusctl 6.x` exit-0 error detection across all write paths (`src/control.{h,c}`, `src/control_internal.h`, `src/control_power.c`, `src/control_periph.c`):** promoted `ctrl_asusctl_exec_ok()` (backed by pure, unit-tested `ctrl_asusctl_out_ok()`) from fan-only to every `asusctl` call (`profile set`, `asusd` auto-profile, `leds set`, `battery limit`/`oneshot`, `aura effect`, and `fan-curve`), catching `[ERROR ...]` / `DBus.Error` / `NotSupported` / `MethodError` exit-0 failures and falling through cleanly to direct sysfs where available.
+- **NVIDIA GPU clock lock caps boost without pinning idle (`src/control_periph.c`, `HARDWARE.md`):** `ctrl_gpu_clock_lock()` now passes `nvidia-smi -lgc 0,<mhz>` instead of `<mhz>,<mhz>` (live-verified on RTX 5070 / driver `620.85.02`: idle stays at `P8 / 180 MHz / ~5.9 W` instead of pinning at `P5 / 1492 MHz / 7.3 W`, while load stays capped at `<mhz>`).
+- **Mainline ACPI `platform_profile` `"low-power"` fallback (`src/hw.{h,c}`, `src/hw_parse.c`, `src/hw_sensors.c`, `src/control.c`):** added pure `hw_profile_from_acpi()` and `hw_acpi_profile_token()` so kernels exposing `"low-power"` instead of `"quiet"` in `platform_profile_choices` read and write `HW_QUIET` cleanly across `hw_init()`, fast polls, and `ctrl_set_profile()`.
+- **System battery discovery & non-`BAT*` charge-limit write (`src/hw.c`, `src/control_power.c`):** `power_supply_find("Battery", ...)` now skips peripheral batteries (`scope == "Device"`, e.g. Bluetooth mice/headsets) and prioritizes system batteries exposing `charge_control_end_threshold`, then `BAT*`; `ctrl_set_battery_limit()` tries `hw->paths.battery` before globbing `BAT*`.
+- **EC fan RPM glitch spike filter (`src/hw.h`, `src/hw_parse.c`, `src/hw_sensors.c`):** added pure `hw_sanitize_fan_rpm()` (`HW_FAN_RPM_MAX = 10400`) so transient ASUS EC spike readings (e.g. `25500` RPM) report honestly as `--` (`-1`) without dropping the cached hwmon path.
+
+### Tests
+- **Unit & hermetic mock-sysfs regression coverage (`tests/test_hw_parse.c`, `tests/test_sysfs_mock.c`):** added `check_step1_fixes_parse()` and `check_mock_v0163_fixes()` (`1505 + 19 = 1524` checks) covering `ctrl_asusctl_out_ok()`, `low-power` read/write round-trips, `hw_sanitize_fan_rpm()` + 25500 RPM glitch filtering, `scope=Device` mouse battery exclusion + `CMB0` non-`BAT*` limit writes, `fan_write_sysfs()` disable-before-points ordering, and `profile_import()` `profile → fan curves → PL` log-order verification.
+
 ## [0.16.2] — 2026-12-23
 
 ### Performance

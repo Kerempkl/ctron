@@ -1466,8 +1466,8 @@ void hw_refresh_fast(hw_state_t *hw)
             r1 = ut_read_int(q);
         if (ut_path_join(q, sizeof(q), p, "fan2_input") == 0)
             r2 = ut_read_int(q);
-        hw->rpm_cpu = r1 >= 0 ? r1 : -1;
-        hw->rpm_gpu = r2 >= 0 ? r2 : -1;
+        hw->rpm_cpu = hw_sanitize_fan_rpm(r1);
+        hw->rpm_gpu = hw_sanitize_fan_rpm(r2);
         if (r1 < 0 && r2 < 0)
             hw->paths.fan_rpm[0] = '\0';
     } else {
@@ -1484,9 +1484,9 @@ void hw_refresh_fast(hw_state_t *hw)
         hw_profile_t prev = hw->profile;
         if (ut_read_file("/sys/firmware/acpi/platform_profile",
                          pbuf, sizeof(pbuf)) == 0) {
-            if (strstr(pbuf, "quiet"))            hw->profile = HW_QUIET;
-            else if (strstr(pbuf, "balanced"))    hw->profile = HW_BALANCED;
-            else if (strstr(pbuf, "performance")) hw->profile = HW_PERFORMANCE;
+            int p = hw_profile_from_acpi(pbuf);
+            if (p >= 0)
+                hw->profile = (hw_profile_t)p;
         }
         if (!hw->fan_staged && hw->paths.fan_curve[0]) {
             if (hw->profile != prev) {

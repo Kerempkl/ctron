@@ -935,21 +935,29 @@ int ctrl_set_battery_limit(hw_state_t *hw, int pct)
         char val[16];
         snprintf(val, sizeof(val), "%d", pct);
         const char *av[] = { "asusctl", "battery", "limit", val, NULL };
-        rc = ut_exec_argv(av, NULL, 0);
+        rc = ctrl_asusctl_exec_ok(av);
     }
     if (rc != 0) {
-        char pat[640];
-        const char *gp = ut_sys_path(
-            "/sys/class/power_supply/BAT*/charge_control_end_threshold",
-            pat, sizeof pat);
-        glob_t g;
-        if (gp && glob(gp, 0, NULL, &g) == 0) {
-            for (size_t i = 0; i < g.gl_pathc && rc != 0; i++) {
-                char val[8];
-                snprintf(val, sizeof(val), "%d", pct);
-                rc = ut_priv_write(ut_sys_unroot(g.gl_pathv[i]), val);
+        char val[8];
+        snprintf(val, sizeof(val), "%d", pct);
+        if (hw->paths.battery[0]) {
+            char bp[340];
+            if (ut_path_join(bp, sizeof(bp), hw->paths.battery,
+                             "charge_control_end_threshold") == 0 &&
+                ut_path_exists(bp))
+                rc = ut_priv_write(bp, val);
+        }
+        if (rc != 0) {
+            char pat[640];
+            const char *gp = ut_sys_path(
+                "/sys/class/power_supply/BAT*/charge_control_end_threshold",
+                pat, sizeof pat);
+            glob_t g;
+            if (gp && glob(gp, 0, NULL, &g) == 0) {
+                for (size_t i = 0; i < g.gl_pathc && rc != 0; i++)
+                    rc = ut_priv_write(ut_sys_unroot(g.gl_pathv[i]), val);
+                globfree(&g);
             }
-            globfree(&g);
         }
     }
     if (rc == 0) {
@@ -968,7 +976,7 @@ int ctrl_battery_oneshot(void)
         return -1;
     }
     const char *av[] = { "asusctl", "battery", "oneshot", NULL };
-    int rc = ut_exec_argv(av, NULL, 0);
+    int rc = ctrl_asusctl_exec_ok(av);
     ut_log("battery oneshot: %s", rc == 0 ? "ok" : "failed (asusctl only)");
     return rc;
 }

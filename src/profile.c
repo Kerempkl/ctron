@@ -968,10 +968,10 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
 
     int failed = 0;
     bool profile_switched = false;
-    bool freq_settled = false;
+    long prof_ms = 0;
 
     /* 1. Platform / asusd auto-profiles first so EC / power-profiles-daemon /
-     *    asusd transitions never clobber CPU boost, EPP, ceilings, or SMU PPT. */
+     *    asusd transitions never clobber CPU boost, EPP, ceilings, fans, or PL. */
     for (int i = 0; i < plan->n_steps; i++) {
         const profile_step_t *st = &plan->steps[i];
         if (st->kind != PSTEP_CMD || !is_prof_step(st->key))
@@ -983,13 +983,12 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
             failed++;
         } else {
             profile_switched = true;
+            prof_ms = ut_mono_ms();
         }
     }
 
-    if (profile_switched) {
+    if (profile_switched && !ut_sys_root())
         usleep(300000);
-        freq_settled = true;
-    }
 
     /* 1b. Apply cpu-boost BEFORE CPU frequency ceilings so `cpu-boost = on`
      *     opens `cpuinfo_max_freq` before `scaling_max_freq` is written. */
@@ -1053,8 +1052,6 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
                 if (ctrl_apply_cpu_ceilings(hw, ids, vals, nt,
                                             profile_switched) != 0)
                     failed++;
-                if (profile_switched)
-                    freq_settled = true;
             }
         } else {
             failed++;
@@ -1082,7 +1079,40 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
         }
     }
 
-    /* 4. SMU PPT & Tctl after EC profile transition settles. */
+    /* 4. Fan curves & custom-fan enable flags BEFORE SMU/PPT writes:
+     *    enabling/switching ASUS EC fan curves changes EC fan mode and can
+     *    wipe previously written PPT/SMU limits (verified in asusd + EC). */
+    if (plan->fc_t[0] && plan->fc_p[0])
+        fan_from_csv(&hw->fan_cpu, plan->fc_t, plan->fc_p);
+    if (plan->fg_t[0] && plan->fg_p[0])
+        fan_from_csv(&hw->fan_gpu, plan->fg_t, plan->fg_p);
+    if (plan->fan_cpu_on >= 0)
+        hw->fan_cpu_on = (plan->fan_cpu_on != 0);
+    if (plan->fan_gpu_on >= 0)
+        hw->fan_gpu_on = (plan->fan_gpu_on != 0);
+
+    bool fan_applied = false;
+    if (plan->has_curves) {
+        hw->fan_staged = true;
+        if (hw->has_fan_curve || hw->has_asusctl) {
+            ut_progress("snapshot: fan curves");
+            if (ctrl_fan_write(hw) != 0)
+                failed++;
+            else
+                fan_applied = true;
+        }
+    } else if (plan->fan_cpu_on >= 0 || plan->fan_gpu_on >= 0) {
+        if (ctrl_fan_set_enabled(hw, hw->fan_cpu_on, hw->fan_gpu_on) != 0)
+            failed++;
+        else
+            fan_applied = true;
+    }
+
+    /* 5. SMU PPT & Tctl LAST, after EC profile and fan-mode transitions finish
+     *    flushing. Measured live on ASUS TUF A16 FA608PP (Dragon Range):
+     *    EC re-applies stock profile limits at +0.6 s and again around +1.5 s
+     *    after platform_profile changes; waiting until >=3000 ms post-switch
+     *    on ryzen_smu/ryzenadj (1000 ms on armoury/RAPL) makes writes stick. */
     bool has_smu = false;
     for (int i = 0; i < plan->n_steps; i++) {
         if (plan->steps[i].kind == PSTEP_CMD && is_smu_step(plan->steps[i].key)) {
@@ -1091,8 +1121,20 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
         }
     }
     if (has_smu) {
-        if (profile_switched && !freq_settled)
-            usleep(300000);
+        if (!ut_sys_root()) {
+            if (profile_switched) {
+                long target = (hw->pl_mode == HW_PL_RYZEN_SMU ||
+                               hw->pl_mode == HW_PL_RYZENADJ) ? 3000 : 1000;
+                long elapsed = ut_mono_ms() - prof_ms;
+                long rem = target - elapsed;
+                if (rem > 0) {
+                    ut_progress("ec: settling after profile switch");
+                    usleep((useconds_t)rem * 1000u);
+                }
+            } else if (fan_applied) {
+                usleep(300000);
+            }
+        }
         for (int i = 0; i < plan->n_steps; i++) {
             const profile_step_t *st = &plan->steps[i];
             if (st->kind != PSTEP_CMD || !is_smu_step(st->key))
@@ -1104,25 +1146,6 @@ int profile_import(const char *name, hw_state_t *hw, char *err, size_t errn)
                 failed++;
             }
         }
-    }
-
-    /* 5. Fan curves & custom-fan enable flags. */
-    if (plan->fc_t[0] && plan->fc_p[0])
-        fan_from_csv(&hw->fan_cpu, plan->fc_t, plan->fc_p);
-    if (plan->fg_t[0] && plan->fg_p[0])
-        fan_from_csv(&hw->fan_gpu, plan->fg_t, plan->fg_p);
-    if (plan->fan_cpu_on >= 0)
-        hw->fan_cpu_on = (plan->fan_cpu_on != 0);
-    if (plan->fan_gpu_on >= 0)
-        hw->fan_gpu_on = (plan->fan_gpu_on != 0);
-
-    if (plan->has_curves) {
-        /* caller (APPLY_SNAPSHOT / CLI snapshot apply) runs ctrl_fan_write */
-        hw->fan_staged = true;
-    } else if (plan->fan_cpu_on >= 0 || plan->fan_gpu_on >= 0) {
-        /* enable/disable flags without curve points: apply directly */
-        if (ctrl_fan_set_enabled(hw, hw->fan_cpu_on, hw->fan_gpu_on) != 0)
-            failed++;
     }
 
     free(plan);

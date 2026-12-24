@@ -1630,6 +1630,54 @@ static void check_intel_phase_b_parse(void)
     }
 }
 
+static void check_step1_fixes_parse(void)
+{
+    /* B3: asusctl 6.x exit-0 error output detection */
+    CHECK(ctrl_asusctl_out_ok(0, "") == 0 &&
+          ctrl_asusctl_out_ok(0, NULL) == 0 &&
+          ctrl_asusctl_out_ok(0, "Profile set to Balanced\n") == 0,
+          "ctrl_asusctl_out_ok accepts clean exit-0 output");
+    CHECK(ctrl_asusctl_out_ok(1, "") == -1 &&
+          ctrl_asusctl_out_ok(0, "[ERROR asusctl] org.freedesktop.DBus.Error.Failed") == -1 &&
+          ctrl_asusctl_out_ok(0, "Error: NotSupported") == -1 &&
+          ctrl_asusctl_out_ok(0, "Failed to connect to asusd") == -1 &&
+          ctrl_asusctl_out_ok(0, "NotSupported") == -1 &&
+          ctrl_asusctl_out_ok(0, "Not supported on this device") == -1 &&
+          ctrl_asusctl_out_ok(0, "MethodError: invalid args") == -1,
+          "ctrl_asusctl_out_ok catches non-zero rc and asusctl 6.x exit-0 errors");
+
+    /* B5: ACPI platform_profile low-power / quiet parsing & token resolution */
+    CHECK(hw_profile_from_acpi("quiet\n") == HW_QUIET &&
+          hw_profile_from_acpi("low-power\n") == HW_QUIET &&
+          hw_profile_from_acpi("  low-power  ") == HW_QUIET &&
+          hw_profile_from_acpi("balanced\n") == HW_BALANCED &&
+          hw_profile_from_acpi("performance") == HW_PERFORMANCE,
+          "hw_profile_from_acpi parses quiet, low-power, balanced, performance");
+    CHECK(hw_profile_from_acpi("low-power-extra") == -1 &&
+          hw_profile_from_acpi("quiet2") == -1 &&
+          hw_profile_from_acpi("") == -1 &&
+          hw_profile_from_acpi(NULL) == -1,
+          "hw_profile_from_acpi rejects partial or empty tokens");
+    CHECK(!strcmp(hw_acpi_profile_token(HW_QUIET, "quiet balanced performance"), "quiet") &&
+          !strcmp(hw_acpi_profile_token(HW_QUIET, "low-power balanced performance"), "low-power") &&
+          !strcmp(hw_acpi_profile_token(HW_QUIET, "low-power quiet balanced"), "quiet") &&
+          !strcmp(hw_acpi_profile_token(HW_QUIET, "low-power-x balanced"), "quiet") &&
+          !strcmp(hw_acpi_profile_token(HW_QUIET, NULL), "quiet") &&
+          !strcmp(hw_acpi_profile_token(HW_BALANCED, "low-power balanced"), "balanced") &&
+          !strcmp(hw_acpi_profile_token(HW_PERFORMANCE, "low-power performance"), "performance"),
+          "hw_acpi_profile_token picks quiet vs low-power from choices");
+
+    /* B8: Fan RPM EC glitch upper-bound sanitizer */
+    CHECK(hw_sanitize_fan_rpm(0) == 0 &&
+          hw_sanitize_fan_rpm(2800) == 2800 &&
+          hw_sanitize_fan_rpm(HW_FAN_RPM_MAX) == HW_FAN_RPM_MAX &&
+          hw_sanitize_fan_rpm(HW_FAN_RPM_MAX + 1) == -1 &&
+          hw_sanitize_fan_rpm(25500) == -1 &&
+          hw_sanitize_fan_rpm(65535) == -1 &&
+          hw_sanitize_fan_rpm(-1) == -1,
+          "hw_sanitize_fan_rpm filters negative and >10400 RPM EC glitches");
+}
+
 void test_hw_parse_run(void)
 {
     check_power_fmt();
@@ -1646,4 +1694,5 @@ void test_hw_parse_run(void)
     check_hw_cache_isolation();
     check_intel_and_hybrid_parse();
     check_intel_phase_b_parse();
+    check_step1_fixes_parse();
 }

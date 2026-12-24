@@ -598,6 +598,7 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
      * trigger power-profiles-daemon (governor + per-CPU boost), asusd
      * (linked EPP), and ASUS EC (SMU limit reset) asynchronously. */
     bool prof_changed = (wm & (PW_W_PROFILE | PW_W_AC | PW_W_BAT)) != 0;
+    long prof_ms = 0;
     if (wm & PW_W_PROFILE) {
         if (ctrl_set_profile(hw, (hw_profile_t)g_ui.pwv_profile) != 0)
             fails++;
@@ -608,6 +609,8 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
         if (ctrl_set_asusd_auto(hw, ac, bat) != 0)
             fails++;
     }
+    if (prof_changed)
+        prof_ms = ut_mono_ms();
     if (wm & PW_W_PROFILE) {
         int enf = hw_asusd_enforced(hw);
         if (enf >= 0 && g_ui.pwv_profile != enf)
@@ -615,7 +618,7 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
     }
 
     /* 2. Let power-profiles-daemon / asusd / EC settle after a profile write */
-    if (prof_changed &&
+    if (prof_changed && !ut_sys_root() &&
         (wm & (PW_W_EPP | PW_W_BOOST | PW_W_CPUFREQ | PW_W_CORES |
                PW_W_PL_OFF | PW_W_PL | PW_W_CPUTEMP)))
         usleep(300000);
@@ -653,6 +656,21 @@ void pw_apply_writes(hw_state_t *hw, int *fails_out, char *sum, size_t sumn)
         int cfails = 0;
         cf_apply_list(hw, cf_ids, cf_vals, cf_n, &cfails);
         fails += cfails;
+    }
+
+    /* Wait after a profile write before writing PL/Tctl so EC profile
+     * power-table flushes finish first (live-measured on Dragon Range:
+     * second EC flush lands ~1.5 s post-switch; 3000 ms for ryzen_smu/ryzenadj,
+     * 1000 ms for armoury/RAPL). */
+    if (prof_changed && !ut_sys_root() &&
+        (wm & (PW_W_PL_OFF | PW_W_PL | PW_W_CPUTEMP))) {
+        long target = (hw->pl_mode == HW_PL_RYZEN_SMU ||
+                       hw->pl_mode == HW_PL_RYZENADJ) ? 3000 : 1000;
+        long rem = target - (ut_mono_ms() - prof_ms);
+        if (rem > 0) {
+            ut_progress("ec: settling after profile switch");
+            usleep((useconds_t)rem * 1000u);
+        }
     }
 
     if (wm & PW_W_PL_OFF) {

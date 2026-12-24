@@ -43,6 +43,9 @@ bool ctrl_epp_needs_powersave_gov(const char *driver, const char *governor,
                                   hw_epp_t target);
 bool ctrl_thermal_qos_latched(int req_khz, int info_khz,
                               int scaling_max_khz, int cooling_cur_state);
+/* Pure: asusctl 6.x prints "[ERROR ...]" / D-Bus error strings while still
+ * exiting 0; returns 0 only when rc == 0 and output carries no error markers. */
+int ctrl_asusctl_out_ok(int rc, const char *out);
 
 /* ---- power ------------------------------------------------------------ */
 

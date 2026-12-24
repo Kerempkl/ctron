@@ -10,5 +10,6 @@
 int  ctrl_nbwmi_write(const char *attr, int v);
 bool ctrl_use_asusctl_first(void);
 int  ctrl_active_profile_read(void);
+int  ctrl_asusctl_exec_ok(const char *const argv[]);
 
 #endif /* CTRON_CONTROL_INTERNAL_H */

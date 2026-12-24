@@ -66,7 +66,9 @@ int hw_armoury_read(const char *attr, char *out, size_t n)
     return -1;
 }
 
-/* Find the first battery/adapter of a type. */
+/* Find the best power_supply of a type. For "Battery", skip peripheral
+ * device batteries (scope == "Device", e.g. Bluetooth mice/headsets) and
+ * prefer laptop batteries exposing charge_control_end_threshold, then BAT*. */
 static int power_supply_find(const char *type, char *out, size_t n)
 {
     if (!type || !out || n == 0)
@@ -76,7 +78,11 @@ static int power_supply_find(const char *type, char *out, size_t n)
     glob_t g;
     if (!p || glob(p, 0, NULL, &g) != 0)
         return -1;
+    bool is_bat = (strcmp(type, "Battery") == 0);
     int rc = -1;
+    int best_score = -1;
+    const char *best_canon = NULL;
+
     for (size_t i = 0; i < g.gl_pathc; i++) {
         const char *canon = ut_sys_unroot(g.gl_pathv[i]);
         char tp[640], t[32] = {0};
@@ -85,15 +91,41 @@ static int power_supply_find(const char *type, char *out, size_t n)
             continue;
         if (ut_read_file(tp, t, sizeof(t)) != 0)
             continue;
-        if (!strcmp(t, type)) {
-            int ow = snprintf(out, n, "%s", canon);
-            if (ow < 0 || (size_t)ow >= n) {
-                out[0] = '\0';
-                rc = -1;
-            } else {
-                rc = 0;
-            }
+        if (strcmp(t, type) != 0)
+            continue;
+        if (!is_bat) {
+            best_canon = canon;
             break;
+        }
+
+        char sp[640], scope[32] = {0};
+        int sw = snprintf(sp, sizeof(sp), "%s/scope", canon);
+        if (sw > 0 && (size_t)sw < sizeof(sp) &&
+            ut_read_file(sp, scope, sizeof(scope)) == 0 &&
+            ut_ascii_ieq(scope, "Device"))
+            continue; /* peripheral battery (mouse/headset/controller) */
+
+        int score = 1;
+        const char *base = strrchr(canon, '/');
+        base = base ? base + 1 : canon;
+        if (strncmp(base, "BAT", 3) == 0)
+            score += 2;
+        char lp[640];
+        int lw = snprintf(lp, sizeof(lp), "%s/charge_control_end_threshold", canon);
+        if (lw > 0 && (size_t)lw < sizeof(lp) && ut_path_exists(lp))
+            score += 4;
+        if (score > best_score) {
+            best_score = score;
+            best_canon = canon;
+        }
+    }
+    if (best_canon) {
+        int ow = snprintf(out, n, "%s", best_canon);
+        if (ow < 0 || (size_t)ow >= n) {
+            out[0] = '\0';
+            rc = -1;
+        } else {
+            rc = 0;
         }
     }
     globfree(&g);
@@ -492,9 +524,11 @@ static void read_profile(hw_state_t *hw)
 {
     char buf[128] = {0};
     if (ut_read_file("/sys/firmware/acpi/platform_profile", buf, sizeof(buf)) == 0) {
-        if (strstr(buf, "quiet"))          { hw->profile = HW_QUIET; return; }
-        if (strstr(buf, "balanced"))       { hw->profile = HW_BALANCED; return; }
-        if (strstr(buf, "performance"))    { hw->profile = HW_PERFORMANCE; return; }
+        int p = hw_profile_from_acpi(buf);
+        if (p >= 0) {
+            hw->profile = (hw_profile_t)p;
+            return;
+        }
     }
     if (hw->has_asusctl) {
         const char *av[] = { "asusctl", "profile", "get", NULL };
