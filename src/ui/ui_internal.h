@@ -367,6 +367,7 @@ void editor_fan_act(int id, int mx, int my);
 void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn);
 void editor_fan_drag_move(int rx, int ry);
 void editor_fan_drag_end(void);
+void editor_fan_undo_clear(void);
 bool editor_fan_dragging(uint32_t *btn_out);
 void editor_fan_scroll(int mx, int my, int dir, bool shift_all);
 void editor_fan_shift_all_step(int dtemp, int dpwm);

@@ -8,7 +8,23 @@
 
 ---
 
-## Latest session — 2026-12-24 (Release `v0.18.0` — Tier-1 Features + Auto-Detected 3rd `MID` Fan Support)
+## Latest session — 2026-12-25 (Release `v0.18.1` — `Ctrl+Z`/`Ctrl+C`/`Ctrl+S` TUI Fix & 24-Step Fan Curve Undo)
+
+**Antigravity / ASUS TUF A-series** — diagnosed a live TUI freeze while editing fan curves (`konsole -e ~/.local/bin/ctron` stuck in `T<sl+` / `do_signal_stop`) down to `notcurses`'s internal Kitty keyboard protocol signal synthesis and hardened `ui_run()` + `2 Fans`:
+
+- **Root cause:** With `ictx->linesigs` enabled (the default in `notcurses_init()`), terminals using the Kitty keyboard protocol (Konsole, Kitty, WezTerm) send `CSI 122;5u` for `Ctrl+Z` and `CSI 99;5u` for `Ctrl+C`; `libnotcurses-core` itself intercepts those and calls **`raise(SIGSTOP)`** (`0x13`, uncatchable/unignorable!) on `Ctrl+Z` and **`raise(SIGINT)`** on `Ctrl+C` (and legacy tty `ISIG`/`VSUSP`/`IXON` also caused `SIGTSTP`/`SIGINT`/XOFF freezes). Under `konsole -e ctron` (no job-control shell for `fg`), `SIGSTOP` permanently froze the window.
+- **Fix (`src/ui/ui.c`, `src/ui/ui_internal.h`, `src/ui/editor_fan.c`, `scripts/tui_smoke.py`):**
+  - Called `notcurses_linesigs_disable(nc)` right after `notcurses_init()`, installed `SIG_IGN` for `SIGTSTP` (restored on exit), and cleared tty `IXON`/`ISIG`/`VSUSP` (`notcurses_stop()` restores original termios).
+  - Normalized `Ctrl+letter` chords in `dispatch_key()` (`Ctrl+C` → `press q to quit` honoring Rule 5; unhandled `Ctrl+<letter>` dropped cleanly so they never trigger single-letter shortcuts or type stray characters into `tinput_t`; `Ctrl+arrows` preserved for `2 Fans` whole-curve shift).
+  - Added a 24-step undo stack (`FE_UNDO_MAX = 24`) in `editor_fan.c` wired to `Ctrl+Z` (`0x1a`, both legacy and `CSI 122;5u`, covering nudges, exact T/P edits, add/delete, drags as one step per drag, wheel, whole-curve shifts, Safe-floor clamps, and preset loads; cleared on write/toggle/EC read/revert) and a `w`/`s` hint toast on `Ctrl+S`.
+  - Added legacy + Kitty-protocol (`CSI 122;5u`, `CSI 99;5u`) `Ctrl+Z`, `Ctrl+C`, and `Ctrl+S` checks to `flow_fan_clicks()` in `scripts/tui_smoke.py`.
+- **Verification:** GCC `HARDEN=1 LTO=1 -Werror -Wframe-larger-than=8192` + `make test` (`1691 + 19 = 1710` checks) + `HARDEN=1 make check-security` (`48 checks, elf=1`) + `clang --analyze -analyzer-werror` (0 findings) + `make check-version` + `make check-help` + `LANG=C.UTF-8 make tuitest-offline` (`21/21` flows, `120` checks): ALL PASS.
+
+Signed: **Antigravity** — `Ctrl+Z` (`SIGSTOP`/`SIGTSTP`), `Ctrl+C`, and `Ctrl+S` TUI handling fixed and verified.
+
+---
+
+## Previous session — 2026-12-24 (Release `v0.18.0` — Tier-1 Features + Auto-Detected 3rd `MID` Fan Support)
 
 **Antigravity / ASUS TUF A-series** — implemented all four Tier-1 features derived from clean-room reference notes (`asusctl`/`asusd`, `ryzen_smu`/`RyzenAdj`, `g-helper`), **auto-detected 3rd (`MID`) fan support**, and **active BIOS/EC factory fan-curve view with passwordless `asusctl` fallback & kernel 6.14+/7.x `platform-profile-0` support**, cutting **`v0.18.0`**:
 

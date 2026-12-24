@@ -9,6 +9,15 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [0.18.1] — 2026-12-25
+
+### Fixed
+- **Prevent TUI freeze on `Ctrl+Z` (`SIGSTOP`/`SIGTSTP`), abrupt exit on `Ctrl+C`, and XOFF freeze on `Ctrl+S` (`src/ui/ui.c`, `src/ui/editor_fan.c`, `src/ui/ui_internal.h`, `scripts/tui_smoke.py`):**
+  - Called `notcurses_linesigs_disable(nc)` right after `notcurses_init()`, ignored `SIGTSTP` (`sigaction`, restored on exit), and cleared tty `IXON`/`ISIG`/`VSUSP` (`notcurses_stop()` restores original termios). Under terminals with Kitty keyboard protocol (Konsole, Kitty, WezTerm), `notcurses` with `linesigs` enabled synthesizes `raise(SIGSTOP)` on `CSI 122;5u` (`Ctrl+Z`) — which cannot be caught or ignored and permanently freezes `konsole -e ctron` — and `raise(SIGINT)` on `CSI 99;5u` (`Ctrl+C`).
+  - Normalized `Ctrl+letter` chords in `dispatch_key()` so `Ctrl+C` never kills the TUI (`press q to quit`, honoring Rule 5), `Ctrl+Z` (`0x1a`) triggers a 24-step undo stack in `2 Fans` (nudges, exact T/P edits, add/delete, single-step drags, wheel, whole-curve shifts, Safe-floor clamps, and preset loads), and `Ctrl+S` (`0x13`) displays a non-destructive `w`/`s` hint instead of freezing terminal output.
+
+---
+
 ## [0.18.0] — 2026-12-24
 
 ### Added

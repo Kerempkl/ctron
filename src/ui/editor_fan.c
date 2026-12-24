@@ -68,6 +68,25 @@ static fan_curve_t s_drag_base;
 static fan_curve_t s_pre_ec_cpu, s_pre_ec_gpu, s_pre_ec_mid;
 static bool s_pre_ec_saved;
 
+#define FE_UNDO_MAX 24
+
+typedef struct {
+    fan_curve_t cpu, gpu, mid;
+    bool cpu_on, gpu_on, mid_on;
+    bool fan_staged;
+    bool custom_preserved;
+    bool pre_ec_saved;
+    fan_curve_t pre_ec_cpu, pre_ec_gpu, pre_ec_mid;
+    int side;
+    int sel;
+    char loaded[FCURVE_NAME_MAX];
+} fe_undo_t;
+
+static fe_undo_t s_undo[FE_UNDO_MAX];
+static int s_undo_n;
+static fe_undo_t s_drag_undo_snap;
+static bool s_drag_undo_pushed;
+
 const rect_t *editor_fan_graph(void)
 {
     return &s_graph;
@@ -77,6 +96,43 @@ void editor_fan_drag_end(void)
 {
     s_drag_mode = FE_DRAG_NONE;
     s_drag_btn = 0;
+    s_drag_undo_pushed = false;
+}
+
+void editor_fan_undo_clear(void)
+{
+    s_undo_n = 0;
+    s_drag_undo_pushed = false;
+}
+
+static void fe_undo_capture(fe_undo_t *out)
+{
+    const hw_state_t *hw = g_ui.hw;
+    memset(out, 0, sizeof(*out));
+    out->cpu = hw->fan_cpu;
+    out->gpu = hw->fan_gpu;
+    out->mid = hw->fan_mid;
+    out->cpu_on = hw->fan_cpu_on;
+    out->gpu_on = hw->fan_gpu_on;
+    out->mid_on = hw->fan_mid_on;
+    out->fan_staged = hw->fan_staged;
+    out->custom_preserved = hw->fan_custom_preserved;
+    out->pre_ec_saved = s_pre_ec_saved;
+    out->pre_ec_cpu = s_pre_ec_cpu;
+    out->pre_ec_gpu = s_pre_ec_gpu;
+    out->pre_ec_mid = s_pre_ec_mid;
+    out->side = g_ui.fe_fan;
+    out->sel = g_ui.fe_sel;
+    snprintf(out->loaded, sizeof(out->loaded), "%s", g_ui.fe_loaded);
+}
+
+static void fe_undo_push(const fe_undo_t *snap)
+{
+    if (s_undo_n >= FE_UNDO_MAX) {
+        memmove(&s_undo[0], &s_undo[1], (FE_UNDO_MAX - 1) * sizeof(s_undo[0]));
+        s_undo_n = FE_UNDO_MAX - 1;
+    }
+    s_undo[s_undo_n++] = *snap;
 }
 
 bool editor_fan_dragging(uint32_t *btn_out)
@@ -301,8 +357,10 @@ static void do_write_ec(void)
 {
     ui_flash("applying fan curve...");
     int rc = ctrl_fan_write(g_ui.hw);
-    if (rc == 0)
+    if (rc == 0) {
         s_pre_ec_saved = false;
+        editor_fan_undo_clear();
+    }
     fill_xy_bufs();
     if (rc == 0) {
         const hw_state_t *hw = g_ui.hw;
@@ -366,6 +424,7 @@ static void do_toggle_custom(void)
     }
     if (rc == 0) {
         s_pre_ec_saved = false;
+        editor_fan_undo_clear();
         if (fac_ok)
             settings_save(hw);
     }
@@ -421,6 +480,7 @@ static void do_read_ec_factory(void)
         g_ui.pw_msg_ms = ut_mono_ms();
         return;
     }
+    editor_fan_undo_clear();
     if (was_on) {
         int rrc = ctrl_fan_set_enabled_ex(hw, was_cpu, was_gpu,
                                           hw->has_fan_mid ? was_mid : false);
@@ -468,8 +528,11 @@ static void do_toggle_safe_mode(void)
 {
     g_prefs.fan_safety_floor = !g_prefs.fan_safety_floor;
     if (g_prefs.fan_safety_floor && !showing_ec_factory()) {
+        fe_undo_t snap;
+        fe_undo_capture(&snap);
         fan_curve_t *fc = cur_curve();
         if (fan_apply_safety_floor(fc)) {
+            fe_undo_push(&snap);
             fill_xy_bufs();
             g_ui.hw->fan_staged = true;
             g_ui.hw->fan_cpu_on = true;
@@ -507,12 +570,52 @@ static void do_revert_ec(void)
         s_pre_ec_saved = false;
     }
     hw_refresh_live(hw);
+    editor_fan_undo_clear();
     fill_xy_bufs();
     snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
              "✓ fan curves reverted to live EC");
     g_ui.pw_msg_fail = false;
     g_ui.pw_msg_ms = ut_mono_ms();
     ut_log("fan curves reverted to live EC");
+}
+
+static void do_undo_edit(void)
+{
+    if (s_undo_n <= 0) {
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "nothing to undo (press r to revert to live EC)");
+        g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        return;
+    }
+    const fe_undo_t *u = &s_undo[--s_undo_n];
+    hw_state_t *hw = g_ui.hw;
+    hw->fan_cpu = u->cpu;
+    hw->fan_gpu = u->gpu;
+    hw->fan_mid = u->mid;
+    hw->fan_cpu_on = u->cpu_on;
+    hw->fan_gpu_on = u->gpu_on;
+    hw->fan_mid_on = u->mid_on;
+    hw->fan_staged = u->fan_staged;
+    hw->fan_custom_preserved = u->custom_preserved;
+    s_pre_ec_saved = u->pre_ec_saved;
+    s_pre_ec_cpu = u->pre_ec_cpu;
+    s_pre_ec_gpu = u->pre_ec_gpu;
+    s_pre_ec_mid = u->pre_ec_mid;
+    g_ui.fe_fan = u->side;
+    g_ui.fe_sel = u->sel;
+    snprintf(g_ui.fe_loaded, sizeof(g_ui.fe_loaded), "%s", u->loaded);
+    fill_xy_bufs();
+    if (hw->fan_staged)
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "↶ undid %s fan edit (%d left · w write · r revert)",
+                 fe_side_name(fe_side()), s_undo_n);
+    else
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "↶ undid %s fan edit (back to clean state)",
+                 fe_side_name(fe_side()));
+    g_ui.pw_msg_fail = false;
+    g_ui.pw_msg_ms = ut_mono_ms();
 }
 
 static void do_open_save_prompt(void)
@@ -900,6 +1003,8 @@ static void apply_xy(void)
 {
     if (g_ui.fe_sel < 0)
         return;
+    fe_undo_t snap;
+    fe_undo_capture(&snap);
     seed_custom_from_ec_if_viewing();
     fan_curve_t *fc = cur_curve();
     int t = atoi(g_ui.fe_x.buf);
@@ -915,6 +1020,7 @@ static void apply_xy(void)
     g_ui.fe_sel = fan_set_point(fc, g_ui.fe_sel, t, p);
     if (apply_safe_if_on(fc))
         safe_clamped = true;
+    fe_undo_push(&snap);
     fill_xy_bufs();
     g_ui.fe_input = 0;
     s_typed_fresh = false;
@@ -1029,6 +1135,15 @@ void editor_fan_key(uint32_t key)
     case 'R':
         do_revert_ec();
         break;
+    case 0x1a: /* Ctrl+Z */
+        do_undo_edit();
+        break;
+    case 0x13: /* Ctrl+S */
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "use w to write curve to EC, or s to save a named curve");
+        g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        break;
 
     case '+':
     case 'a':
@@ -1036,9 +1151,12 @@ void editor_fan_key(uint32_t key)
         /* Auto-place new point in the widest temperature gap with
          * linearly interpolated PWM (never duplicates selected point). */
         if (disp_curve()->n < FAN_POINTS) {
+            fe_undo_t snap;
+            fe_undo_capture(&snap);
             seed_custom_from_ec_if_viewing();
             fc = cur_curve();
             g_ui.fe_sel = fan_add_point(fc, -1, -1);
+            fe_undo_push(&snap);
             fill_xy_bufs();
             fan_touch_side(fe_side());
         } else {
@@ -1049,9 +1167,12 @@ void editor_fan_key(uint32_t key)
     case 'x':
     case 'X':
         if (disp_curve()->n > 2) {
+            fe_undo_t snap;
+            fe_undo_capture(&snap);
             seed_custom_from_ec_if_viewing();
             fc = cur_curve();
             g_ui.fe_sel = fan_del_point(fc, g_ui.fe_sel);
+            fe_undo_push(&snap);
             fill_xy_bufs();
             fan_touch_side(fe_side());
         } else {
@@ -1091,12 +1212,20 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(-1, 0);
         } else if (g_ui.fe_sel >= 0) {
-            seed_custom_from_ec_if_viewing();
-            fc = cur_curve();
-            g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, -1, 0);
-            apply_safe_if_on(fc);
-            fill_xy_bufs();
-            fan_touch_side(fe_side());
+            const fan_curve_t *dfc = disp_curve();
+            fan_curve_t next_c = *dfc;
+            int nsel = fan_nudge_point(&next_c, g_ui.fe_sel, -1, 0);
+            apply_safe_if_on(&next_c);
+            if (!fan_curves_equal(dfc, &next_c)) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
+                fe_undo_push(&snap);
+                seed_custom_from_ec_if_viewing();
+                *cur_curve() = next_c;
+                g_ui.fe_sel = nsel;
+                fill_xy_bufs();
+                fan_touch_side(fe_side());
+            }
         }
         break;
     case 'l':
@@ -1104,12 +1233,20 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(1, 0);
         } else if (g_ui.fe_sel >= 0) {
-            seed_custom_from_ec_if_viewing();
-            fc = cur_curve();
-            g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 1, 0);
-            apply_safe_if_on(fc);
-            fill_xy_bufs();
-            fan_touch_side(fe_side());
+            const fan_curve_t *dfc = disp_curve();
+            fan_curve_t next_c = *dfc;
+            int nsel = fan_nudge_point(&next_c, g_ui.fe_sel, 1, 0);
+            apply_safe_if_on(&next_c);
+            if (!fan_curves_equal(dfc, &next_c)) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
+                fe_undo_push(&snap);
+                seed_custom_from_ec_if_viewing();
+                *cur_curve() = next_c;
+                g_ui.fe_sel = nsel;
+                fill_xy_bufs();
+                fan_touch_side(fe_side());
+            }
         }
         break;
     case 'j':
@@ -1117,15 +1254,21 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, -5);
         } else if (g_ui.fe_sel >= 0) {
-            seed_custom_from_ec_if_viewing();
-            fc = cur_curve();
-            fan_curve_t prev = *fc;
-            g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, -5);
-            bool clamped = apply_safe_if_on(fc);
-            fill_xy_bufs();
-            if (!fan_curves_equal(&prev, fc))
+            const fan_curve_t *dfc = disp_curve();
+            fan_curve_t next_c = *dfc;
+            int nsel = fan_nudge_point(&next_c, g_ui.fe_sel, 0, -5);
+            bool clamped = apply_safe_if_on(&next_c);
+            if (!fan_curves_equal(dfc, &next_c)) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
+                fe_undo_push(&snap);
+                seed_custom_from_ec_if_viewing();
+                *cur_curve() = next_c;
+                g_ui.fe_sel = nsel;
+                fill_xy_bufs();
                 fan_touch_side(fe_side());
-            else if (clamped) {
+            } else if (clamped) {
+                fill_xy_bufs();
                 snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                          "Safe floor active (>70°C thermal min · press f to disable)");
                 g_ui.pw_msg_fail = false;
@@ -1137,15 +1280,21 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, -13);
         } else if (g_ui.fe_sel >= 0) {
-            seed_custom_from_ec_if_viewing();
-            fc = cur_curve();
-            fan_curve_t prev = *fc;
-            g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, -13);
-            bool clamped = apply_safe_if_on(fc);
-            fill_xy_bufs();
-            if (!fan_curves_equal(&prev, fc))
+            const fan_curve_t *dfc = disp_curve();
+            fan_curve_t next_c = *dfc;
+            int nsel = fan_nudge_point(&next_c, g_ui.fe_sel, 0, -13);
+            bool clamped = apply_safe_if_on(&next_c);
+            if (!fan_curves_equal(dfc, &next_c)) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
+                fe_undo_push(&snap);
+                seed_custom_from_ec_if_viewing();
+                *cur_curve() = next_c;
+                g_ui.fe_sel = nsel;
+                fill_xy_bufs();
                 fan_touch_side(fe_side());
-            else if (clamped) {
+            } else if (clamped) {
+                fill_xy_bufs();
                 snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
                          "Safe floor active (>70°C thermal min · press f to disable)");
                 g_ui.pw_msg_fail = false;
@@ -1158,24 +1307,40 @@ void editor_fan_key(uint32_t key)
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, 5);
         } else if (g_ui.fe_sel >= 0) {
-            seed_custom_from_ec_if_viewing();
-            fc = cur_curve();
-            g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, 5);
-            apply_safe_if_on(fc);
-            fill_xy_bufs();
-            fan_touch_side(fe_side());
+            const fan_curve_t *dfc = disp_curve();
+            fan_curve_t next_c = *dfc;
+            int nsel = fan_nudge_point(&next_c, g_ui.fe_sel, 0, 5);
+            apply_safe_if_on(&next_c);
+            if (!fan_curves_equal(dfc, &next_c)) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
+                fe_undo_push(&snap);
+                seed_custom_from_ec_if_viewing();
+                *cur_curve() = next_c;
+                g_ui.fe_sel = nsel;
+                fill_xy_bufs();
+                fan_touch_side(fe_side());
+            }
         }
         break;
     case 'K':
         if (g_ui.fe_all_mode) {
             editor_fan_shift_all_step(0, 13);
         } else if (g_ui.fe_sel >= 0) {
-            seed_custom_from_ec_if_viewing();
-            fc = cur_curve();
-            g_ui.fe_sel = fan_nudge_point(fc, g_ui.fe_sel, 0, 13);
-            apply_safe_if_on(fc);
-            fill_xy_bufs();
-            fan_touch_side(fe_side());
+            const fan_curve_t *dfc = disp_curve();
+            fan_curve_t next_c = *dfc;
+            int nsel = fan_nudge_point(&next_c, g_ui.fe_sel, 0, 13);
+            apply_safe_if_on(&next_c);
+            if (!fan_curves_equal(dfc, &next_c)) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
+                fe_undo_push(&snap);
+                seed_custom_from_ec_if_viewing();
+                *cur_curve() = next_c;
+                g_ui.fe_sel = nsel;
+                fill_xy_bufs();
+                fan_touch_side(fe_side());
+            }
         }
         break;
     case NCKEY_PGUP:
@@ -1230,18 +1395,24 @@ void editor_fan_act(int id, int mx, int my)
             return;
         case ACT_FE_ADD:
             if (disp_curve()->n < FAN_POINTS) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
                 seed_custom_from_ec_if_viewing();
                 fc = cur_curve();
                 g_ui.fe_sel = fan_add_point(fc, -1, -1);
+                fe_undo_push(&snap);
                 fill_xy_bufs();
                 fan_touch_side(fe_side());
             }
             return;
         case ACT_FE_DEL:
             if (disp_curve()->n > 2) {
+                fe_undo_t snap;
+                fe_undo_capture(&snap);
                 seed_custom_from_ec_if_viewing();
                 fc = cur_curve();
                 g_ui.fe_sel = fan_del_point(fc, g_ui.fe_sel);
+                fe_undo_push(&snap);
                 fill_xy_bufs();
                 fan_touch_side(fe_side());
             }
@@ -1282,7 +1453,8 @@ void editor_fan_act(int id, int mx, int my)
         default:
             if (id >= ACT_FE_PRESET_BASE && id < ACT_FE_PRESET_BASE + 4) {
                 ui_flash("applying fan preset...");
-                ctrl_fan_preset(g_ui.hw, id - ACT_FE_PRESET_BASE);
+                if (ctrl_fan_preset(g_ui.hw, id - ACT_FE_PRESET_BASE) == 0)
+                    editor_fan_undo_clear();
                 fill_xy_bufs();
                 return;
             }
@@ -1330,6 +1502,8 @@ void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
 
     int t, p;
     cell_to_xy(rx, ry, &t, &p);
+    fe_undo_capture(&s_drag_undo_snap);
+    s_drag_undo_pushed = false;
 
     if (shift_all) {
         if (dfc->n < 1)
@@ -1353,6 +1527,8 @@ void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
                     p = fl;
             }
             if (dfc->temp_c[near] != t || dfc->pwm[near] != p) {
+                fe_undo_push(&s_drag_undo_snap);
+                s_drag_undo_pushed = true;
                 seed_custom_from_ec_if_viewing();
                 fan_curve_t *fc = cur_curve();
                 g_ui.fe_sel = fan_set_point(fc, near, t, p);
@@ -1368,6 +1544,8 @@ void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
             if (p < fl)
                 p = fl;
         }
+        fe_undo_push(&s_drag_undo_snap);
+        s_drag_undo_pushed = true;
         seed_custom_from_ec_if_viewing();
         fan_curve_t *fc = cur_curve();
         g_ui.fe_sel = fan_add_point(fc, t, p);
@@ -1379,6 +1557,8 @@ void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
             if (p < fl)
                 p = fl;
         }
+        fe_undo_push(&s_drag_undo_snap);
+        s_drag_undo_pushed = true;
         seed_custom_from_ec_if_viewing();
         fan_curve_t *fc = cur_curve();
         g_ui.fe_sel = fan_set_point(fc, g_ui.fe_sel, t, p);
@@ -1416,6 +1596,10 @@ void editor_fan_drag_move(int rx, int ry)
         fan_shift_from(&next_c, &s_drag_base, dt, dp);
         apply_safe_if_on(&next_c);
         if (!fan_curves_equal(dfc, &next_c)) {
+            if (!s_drag_undo_pushed) {
+                fe_undo_push(&s_drag_undo_snap);
+                s_drag_undo_pushed = true;
+            }
             seed_custom_from_ec_if_viewing();
             fan_curve_t *fc = cur_curve();
             *fc = next_c;
@@ -1435,6 +1619,10 @@ void editor_fan_drag_move(int rx, int ry)
         int new_sel = fan_set_point(&next_c, g_ui.fe_sel, t, p);
         apply_safe_if_on(&next_c);
         if (!fan_curves_equal(dfc, &next_c)) {
+            if (!s_drag_undo_pushed) {
+                fe_undo_push(&s_drag_undo_snap);
+                s_drag_undo_pushed = true;
+            }
             seed_custom_from_ec_if_viewing();
             fan_curve_t *fc = cur_curve();
             *fc = next_c;
@@ -1454,6 +1642,9 @@ void editor_fan_shift_all_step(int dtemp, int dpwm)
     bool moved = fan_shift_all(&next_c, dtemp, dpwm);
     bool clamped = apply_safe_if_on(&next_c);
     if (!fan_curves_equal(dfc, &next_c)) {
+        fe_undo_t snap;
+        fe_undo_capture(&snap);
+        fe_undo_push(&snap);
         seed_custom_from_ec_if_viewing();
         *cur_curve() = next_c;
         fill_xy_bufs();
@@ -1509,6 +1700,9 @@ void editor_fan_scroll(int mx, int my, int dir, bool shift_all)
     int new_sel = fan_nudge_point(&next_c, g_ui.fe_sel, 0, step);
     bool clamped = apply_safe_if_on(&next_c);
     if (!fan_curves_equal(dfc, &next_c)) {
+        fe_undo_t snap;
+        fe_undo_capture(&snap);
+        fe_undo_push(&snap);
         seed_custom_from_ec_if_viewing();
         *cur_curve() = next_c;
         g_ui.fe_sel = new_sel;
@@ -1572,6 +1766,9 @@ static void apply_selected_preset(void)
         const fcurve_meta_t *fm = panel_profiles_fcurve_meta(idx);
         if (!fm)
             return;
+        fe_undo_t snap;
+        fe_undo_capture(&snap);
+        fe_undo_push(&snap);
         if (g_ui.fe_pr_target_cpu) {
             if (fm->has_cpu)
                 g_ui.hw->fan_cpu = fm->cpu;
@@ -1610,6 +1807,10 @@ static void apply_selected_preset(void)
                       g_ui.fe_pr_target_cpu ? &c_cpu : NULL,
                       g_ui.fe_pr_target_gpu ? &c_gpu : NULL,
                       t_mid ? &c_mid : NULL, NULL);
+
+    fe_undo_t snap;
+    fe_undo_capture(&snap);
+    fe_undo_push(&snap);
 
     if (g_ui.fe_pr_target_cpu && c_cpu.n > 0)
         g_ui.hw->fan_cpu = c_cpu;
@@ -1664,6 +1865,7 @@ static void fetch_bios_ec_factory(void)
     s_pre_ec_saved = false;
     g_ui.fe_loaded[0] = '\0';
     g_ui.hw->fan_staged = false;
+    editor_fan_undo_clear();
     settings_save(g_ui.hw);
     fill_xy_bufs();
     g_ui.fe_presets_overlay = false;

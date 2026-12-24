@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <time.h>
+#include <unistd.h>
 
 ui_ctx_t g_ui;
 
@@ -518,7 +520,7 @@ static void draw_help_overlay(struct ncplane *n, const rect_t *r)
         "  c / g (/ d)  CPU / GPU (/ MID 3-fan) · < > select point · h/l/j/k nudge (J/K ±5%)",
         "  mouse        drag/scroll point · v (All) / Right-drag / Shift+arrows: whole curve",
         "  e / p        exact Temp / PWM (or %) · f safe floor · + / - · i guides · m presets",
-        "  b / o / w    read BIOS EC curve · toggle custom on/off · write · r revert · s save",
+        "  b / o / w    read BIOS EC curve · toggle custom on/off · write · Ctrl+Z undo · r revert · s save",
         "",
         "SNAPSHOTS & FAN CURVES (4)",
         "  f            switch left list between Snapshots (top) & Fan Curves (bottom)",
@@ -1394,15 +1396,25 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
         return;
     }
 
-    /* normalize Ctrl+letter readline chords once for all tinput_t widgets */
+    /* normalize Ctrl+letter chords once (prevents Ctrl+C/S/Z and other Ctrl
+     * combos from hitting single-letter bindings or typing into tinput_t) */
     if (ncinput_ctrl_p(ni) && !ncinput_alt_p(ni)) {
         switch (key) {
         case 'a': case 'A': key = 0x01; break;
+        case 'c': case 'C': key = 0x03; break;
         case 'e': case 'E': key = 0x05; break;
         case 'k': case 'K': key = 0x0b; break;
+        case 's': case 'S': key = 0x13; break;
         case 'u': case 'U': key = 0x15; break;
         case 'w': case 'W': key = 0x17; break;
-        default: break;
+        case 'z': case 'Z': key = 0x1a; break;
+        case NCKEY_UP:
+        case NCKEY_DOWN:
+        case NCKEY_LEFT:
+        case NCKEY_RIGHT:
+            break;
+        default:
+            return;
         }
     }
 
@@ -1522,6 +1534,11 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
 
     /* 4. Global navigation & overlays (consistent across all 5 views) */
     switch (key) {
+    case 0x03: /* Ctrl+C: Rule 5 — quit key is q/Q only, never kill abruptly */
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg), "press q to quit");
+        g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        return;
     case 'q':
     case 'Q':
         g_ui.prof_del_arm = -1;
@@ -1659,10 +1676,47 @@ int ui_run(hw_state_t *hw)
     opts.flags = NCOPTION_SUPPRESS_BANNERS | NCOPTION_NO_CLEAR_BITMAPS;
     opts.loglevel = NCLOGLEVEL_SILENT;
 
+    /* Prevent Ctrl+Z (SIGTSTP) from suspending a TUI launched directly inside
+     * a terminal emulator (e.g. `konsole -e ctron`, where there is no shell
+     * for `fg`, permanently freezing the window). Restore on exit. */
+    struct sigaction sa_ign, sa_old_tstp;
+    bool have_old_tstp = false;
+    memset(&sa_ign, 0, sizeof(sa_ign));
+    sa_ign.sa_handler = SIG_IGN;
+    sigemptyset(&sa_ign.sa_mask);
+    if (sigaction(SIGTSTP, &sa_ign, &sa_old_tstp) == 0)
+        have_old_tstp = true;
+
     struct notcurses *nc = notcurses_init(&opts, NULL);
     if (!nc) {
+        if (have_old_tstp)
+            (void)sigaction(SIGTSTP, &sa_old_tstp, NULL);
         fprintf(stderr, "ctron: failed to initialize notcurses\n");
         return -1;
+    }
+    /* Disable notcurses's internal line-signal synthesis (ictx->linesigs = 0)
+     * AND tty ISIG: under Kitty keyboard protocol (Konsole/Kitty/WezTerm),
+     * notcurses otherwise calls raise(SIGSTOP) on CSI 122;5u (Ctrl+Z) — which
+     * cannot be caught or ignored and permanently freezes `konsole -e ctron` —
+     * and raise(SIGINT) on CSI 99;5u (Ctrl+C). Also clear IXON (Ctrl+S XOFF).
+     * notcurses_stop() restores the original termios captured above. */
+    (void)notcurses_linesigs_disable(nc);
+    {
+        int tty_fd = isatty(STDIN_FILENO) ? STDIN_FILENO
+                   : (isatty(STDOUT_FILENO) ? STDOUT_FILENO : -1);
+        if (tty_fd >= 0) {
+            struct termios tio;
+            if (tcgetattr(tty_fd, &tio) == 0) {
+                tio.c_iflag &= ~(tcflag_t)IXON;
+                tio.c_lflag &= ~(tcflag_t)ISIG;
+#ifdef _POSIX_VDISABLE
+                tio.c_cc[VSUSP] = _POSIX_VDISABLE;
+#else
+                tio.c_cc[VSUSP] = 0;
+#endif
+                (void)tcsetattr(tty_fd, TCSANOW, &tio);
+            }
+        }
     }
     notcurses_mice_enable(nc, NCMICE_BUTTON_EVENT | NCMICE_DRAG_EVENT);
     struct ncplane *stdn = notcurses_stdplane(nc);
@@ -1671,6 +1725,7 @@ int ui_run(hw_state_t *hw)
 
     memset(&g_ui, 0, sizeof(g_ui));
     editor_fan_drag_end();
+    editor_fan_undo_clear();
     s_last_refresh_ms = 0;
     s_in_modal = false;
     atomic_init(&g_ui.apply_busy, false);
@@ -1859,5 +1914,7 @@ int ui_run(hw_state_t *hw)
     s_nc = NULL;
     s_stdn = NULL;
     notcurses_stop(nc);
+    if (have_old_tstp)
+        (void)sigaction(SIGTSTP, &sa_old_tstp, NULL);
     return 0;
 }

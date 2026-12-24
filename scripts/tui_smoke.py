@@ -1011,7 +1011,59 @@ def flow_fan_clicks():
             else:
                 fail("fan_clicks", "'f' did not restore Safe: ON")
                 return
-            s.key(b"r")            # revert staged edits before Write
+            s.key(b"r")            # revert staged edits before Ctrl+Z / Ctrl+S checks
+            time.sleep(0.2)
+            # Ctrl+Z (both legacy 0x1a and Kitty-protocol CSI 122;5u used by
+            # Konsole) must never suspend/freeze via SIGSTOP/SIGTSTP and must
+            # undo the last staged fan curve edit.
+            # (Point 8 is selected at 255 PWM, so 'j' steps down 255 -> 250.)
+            m = s.mark()
+            s.key(b"j")
+            if not s.wait_for(b"staged", since=m, timeout=2.0):
+                fail("fan_clicks", "'j' did not stage fan edit before Ctrl+Z")
+                return
+            m = s.mark()
+            s.key(b"\x1a")         # raw legacy Ctrl+Z
+            if s.wait_for(b"undid", since=m, timeout=2.0):
+                ok("fan_clicks", "Ctrl+Z (legacy) undoes fan edit without freeze")
+            else:
+                fail("fan_clicks", "Ctrl+Z (legacy) froze or failed to undo fan edit")
+                return
+            m = s.mark()
+            s.key(b"j")
+            if not s.wait_for(b"staged", since=m, timeout=2.0):
+                fail("fan_clicks", "'j' did not stage fan edit before Kitty Ctrl+Z")
+                return
+            m = s.mark()
+            s.key(b"\x1b[122;5u")  # Kitty keyboard protocol Ctrl+Z (Konsole/Kitty)
+            if s.wait_for(b"undid", since=m, timeout=2.0):
+                ok("fan_clicks", "Ctrl+Z (CSI 122;5u) undoes fan edit without SIGSTOP freeze")
+            else:
+                fail("fan_clicks", "Ctrl+Z (CSI 122;5u) froze via SIGSTOP or missed undo")
+                return
+            # Ctrl+C (legacy 0x03) must not kill the TUI
+            m = s.mark()
+            s.key(b"\x03")
+            if not s.wait_for(b"to quit", since=m, timeout=2.0) or s.proc.poll() is not None:
+                fail("fan_clicks", "Ctrl+C (legacy) closed TUI or missed hint")
+                return
+            # Ctrl+S must never trigger XOFF terminal freeze (IXON disabled)
+            m = s.mark()
+            s.key(b"\x13")         # raw Ctrl+S
+            if s.wait_for(b"write curve", since=m, timeout=2.0):
+                ok("fan_clicks", "Ctrl+S shows hint without XOFF output freeze")
+            else:
+                fail("fan_clicks", "Ctrl+S froze output or missed hint")
+                return
+            # Kitty keyboard protocol Ctrl+C (CSI 99;5u) must also keep TUI open
+            m = s.mark()
+            s.key(b"\x1b[99;5u")
+            if s.wait_for(b"to quit", since=m, timeout=2.0) and s.proc.poll() is None:
+                ok("fan_clicks", "Ctrl+C (legacy + CSI 99;5u) keeps TUI open")
+            else:
+                fail("fan_clicks", "Ctrl+C (CSI 99;5u) closed TUI")
+                return
+            s.key(b"r")            # revert before Write
             time.sleep(0.2)
             m = s.mark()
             s.click(47, row)       # Write
