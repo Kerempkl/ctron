@@ -1100,12 +1100,13 @@ int ctrl_set_battery_limit(hw_state_t *hw, int pct)
 {
     pct = ut_clamp_i(pct, 20, 100);
     int rc = -1;
+    char a_why[96] = "";
 
     if (hw->has_asusctl && ctrl_use_asusctl_first()) {
         char val[16];
         snprintf(val, sizeof(val), "%d", pct);
         const char *av[] = { "asusctl", "battery", "limit", val, NULL };
-        rc = ctrl_asusctl_exec_ok(av);
+        rc = ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, a_why, sizeof(a_why));
     }
     if (rc != 0) {
         char val[8];
@@ -1133,6 +1134,8 @@ int ctrl_set_battery_limit(hw_state_t *hw, int pct)
     if (rc == 0) {
         hw->bat_limit = pct;
         ut_log("battery charge limit: %d%%", pct);
+    } else if (a_why[0]) {
+        ut_log("battery charge limit: FAILED (asusctl: %.56s; sysfs unwritable)", a_why);
     } else {
         ut_log("battery charge limit: FAILED");
     }
@@ -1145,9 +1148,13 @@ int ctrl_battery_oneshot(void)
         ut_log("battery oneshot: disabled under mock sysfs root");
         return -1;
     }
+    char a_why[96] = "";
     const char *av[] = { "asusctl", "battery", "oneshot", NULL };
-    int rc = ctrl_asusctl_exec_ok(av);
-    ut_log("battery oneshot: %s", rc == 0 ? "ok" : "failed (asusctl only)");
+    int rc = ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, a_why, sizeof(a_why));
+    if (rc == 0)
+        ut_log("battery oneshot: ok");
+    else
+        ut_log("battery oneshot: failed (%.64s)", a_why[0] ? a_why : "asusctl only");
     return rc;
 }
 

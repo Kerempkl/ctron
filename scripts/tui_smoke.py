@@ -1063,6 +1063,34 @@ def flow_fan_clicks():
             else:
                 fail("fan_clicks", "Ctrl+C (CSI 99;5u) closed TUI")
                 return
+            # Double-'y' curve copy confirmation: single 'y' arms, Esc cancels, 'yy' copies, Ctrl+Z undoes
+            m = s.mark()
+            s.key(b"y")
+            if not s.wait_for(b"COPY ARMED", since=m, timeout=2.0):
+                fail("fan_clicks", "single 'y' did not arm fan curve copy confirmation")
+                return
+            m = s.mark()
+            s.key(b"\x1b")
+            if not s.wait_for(b"cancelled", since=m, timeout=2.0):
+                fail("fan_clicks", "Esc did not cancel armed fan curve copy")
+                return
+            m = s.mark()
+            s.key(b"y")
+            if not s.wait_for(b"COPY ARMED", since=m, timeout=2.0):
+                fail("fan_clicks", "second 'y' arm did not show COPY ARMED")
+                return
+            m = s.mark()
+            s.key(b"y")
+            if not s.wait_for(b"copied", since=m, timeout=2.0):
+                fail("fan_clicks", "'yy' did not copy fan curve to other fan")
+                return
+            m = s.mark()
+            s.key(b"\x1a")
+            if s.wait_for(b"fan edit", since=m, timeout=2.0):
+                ok("fan_clicks", "'yy' copies curve with arm/Esc-cancel guard and Ctrl+Z undo")
+            else:
+                fail("fan_clicks", "Ctrl+Z did not undo 'yy' fan curve copy")
+                return
             s.key(b"r")            # revert before Write
             time.sleep(0.2)
             m = s.mark()
@@ -1523,7 +1551,7 @@ def flow_snapshots():
 
 
 def flow_log_and_help():
-    with IsolatedConfig():
+    with IsolatedConfig() as cfg:
         s = Session("log_help")
         try:
             s.wait_render()
@@ -1536,6 +1564,35 @@ def flow_log_and_help():
                 fail("log_help", "startup log entry missing in EVENT LOG")
                 return
             ok("log_help", "'L' opens EVENT LOG with startup entry")
+
+            # 'y' copies event log via OSC 52 in PTY (offline-safe)
+            my = s.mark()
+            s.key(b"y")
+            if not s.wait_for(b"copied", since=my, timeout=4.0):
+                fail("log_help", "'y' did not confirm EVENT LOG copy")
+                return
+            if b"\x1b]52;c;" not in s.bytes_since(my):
+                fail("log_help", "'y' did not emit OSC 52 sequence")
+                return
+            ok("log_help", "'y' copies EVENT LOG (OSC 52)")
+
+            # 's' saves event log atomically to <config_dir>/event.log
+            ms = s.mark()
+            s.key(b"s")
+            if not s.wait_for(b"saved", since=ms, timeout=4.0):
+                fail("log_help", "'s' did not confirm EVENT LOG save")
+                return
+            ev_path = os.path.join(cfg, "event.log")
+            if not os.path.isfile(ev_path):
+                fail("log_help", f"'s' did not create {ev_path}")
+                return
+            with open(ev_path, "r", encoding="utf-8", errors="replace") as f:
+                ev_txt = f.read()
+            if "TUI ready" not in ev_txt:
+                fail("log_help", f"event.log missing startup entry: {ev_txt!r}")
+                return
+            ok("log_help", "'s' saves EVENT LOG to event.log")
+
             s.key(b"j"); s.key(b"k"); s.key(b"\x1b")
             time.sleep(0.25)
             m2 = s.mark()
@@ -2541,8 +2598,14 @@ def flow_offline_3fan_mid():
         with IsolatedConfig() as cfg:
             dr = subprocess.run([BIN, "--config-dir", cfg, "--doctor", "--json"],
                                 capture_output=True, text=True, timeout=10)
-            if dr.returncode != 0 or '"fan_mid": true' not in dr.stdout:
-                fail("3fan_mid", f"--doctor --json missing fan_mid:true: rc={dr.returncode} out={dr.stdout!r}")
+            if (dr.returncode != 0 or '"fan_mid": true' not in dr.stdout or
+                    '"sysfs_write": {"fan": true' not in dr.stdout):
+                fail("3fan_mid", f"--doctor --json missing fan_mid/sysfs_write: rc={dr.returncode} out={dr.stdout!r}")
+                return
+            dr_t = subprocess.run([BIN, "--config-dir", cfg, "--doctor"],
+                                  capture_output=True, text=True, timeout=10)
+            if dr_t.returncode != 0 or "sysfs write   :" not in dr_t.stdout:
+                fail("3fan_mid", f"--doctor text missing sysfs write line: rc={dr_t.returncode} out={dr_t.stdout!r}")
                 return
             st = subprocess.run([BIN, "--config-dir", cfg, "--status", "--json"],
                                 capture_output=True, text=True, timeout=10)

@@ -333,12 +333,12 @@ listesi. Kategoriler A–L; kalemler tek tek denetlenecek.
   (satır 268), Apply ışığı + ● + quit-guard + Enter kapıları +
   "will write:" önizlemesi hepsi aynı maskeyi okur — asimetri
   kapanmış, önizleme örtüşüyor.*
-- [x] **E5. FAN 'w' senkron EC yazması** — *Denetim 11-17: senkronluk
-  bilinçli + belgeli (editor_fan.c:55 yorum). Çakışma penceresi
-  KAPALI: 'w' dahil TÜM tuşlar dispatch_key'in busy kapısından geçer
-  (yalnız q/Q muaf) — worker sürerken FAN yazımı tetiklenemez;
-  worker'ın kendi ctrl_fan_write'ı (SNAPSHOT) yalnız işçi içinde.
-  CLI yolu tek-thread. Tek eşzamanlı yazıcı her an tek.*
+- [x] **E5. FAN 'w' EC yazması** — *Güncelleme 2026-12-25 (`v0.18.2`): 5
+  `2 Fans` EC işlemi (`w`, `o`, `b`, `m → b`, preset) paylaşımlı asenkron
+  `apply_worker`'a taşındı (`APPLY_FAN_WRITE`..`APPLY_FAN_PRESET`); çakışma
+  penceresi hâlâ KAPALI çünkü `apply_busy` açıkken tüm tuş+fare (q/Q hariç)
+  ve `maybe_refresh()` engelli, `finalize_apply()` `pthread_join()` yapar.
+  Tek eşzamanlı yazıcı her an tek.*
 - [x] **E6. GPU clock kilidi doğrulaması** — *Denetim 11-17: okunabilir
   kilit bayrağı YOK (uygulama-saatleri 615+ deprecated, event-mask
   kilidi yok sayıyor) → kural-4 örneklemeyle: settle 250 ms + 3 tur,

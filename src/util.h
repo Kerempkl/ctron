@@ -116,6 +116,8 @@ int ut_write_bytes_via_argv(const char *const argv[], const void *data,
 int ut_exec_argv(const char *const argv[], char *out, size_t n);
 int ut_exec_argv_raw(const char *const argv[], char *out, size_t n);
 int ut_exec_argv_both(const char *const argv[], char *out, size_t n);
+int ut_exec_argv_both_timeout(const char *const argv[], char *out, size_t n,
+                              int timeout_s);
 
 /* Pure-C PATH lookup (stat S_ISREG + X_OK; zero fork/shell). Writes the
  * resolved executable path to out (when non-NULL) and returns 0 on match. */
@@ -171,6 +173,11 @@ int ut_cells(const char *s);
 void ut_cell_join(char *dst, size_t n, const char *left, int cells,
                   const char *right);
 
+/* Standard RFC 4648 Base64 encoding (no line wraps). Returns encoded length
+ * (excluding NUL), or 0 on empty input / insufficient dst_n (always NUL-
+ * terminates dst when dst && dst_n > 0). Pure, unit-tested. */
+size_t ut_base64_encode(const void *src, size_t len, char *dst, size_t dst_n);
+
 /* Monotonic clock in milliseconds (never steps backward on NTP updates). */
 long ut_mono_ms(void);
 
@@ -179,7 +186,7 @@ void ut_ts_add_ms(struct timespec *ts, long ms);
 
 /* ---- ring log (footer of the TUI, --status tail) --------------------- */
 
-#define UT_LOG_ENTRIES 24
+#define UT_LOG_ENTRIES 64
 #define UT_LOG_LEN     128
 
 void ut_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));

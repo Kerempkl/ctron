@@ -938,6 +938,21 @@ int cmd_csv(hw_state_t *hw, const char *path)
     return 0;
 }
 
+static bool doctor_sysfs_writable(const char *path)
+{
+    if (!path || !path[0])
+        return false;
+    char rp[640];
+    const char *p = ut_sys_path(path, rp, sizeof(rp));
+    return p != NULL && access(p, W_OK) == 0;
+}
+
+static void doctor_append_tok(char *buf, size_t n, const char *tok)
+{
+    size_t len = strlen(buf);
+    snprintf(buf + len, n - len, "%s%s", len ? " · " : "", tok);
+}
+
 int cmd_doctor(hw_state_t *hw, bool as_json)
 {
     char os[128] = "?", dir[400];
@@ -995,6 +1010,58 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
                    ut_exec_argv((const char *[]){ "sudo", "-n", "true", NULL },
                                 NULL, 0) == 0;
 
+    /* Read-only W_OK checks for the 5 key rootless sysfs write domains
+     * (contrib/99-ctron.rules + ctron.tmpfiles.conf). Zero writes. */
+    bool w_fan_ex = false, w_fan = false;
+    {
+        char fbase[256], fp[300];
+        if (hw->has_fan_curve && hw_path_fan_curve(hw, fbase, sizeof(fbase)) == 0 &&
+            snprintf(fp, sizeof(fp), "%s/pwm1_enable", fbase) < (int)sizeof(fp) &&
+            ut_path_exists(fp)) {
+            w_fan_ex = true;
+            w_fan = doctor_sysfs_writable(fp);
+        }
+    }
+    const char *ppath = hw_platform_profile_path();
+    bool w_prof_ex = ut_path_exists(ppath);
+    bool w_prof = w_prof_ex && doctor_sysfs_writable(ppath);
+    bool w_cpu_ex = false, w_cpu = false;
+    if (hw->cpu_n > 0) {
+        char cp[112];
+        snprintf(cp, sizeof(cp),
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq",
+                 hw->cpu_ids[0]);
+        if (ut_path_exists(cp)) {
+            w_cpu_ex = true;
+            w_cpu = doctor_sysfs_writable(cp);
+        }
+    }
+    bool w_bat_ex = false, w_bat = false;
+    if (hw->paths.battery[0]) {
+        char bp[340];
+        if (ut_path_join(bp, sizeof(bp), hw->paths.battery,
+                         "charge_control_end_threshold") == 0 &&
+            ut_path_exists(bp)) {
+            w_bat_ex = true;
+            w_bat = doctor_sysfs_writable(bp);
+        }
+    }
+    bool w_od_ex = false, w_od = false;
+    {
+        const char *od_attr = hw_armoury_panel_od_attr();
+        char op[384] = "";
+        if (od_attr)
+            snprintf(op, sizeof(op),
+                     "/sys/class/firmware-attributes/asus-armoury/attributes/%s/current_value",
+                     od_attr);
+        else if (ut_path_exists("/sys/devices/platform/asus-nb-wmi/panel_od"))
+            snprintf(op, sizeof(op), "/sys/devices/platform/asus-nb-wmi/panel_od");
+        if (op[0] && ut_path_exists(op)) {
+            w_od_ex = true;
+            w_od = doctor_sysfs_writable(op);
+        }
+    }
+
     if (as_json) {
         printf("{\n  \"version\": "); json_str(VERSION);
         printf(",\n  \"os\": "); json_str(os[0] ? os : NULL);
@@ -1034,6 +1101,10 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
         printf(", \"thermald_active\": %s", thermald ? "true" : "false");
         printf(", \"cpu_temp_limit_iface\": "); json_str(cputemp_iface);
         printf(", \"display_backend\": "); json_str(d ? d->name : NULL);
+        printf(", \"sysfs_write\": {\"fan\": %s, \"profile\": %s, \"cpufreq\": %s, \"battery\": %s, \"panel_od\": %s}",
+               w_fan ? "true" : "false", w_prof ? "true" : "false",
+               w_cpu ? "true" : "false", w_bat ? "true" : "false",
+               w_od ? "true" : "false");
         printf(", \"sudo_nopass\": %s}", sudo_ok ? "true" : "false");
         printf(",\n  \"startup_snapshot\": ");
         json_str(g_prefs.startup_snapshot[0] ? g_prefs.startup_snapshot : NULL);
@@ -1186,6 +1257,20 @@ int cmd_doctor(hw_state_t *hw, bool as_json)
             printf("  rapl energy   : unavailable\n");
     }
     printf("  display       : %s\n", d ? d->name : "no backend detected");
+    {
+        char wr_ok[96] = "", wr_ro[96] = "";
+        if (w_fan_ex)  doctor_append_tok(w_fan  ? wr_ok : wr_ro, 96, "fan");
+        if (w_prof_ex) doctor_append_tok(w_prof ? wr_ok : wr_ro, 96, "profile");
+        if (w_cpu_ex)  doctor_append_tok(w_cpu  ? wr_ok : wr_ro, 96, "cpufreq");
+        if (w_bat_ex)  doctor_append_tok(w_bat  ? wr_ok : wr_ro, 96, "battery");
+        if (w_od_ex)   doctor_append_tok(w_od   ? wr_ok : wr_ro, 96, "panel_od");
+        if (wr_ok[0] && !wr_ro[0])
+            printf("  sysfs write   : %s (direct rootless)\n", wr_ok);
+        else if (wr_ok[0] && wr_ro[0])
+            printf("  sysfs write   : direct [%s] · read-only [%s]\n", wr_ok, wr_ro);
+        else if (wr_ro[0])
+            printf("  sysfs write   : read-only [%s] (install contrib/99-ctron.rules + ctron group)\n", wr_ro);
+    }
     printf("  sudo -n       : %s\n", sudo_ok ? "passwordless" : "unavailable");
     if (!g_prefs.startup_snapshot[0])
         printf("  boot snapshot : off\n");

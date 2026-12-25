@@ -3028,6 +3028,31 @@ static void check_mock_bios_factory_cache(void)
                 }
                 CHECK(lines == 1,
                       "fan_write fail-fast: bails after 1st failed asusctl call (not 4)");
+
+                /* Pure error formatter + detailed Event Log failure message */
+                char why[64] = "";
+                ctrl_asusctl_err_fmt(124, 10, "", why, sizeof why);
+                CHECK(!strcmp(why, "timed out (>10s)"),
+                      "asusctl err_fmt: rc 124 reports timeout");
+                ctrl_asusctl_err_fmt(137, 10, "", why, sizeof why);
+                CHECK(!strcmp(why, "timed out (>10s)"),
+                      "asusctl err_fmt: rc 137 reports timeout");
+                ctrl_asusctl_err_fmt(0, 10, "[ERROR asusctl] DBus.Error busy\nmore",
+                                     why, sizeof why);
+                CHECK(!strcmp(why, "DBus.Error busy"),
+                      "asusctl err_fmt: strips [ERROR] prefix and keeps first line");
+                ctrl_asusctl_err_fmt(2, 10, "", why, sizeof why);
+                CHECK(!strcmp(why, "exit 2"),
+                      "asusctl err_fmt: falls back to exit code");
+
+                ahw.fan_sysfs_dead = true;
+                CHECK(ctrl_fan_write(&ahw) != 0,
+                      "fan_write fail: returns nonzero when asusctl fails and sysfs dead");
+                char last_log[UT_LOG_LEN] = "";
+                CHECK(ut_log_get(0, last_log, sizeof last_log) == 0 &&
+                      strstr(last_log, "DBus.Error busy") != NULL,
+                      "fan_write fail: Event Log surfaces exact asusctl failure reason");
+                ahw.fan_sysfs_dead = false;
             }
 
             if (old_path_copy[0])

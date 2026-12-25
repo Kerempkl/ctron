@@ -849,7 +849,18 @@ void editor_fan_draw(struct ncplane *n, const rect_t *r)
         uint32_t bcol;
         bool bbold = false;
         const char *prof = hw_profile_name(hw->profile);
-        if (ec_active) {
+        if (g_ui.fe_copy_arm == side) {
+            const char *dst = !hw->has_fan_mid
+                                  ? (side == 0 ? "GPU" : "CPU")
+                              : side == 0 ? "GPU & MID"
+                              : side == 1 ? "CPU & MID"
+                                          : "CPU & GPU";
+            snprintf(banner, sizeof(banner),
+                     "COPY ARMED: press y again to copy %s → %s · any other key / Esc cancels",
+                     fe_side_name(side), dst);
+            bcol = pal->warn;
+            bbold = true;
+        } else if (ec_active) {
             if (ghost)
                 snprintf(banner, sizeof(banner),
                          "ACTIVE: BIOS EC Factory (%s · auto)  ·  ○ dimmed: saved Custom (o restore · b refresh)",
@@ -1136,6 +1147,63 @@ static void apply_xy(void)
            safe_clamped ? " [safe floor]" : "");
 }
 
+static const char *fe_copy_target_label(int side, bool has_mid)
+{
+    if (!has_mid)
+        return side == 0 ? "GPU" : "CPU";
+    return side == 0 ? "GPU & MID" : (side == 1 ? "CPU & MID" : "CPU & GPU");
+}
+
+static void do_copy_curve_to_other(void)
+{
+    int side = fe_side();
+    hw_state_t *hw = g_ui.hw;
+    const fan_curve_t *src_view = disp_curve();
+    if (!src_view || src_view->n < 1)
+        return;
+
+    const char *dst = fe_copy_target_label(side, hw->has_fan_mid);
+    if (g_ui.fe_copy_arm != side) {
+        g_ui.fe_copy_arm = side;
+        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                 "copy %s curve → %s? press y again to confirm (Esc cancels)",
+                 fe_side_name(side), dst);
+        g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        return;
+    }
+
+    g_ui.fe_copy_arm = -1;
+    fan_curve_t copy = *src_view;
+    fe_undo_t snap;
+    fe_undo_capture(&snap);
+    fe_undo_push(&snap);
+    seed_custom_from_ec_if_viewing();
+
+    if (side != 0)
+        hw->fan_cpu = copy;
+    if (side != 1)
+        hw->fan_gpu = copy;
+    if (hw->has_fan_mid && side != 2)
+        hw->fan_mid = copy;
+    hw->fan_cpu_on = true;
+    hw->fan_gpu_on = true;
+    if (hw->has_fan_mid)
+        hw->fan_mid_on = true;
+    hw->fan_custom_preserved = false;
+    hw->fan_staged = true;
+    g_ui.fe_loaded[0] = '\0';
+    fill_xy_bufs();
+
+    ut_log("copied %s fan curve → %s (staged · Ctrl+Z undo)",
+           fe_side_name(side), dst);
+    snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+             "✓ copied %s curve → %s (w write · Ctrl+Z undo)",
+             fe_side_name(side), dst);
+    g_ui.pw_msg_fail = false;
+    g_ui.pw_msg_ms = ut_mono_ms();
+}
+
 static void open_xy_field(int which)
 {
     fill_xy_bufs();
@@ -1197,6 +1265,9 @@ void editor_fan_key(uint32_t key)
         fill_xy_bufs();
         return;
     }
+
+    if (key != 'y' && key != 'Y')
+        g_ui.fe_copy_arm = -1;
 
     switch (key) {
     case 'c':
@@ -1295,6 +1366,10 @@ void editor_fan_key(uint32_t key)
     case 'o':
     case 'O':
         do_toggle_custom();
+        break;
+    case 'y':
+    case 'Y':
+        do_copy_curve_to_other();
         break;
     case 'e':
     case 'E':
@@ -1470,6 +1545,7 @@ void editor_fan_key(uint32_t key)
 void editor_fan_act(int id, int mx, int my)
 {
     fan_curve_t *fc = NULL;
+    g_ui.fe_copy_arm = -1;
 
     if (id >= ACT_FE_BASE && id < ACT_FE_END) {
         if (id != ACT_FE_T_FIELD && id != ACT_FE_P_FIELD &&
@@ -1593,6 +1669,7 @@ void editor_fan_graph_press(int rx, int ry, bool shift_all, uint32_t btn)
     const fan_curve_t *dfc = disp_curve();
     if (s_graph.w <= 0 || s_graph.h <= 0)
         return;
+    g_ui.fe_copy_arm = -1;
     g_ui.fe_input = 0;
     s_typed_fresh = false;
     rx = ut_clamp_i(rx, 0, s_graph.w - 1);
@@ -2133,6 +2210,9 @@ void editor_fan_presets_draw(struct ncplane *n, const rect_t *r)
 void editor_fan_presets_key(uint32_t key)
 {
     int tot = pr_total_count();
+    if (key != 'y' && key != 'Y')
+        g_ui.fe_copy_arm = -1;
+
     switch (key) {
     case NCKEY_ESC:
     case 'q':

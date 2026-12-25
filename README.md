@@ -7,7 +7,7 @@
 *One C11 binary · One dependency ([notcurses](https://github.com/dankamongmen/notcurses)) · No background daemon · Fullscreen TUI & headless CLI*
 
 <p>
-  <img alt="version" src="https://img.shields.io/badge/version-v0.18.2-0072c6?style=flat-square">
+  <img alt="version" src="https://img.shields.io/badge/version-v0.18.3-0072c6?style=flat-square">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-0072c6?style=flat-square">
   <img alt="language" src="https://img.shields.io/badge/language-C11-659ad2?style=flat-square">
   <img alt="dependency" src="https://img.shields.io/badge/dependency-notcurses%20only-2ea043?style=flat-square">
@@ -63,7 +63,7 @@ Most laptop control centers run a persistent GUI/daemon stack or wrap shell pipe
 | **Lighting** | Keyboard backlight (`off` / `low` / `med` / `high`), direct TUF `kbd_rgb_mode` + `asusd` single-zone AURA effects, preset colors and custom 6-digit hex codes, TUF keyboard boot/awake/sleep LED power states (`--aura-power` / `kbd_rgb_state`), optional `daeboard` LED daemon start/stop/reload and interactive key-binds editor (`b`). |
 | **Snapshots & Modes** | Hardware snapshots (`profiles/*.ctr`), saved fan curves (`fan_curves/*.fc`), and shortcut bundles (`modes.ini`). Supports `group/name` folders, `# note:` annotations, `# topo:` CPU topology fingerprints, partial/selective fields (`— (skip)`), live diff badges (`≡ live` / `Δ N`), strict pre-apply validation before touching hardware, `--dry-run` preview, and an optional **Boot snapshot** (`--apply-startup`). |
 | **Telemetry** | Read-only 8-section live dashboard (CPU, GPU, iGPU, RAM, Storage, Network, Thermal, Power) with zone coloring, per-section detail pages (`now / min / avg / max` over rolling 60 s or since-reset, per-physical-core live util% & clock grid, PSI stalls, VRAM/pstate/throttle info, NVMe & RAM module temps, Wi-Fi signal, USB-C PD draw), plus headless `--status [--json]`, `--watch`, `--csv`, and `--doctor [--json]`. |
-| **Terminal UX** | Responsive layout with a slim 22-col left navigation + live summary rail (auto-collapsing to inline top tabs below 96 columns), 5 themes (`Native` preserving terminal transparency, `Slate`, `Gruvbox`, `Mono`, `Light`), configurable startup view, mouse click support, instant flicker-free live resize, single-instance lock, and a 24-entry in-TUI Event Log (`L`). |
+| **Terminal UX** | Responsive layout with a slim 22-col left navigation + live summary rail (auto-collapsing to inline top tabs below 96 columns), 5 themes (`Native` preserving terminal transparency, `Slate`, `Gruvbox`, `Mono`, `Light`), configurable startup view, mouse click support, instant flicker-free live resize, single-instance lock, and a 64-entry scrollable in-TUI Event Log (`L`, with `y` copy & `s` save). |
 
 ---
 
@@ -136,7 +136,7 @@ Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-se
 | **Global** | `1`–`5` / `Tab` | Switch view (`Power` · `Fans` · `Display & Light` · `Snapshots` · `Telemetry`) |
 | | `t` | Toggle Telemetry view (returns to previous view on second press) |
 | | `,` | Open **Preferences & CLI Shortcuts** (`modes.ini`, startup view, Boot snapshot, theme, poll rate, write order) |
-| | `L` / `?` | Open Event Log (last 24 entries; or click bottom log) · Keymap Help overlay |
+| | `L` / `?` | Open Event Log (`y` copy, `s` save, scroll, last 64 entries; or click bottom log) · Keymap Help overlay |
 | | `Esc` | Strictly back / cancel / close overlay (never opens a menu or quits) |
 | | `q` | Quit (asks twice when staged edits are pending) |
 | **Power & Display/Light** | `j` / `k` · `h` / `l` | Select row · stage stepped value (nothing writes yet) |
@@ -147,7 +147,7 @@ Press `5` or `t` from anywhere (press `t` again to jump back) to open the **8-se
 | **Fans** | `c` / `g` *(+`d`)* · `<` / `>` | Switch CPU / GPU *(+ auto-detected MID 3rd fan)* curve · select curve point |
 | | `h`/`l`/`j`/`k` (`J`/`K`) | Nudge selected point Temp / PWM (`J`/`K` ±5%) |
 | | `e` / `p` · `+` / `-` · `v` · `f` · `i` | Exact Temp / PWM (or %) · add/remove point · whole-curve mode · safety floor · grid guides |
-| | `m` · `s` · `o` · `w` · `r` | Presets modal (`b` fetch BIOS EC) · save `.fc` curve · custom on/off · write to EC · revert |
+| | `m` · `s` · `yy` · `o` · `w` · `r` | Presets modal (`b` fetch BIOS EC) · save `.fc` curve · copy curve to other fan(s) · custom on/off · write to EC · revert |
 | **Snapshots & Curves** | `f` · `Enter` · `e` | Toggle Snapshots / Saved Fan Curves list · apply · focus right-hand editor |
 | | `s`/`n` · `uu` · `r` · `c` · `dd` | Save from live · overwrite keeping note · rename · edit note · delete |
 | | `x` · `f` · `a` · `c` · `o` | *(In editor)* skip field · capture live · copy fan curve to both · snapshot Core Limits · open `.fc` in `2 Fans` |
@@ -556,7 +556,7 @@ scripts/            live & offline PTY TUI smoke harness, completion/security/co
 ```bash
 make                  # zero-warning build (-Wall -Wextra)
 make test             # 6 unit & end-to-end mock-sysfs test suites (no hardware needed)
-make tuitest-offline  # hermetic offline TUI PTY smoke test (19 flows / 107 checks, mock sysfs)
+make tuitest-offline  # hermetic offline TUI PTY smoke test (21 flows / 123 checks, mock sysfs)
 make tuitest          # live-machine TUI PTY smoke test
 make comptest         # bash, zsh & fish completion regression suite
 make check-version            # VERSION == README badge == flake.nix == PKGBUILD == CHANGELOG

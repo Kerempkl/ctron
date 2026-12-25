@@ -16,7 +16,7 @@
   `CHANGELOG.md` başlığı `make check-version` ile aynı release commit'inde
   doğrulanır (`vX.Y.Z` annotated tag o commit'i gösterir; push kullanıcı
   tarafındadır).
-- Güncel sürüm: **`v0.18.2`** (geçmiş kesimler: `CHANGELOG.md`).
+- Güncel sürüm: **`v0.18.3`** (geçmiş kesimler: `CHANGELOG.md`).
 
 ## Planlanan sürümler (`0.x` evrimi — `v1` hedefi şimdilik yok)
 
@@ -192,7 +192,7 @@ Tamamlanan tüm geçmiş kesimler (`v0.10.0`–`v0.17.0`: Intel Faz A+B, güvenl
 ```bash
 make && make test && ./build/ctron --doctor && ./build/ctron --status
 make tuitest                     # scripts/tui_smoke.py (canlı makine); 18 akış / 81 kontrol
-make tuitest-offline             # hermetik sahte sysfs ile 19 akış / 91 kontrol (donanımsız)
+make tuitest-offline             # hermetik sahte sysfs ile 21 akış / 123 kontrol (donanımsız)
 python3 scripts/tui_smoke.py build/ctron resize hangup   # yalnız adı eşen akışlar
 make comptest                    # bash/zsh/fish tamamlamaları
 make check-version               # sürüm kopyaları eşleşiyor mu

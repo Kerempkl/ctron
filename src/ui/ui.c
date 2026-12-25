@@ -6,6 +6,7 @@
 #include "../control.h"
 #include "../util.h"
 
+#include <errno.h>
 #include <locale.h>
 #include <signal.h>
 #include <stdio.h>
@@ -394,6 +395,7 @@ void ui_set_view(ui_view_t v)
     g_ui.sys_bat_typing = false;
     g_ui.lt_hex_active = 0;
     g_ui.fe_input = 0;
+    g_ui.fe_copy_arm = -1;
     editor_fan_drag_end();
     g_ui.prof_input = 0;
     g_ui.prof_del_arm = -1;
@@ -432,6 +434,190 @@ static bool log_is_err(const char *s)
            strstr(s, "error") || strstr(s, "denied");
 }
 
+static int log_collect_text(char *buf, size_t n)
+{
+    if (!buf || n == 0)
+        return 0;
+    buf[0] = '\0';
+    int count = ut_log_count();
+    size_t off = 0;
+    int wrote = 0;
+    for (int i = 0; i < count; i++) {
+        char line[UT_LOG_LEN];
+        if (ut_log_get(i, line, sizeof(line)) != 0 || !line[0])
+            continue;
+        int w = snprintf(buf + off, n - off, "%s\n", line);
+        if (w < 0 || (size_t)w >= n - off)
+            break;
+        off += (size_t)w;
+        wrote++;
+    }
+    return wrote;
+}
+
+static bool log_write_osc52(const char *text, size_t len)
+{
+    if (!text || len == 0 || !isatty(STDOUT_FILENO))
+        return false;
+    size_t b64_cap = ((len + 2) / 3) * 4 + 1;
+    char *b64 = malloc(b64_cap);
+    if (!b64)
+        return false;
+    size_t b64_len = ut_base64_encode(text, len, b64, b64_cap);
+    if (b64_len == 0) {
+        free(b64);
+        return false;
+    }
+    size_t seq_cap = b64_len + 16;
+    char *seq = malloc(seq_cap);
+    if (!seq) {
+        free(b64);
+        return false;
+    }
+    int n = snprintf(seq, seq_cap, "\033]52;c;%s\a", b64);
+    free(b64);
+    bool ok = false;
+    if (n > 0 && (size_t)n < seq_cap) {
+        size_t off = 0;
+        ok = true;
+        while (off < (size_t)n) {
+            ssize_t w = write(STDOUT_FILENO, seq + off, (size_t)n - off);
+            if (w < 0) {
+                if (errno == EINTR)
+                    continue;
+                ok = false;
+                break;
+            }
+            off += (size_t)w;
+        }
+    }
+    free(seq);
+    return ok;
+}
+
+static void log_copy_to_clipboard(void)
+{
+    size_t cap = (size_t)UT_LOG_ENTRIES * (UT_LOG_LEN + 2);
+    char *buf = malloc(cap);
+    if (!buf)
+        return;
+    int count = log_collect_text(buf, cap);
+    if (count == 0) {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg), "nothing to copy");
+        g_ui.log_msg_fail = true;
+        g_ui.log_msg_ms = ut_mono_ms();
+        free(buf);
+        return;
+    }
+
+    const char *via = NULL;
+    if (ut_sys_root() == NULL) {
+        const char *wd = getenv("WAYLAND_DISPLAY");
+        const char *xd = getenv("DISPLAY");
+        const char *kde = getenv("KDE_FULL_SESSION");
+        const char *desk = getenv("XDG_CURRENT_DESKTOP");
+        bool is_kde = (kde && kde[0]) ||
+                      (desk && ut_ascii_icontains(desk, "kde"));
+
+        if (wd && wd[0] && ut_have_cmd("wl-copy")) {
+            const char *av[] = { "timeout", "-k1", "2", "wl-copy", NULL };
+            if (ut_write_via_argv(av, buf) == 0)
+                via = "wl-copy";
+        }
+        if (!via && is_kde && buf[0] != '-') {
+            const char *qd = ut_have_cmd("qdbus6") ? "qdbus6"
+                           : (ut_have_cmd("qdbus") ? "qdbus" : NULL);
+            if (qd) {
+                const char *av[] = {
+                    qd, "org.kde.klipper", "/klipper",
+                    "setClipboardContents", buf, NULL
+                };
+                if (ut_exec_argv(av, NULL, 0) == 0)
+                    via = "klipper";
+            }
+        }
+        if (!via && xd && xd[0] && ut_have_cmd("xclip")) {
+            const char *av[] = {
+                "timeout", "-k1", "2", "xclip", "-selection", "clipboard", NULL
+            };
+            if (ut_write_via_argv(av, buf) == 0)
+                via = "xclip";
+        }
+        if (!via && xd && xd[0] && ut_have_cmd("xsel")) {
+            const char *av[] = {
+                "timeout", "-k1", "2", "xsel", "--clipboard", "--input", NULL
+            };
+            if (ut_write_via_argv(av, buf) == 0)
+                via = "xsel";
+        }
+    }
+
+    bool osc_ok = log_write_osc52(buf, strlen(buf));
+    if (via) {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg),
+                 "✓ copied %d lines (%s)", count, via);
+        g_ui.log_msg_fail = false;
+    } else if (osc_ok) {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg),
+                 "✓ copied %d lines (OSC 52)", count);
+        g_ui.log_msg_fail = false;
+    } else {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg),
+                 "clipboard unavailable — press s to save event.log");
+        g_ui.log_msg_fail = true;
+    }
+    g_ui.log_msg_ms = ut_mono_ms();
+    free(buf);
+}
+
+static void log_save_to_file(void)
+{
+    size_t cap = (size_t)UT_LOG_ENTRIES * (UT_LOG_LEN + 2);
+    char *buf = malloc(cap);
+    if (!buf)
+        return;
+    int count = log_collect_text(buf, cap);
+    if (count == 0) {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg), "nothing to save");
+        g_ui.log_msg_fail = true;
+        g_ui.log_msg_ms = ut_mono_ms();
+        free(buf);
+        return;
+    }
+
+    char dir[256], path[320], tmp[360];
+    settings_dir(dir, sizeof(dir));
+    if (ut_mkdir_p(dir) != 0 ||
+        ut_path_join(path, sizeof(path), dir, "event.log") != 0) {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg), "save FAILED (config dir)");
+        g_ui.log_msg_fail = true;
+        g_ui.log_msg_ms = ut_mono_ms();
+        free(buf);
+        return;
+    }
+
+    FILE *f = ut_atomic_begin(path, tmp, sizeof(tmp));
+    bool ok = false;
+    if (f) {
+        if (fputs(buf, f) == EOF) {
+            fclose(f);
+            unlink(tmp);
+        } else if (ut_atomic_commit(f, tmp, path) == 0) {
+            ok = true;
+        }
+    }
+    if (ok) {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg),
+                 "✓ saved %d lines → %.80s", count, path);
+        g_ui.log_msg_fail = false;
+    } else {
+        snprintf(g_ui.log_msg, sizeof(g_ui.log_msg), "save FAILED");
+        g_ui.log_msg_fail = true;
+    }
+    g_ui.log_msg_ms = ut_mono_ms();
+    free(buf);
+}
+
 static void draw_log_overlay(struct ncplane *n, const rect_t *r)
 {
     const palette_t *pal = ui_palette(g_prefs.theme);
@@ -452,13 +638,19 @@ static void draw_log_overlay(struct ncplane *n, const rect_t *r)
     if (g_ui.log_scroll < 0)
         g_ui.log_scroll = 0;
 
-    char hdr[128];
+    char hdr[160];
     snprintf(hdr, sizeof(hdr),
-             "j/k scroll · g/G top/end · Esc/L close · newest first (%d/%d)%s%s",
+             "j/k scroll · g/G top/end · y copy · s save · Esc/L close (%d/%d)%s%s",
              count, UT_LOG_ENTRIES,
              g_ui.log_scroll > 0 ? " ▲" : "",
              g_ui.log_scroll < max_scr ? " ▼" : "");
     ui_putln(n, x, r->y + 1, w, hdr, pal->muted, false);
+
+    if (g_ui.log_msg_ms > 0 && ut_mono_ms() - g_ui.log_msg_ms < 5000 &&
+        g_ui.log_msg[0]) {
+        ui_putln(n, x, r->y + 2, w, g_ui.log_msg,
+                 g_ui.log_msg_fail ? pal->err : pal->ok, true);
+    }
 
     if (count == 0) {
         ui_putln(n, x, y0, w, "(no events logged yet)", pal->muted, false);
@@ -491,7 +683,7 @@ static void draw_help_overlay(struct ncplane *n, const rect_t *r)
         "  t            jump to Telemetry (again returns to previous view)",
         "  Esc          back / cancel / close overlay (never opens a menu)",
         "  ,            Preferences & CLI shortcuts (modes.ini, startup tab, theme)",
-        "  L            Event log overlay (last 24 entries; or click bottom log)",
+        "  L            Event log overlay (y copy · s save · scroll · last 64 entries)",
         "  ?            this keymap help · q quit (asks twice if edits staged)",
         "",
         "POWER (1) & DISPLAY/LIGHT (3)",
@@ -504,7 +696,7 @@ static void draw_help_overlay(struct ncplane *n, const rect_t *r)
         "  c / g (/ d)  CPU / GPU (/ MID 3-fan) · < > select point · h/l/j/k nudge (J/K ±5%)",
         "  mouse        drag/scroll point · v (All) / Right-drag / Shift+arrows: whole curve",
         "  e / p        exact Temp / PWM (or %) · f safe floor · + / - · i guides · m presets",
-        "  b / o / w    read BIOS EC curve · toggle custom on/off · write · Ctrl+Z undo · r revert · s save",
+        "  b / o / w    read BIOS EC · custom on/off · write · yy copy · Ctrl+Z undo · r · s",
         "",
         "SNAPSHOTS & FAN CURVES (4)",
         "  f            switch left list between Snapshots (top) & Fan Curves (bottom)",
@@ -1006,6 +1198,16 @@ static void handle_mouse(struct ncplane *stdn, const struct ncinput *ni, uint32_
                       !g_ui.db_overlay && !g_ui.fe_presets_overlay &&
                       !g_ui.settings_overlay;
 
+    if (g_ui.log_overlay &&
+        (key == NCKEY_SCROLL_UP || key == NCKEY_SCROLL_DOWN)) {
+        int n = ut_log_count();
+        if (key == NCKEY_SCROLL_UP)
+            g_ui.log_scroll = ut_clamp_i(g_ui.log_scroll - 3, 0, n > 0 ? n - 1 : 0);
+        else
+            g_ui.log_scroll = ut_clamp_i(g_ui.log_scroll + 3, 0, n > 0 ? n - 1 : 0);
+        return;
+    }
+
     /* Active fan-graph drag captures continuation events even if the pointer
      * leaves s_graph slightly (clamped to [0..w-1, 0..h-1] so dragging to
      * 0%/100% ceiling/floor is effortless). */
@@ -1132,6 +1334,7 @@ static void handle_mouse(struct ncplane *stdn, const struct ncinput *ni, uint32_
     case TGT_PANEL_LOG:
         g_ui.log_overlay = true;
         g_ui.log_scroll = 0;
+        g_ui.log_msg_ms = 0;
         break;
     default:
         break;
@@ -1458,6 +1661,14 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
         case NCKEY_END:
             g_ui.log_scroll = n > 0 ? n - 1 : 0;
             break;
+        case 'y':
+        case 'Y':
+            log_copy_to_clipboard();
+            break;
+        case 's':
+        case 'S':
+            log_save_to_file();
+            break;
         default:
             break;
         }
@@ -1518,7 +1729,12 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
     if (g_ui.view == VIEW_TELEM && g_ui.telem_detail >= 0) {
         if (key == 'q' || key == 'Q') { try_quit(); return; }
         if (key == ',') { settings_open(); return; }
-        if (key == 'L') { g_ui.log_overlay = true; g_ui.log_scroll = 0; return; }
+        if (key == 'L') {
+            g_ui.log_overlay = true;
+            g_ui.log_scroll = 0;
+            g_ui.log_msg_ms = 0;
+            return;
+        }
         if (key == '?') { g_ui.help_overlay = true; return; }
         if (key == 't' || key == 'T') {
             g_ui.telem_detail = -1;
@@ -1557,6 +1773,7 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
         g_ui.prof_upd_arm = -1;
         g_ui.log_overlay = true;
         g_ui.log_scroll = 0;
+        g_ui.log_msg_ms = 0;
         return;
     case '?':
         g_ui.prof_del_arm = -1;
@@ -1582,7 +1799,12 @@ static void dispatch_key(uint32_t key, const struct ncinput *ni)
     case '5': ui_set_view(VIEW_TELEM);     return;
     case NCKEY_ESC:
         /* Esc NEVER opens a menu: exits inline cores/editor, cancels arms, or leaves telem */
-        if (g_ui.view == VIEW_POWER && g_ui.pw_in_cores) {
+        if (g_ui.view == VIEW_FANS && g_ui.fe_copy_arm >= 0) {
+            g_ui.fe_copy_arm = -1;
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg), "fan curve copy cancelled");
+            g_ui.pw_msg_fail = false;
+            g_ui.pw_msg_ms = ut_mono_ms();
+        } else if (g_ui.view == VIEW_POWER && g_ui.pw_in_cores) {
             g_ui.pw_in_cores = false;
         } else if (g_ui.view == VIEW_SNAPSHOTS && g_ui.prof_in_edit) {
             panel_profiles_key(NCKEY_ESC);
@@ -1742,6 +1964,7 @@ int ui_run(hw_state_t *hw)
     g_ui.prof_del_arm = -1;
     g_ui.prof_upd_arm = -1;
     g_ui.set_del_arm = -1;
+    g_ui.fe_copy_arm = -1;
     g_ui.prof_meta_sel = -1;
     g_ui.mode_n = modes_load(g_ui.modes, MODES_MAX);
     tin_set(&g_ui.prof_name, "my-snapshot");

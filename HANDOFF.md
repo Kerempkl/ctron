@@ -8,7 +8,24 @@
 
 ---
 
-## Latest session — 2026-12-25 (Release `v0.18.2` — Async `2 Fans` EC Worker & Fail-Fast `asusctl`)
+## Latest session — 2026-12-25 (Release `v0.18.3` — 10 s `asusctl` Timeout & Error Details, 64-Line Copyable Event Log, `2 Fans` `yy` Copy & `--doctor` Rootless `sysfs write`)
+
+**Antigravity / ASUS TUF A-series** — forensically diagnosed intermittent in-game `2 Fans` write failures (`fan curves: FAILED (asusctl errored and sysfs unwritable)`) via `journalctl` down to a 6-second `asusd` stall triggered by Bluetooth Xbox Wireless Controller `HIDP GET_REPORT` timeouts, fixed `asusctl` timeout/diagnostics across all write paths, expanded Event Log, added `2 Fans` `yy` copy confirmation, added `--doctor` rootless `sysfs write` checks, and installed `contrib/{99-ctron.rules,ctron.tmpfiles.conf}` live:
+
+- **Root cause:** While gaming with a Bluetooth Xbox Wireless Controller (`80:E4:04:12:45:33`) connected, every `asusctl fan-curve` D-Bus call hit two 3-second kernel `bluetoothd` `HIDP GET_REPORT` timeouts (`6.0 s` total) inside `asusd`. `ctron`'s hardcoded `timeout -k1 3` killed `asusctl` at `3.0 s` (`rc=124`), fell back to unwritable `root:root 0644` hwmon sysfs, and swallowed the `rc=124` / error text inside `ctrl_asusctl_exec_ok()`.
+- **Fix & features (`src/util.{h,c}`, `src/control.{h,c,_power.c,_periph.c}`, `src/control_internal.h`, `src/cli_status.c`, `src/ui/{ui.c,ui_internal.h,editor_fan.c,panel_settings.c}`, `contrib/{ctron.tmpfiles.conf,99-ctron.rules}`, `tests/`, `scripts/tui_smoke.py`):**
+  - Added `ut_exec_argv_both_timeout()`, `ctrl_asusctl_exec_ex()` with `CTRL_ASUSCTL_TIMEOUT_S = 10` (poll probes stay `3 s`), and pure `ctrl_asusctl_err_fmt()` surfacing exact `asusctl` errors (`timed out (>10s)` or first D-Bus/CLI line) across `fan-curve`, `profile`, `asusd` auto-profile, `battery limit`/`oneshot`, `kbd`, `aura`, and `aura-power`.
+  - Expanded Event Log (`L`) to `UT_LOG_ENTRIES = 64`, added mouse wheel scrolling, `ut_base64_encode()`, `y` clipboard copy (`wl-copy` / KDE Klipper `qdbus6` / `xclip` / `xsel` + terminal OSC 52), and `s` atomic export to `<config_dir>/event.log`.
+  - Added guarded double-press `yy` curve copy in `2 Fans` (single `y` arms `COPY ARMED` banner, `Esc`/any other key cancels, second `y` copies to other fan(s) with `Ctrl+Z` undo), and reset `hw->fan_sysfs_dead` when switching `Write method` in `,` Preferences.
+  - Added read-only `W_OK` `sysfs write` diagnostics (`fan`, `profile`, `cpufreq`, `battery`, `panel_od`) to `--doctor` and `--doctor --json`, plus kernel 6.14+/7.x `/sys/class/platform-profile/platform-profile-*/profile` in `contrib/ctron.tmpfiles.conf` and `contrib/99-ctron.rules`.
+  - Live host setup: installed `ctron` group, `/etc/tmpfiles.d/ctron.conf`, `/etc/udev/rules.d/99-ctron.rules`, verified `root:ctron` perms on all live ASUS/cpufreq/battery/profile nodes, and set `write_pref = 1` (`sysfs first`).
+- **Verification:** GCC `HARDEN=1 LTO=1 -Werror -Wframe-larger-than=8192`, `make test` (`1708 + 19 = 1727` checks), `HARDEN=1 make check-security` (`48 checks, elf=1`), `udevadm verify contrib/99-ctron.rules`, `clang --analyze -analyzer-werror` (0 findings), `make check-version`, `make check-help`, `LANG=C.UTF-8 make tuitest-offline` (`21/21` flows, `123` checks), and `make install`: ALL PASS.
+
+Signed: **Antigravity** — `v0.18.3` ready for release commit/tag.
+
+---
+
+## Previous session — 2026-12-25 (Release `v0.18.2` — Async `2 Fans` EC Worker & Fail-Fast `asusctl`)
 
 **Antigravity / ASUS TUF A-series** — resolved transient UI stalls when pressing `Write` (`w`) in `2 Fans` immediately after a power-profile switch:
 

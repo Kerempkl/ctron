@@ -64,8 +64,11 @@ typedef struct ui_ctx {
     ui_view_t view;
     ui_view_t prev_view;        /* remembered for 't' toggle */
     bool settings_overlay;      /* ',': preferences + CLI shortcuts modal */
-    bool log_overlay;           /* 'L': floating event log viewer (24 entries) */
+    bool log_overlay;           /* 'L': floating event log viewer (64 entries) */
     int log_scroll;             /* top visible log index (0 = newest) */
+    char log_msg[128];          /* in-modal copy/save feedback */
+    long log_msg_ms;            /* CLOCK_MONOTONIC ms, 0 = none */
+    bool log_msg_fail;
     bool help_overlay;          /* '?': keymap help modal */
     bool db_overlay;            /* 'b': daeboard editor / installer */
     bool fe_presets_overlay;    /* 'm': fan presets modal */
@@ -131,6 +134,7 @@ typedef struct ui_ctx {
 
     /* fan editor (VIEW_FANS) */
     int fe_fan, fe_sel, fe_input; /* fe_fan: 0 CPU, 1 GPU, 2 MID; fe_input: 0 none, 1 temp, 2 pwm, 3 save name */
+    int fe_copy_arm;              /* double-'y' copy confirm: armed side (0..2), or -1 */
     bool fe_grid;                 /* 'i': value guides on the graph */
     bool fe_all_mode;             /* 'v': drag/wheel/j/k shift all points together */
     tinput_t fe_x, fe_y, fe_save_name;

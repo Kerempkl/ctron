@@ -677,6 +677,30 @@ static void check_argv_exec(void)
     char small[32];
     CHECK(ut_exec_argv_raw(av6, small, sizeof(small)) == 0, "argv drain rc");
     CHECK(strlen(small) == sizeof(small) - 1, "argv drain keeps first bytes");
+
+    /* custom timeout helper */
+    const char *av7[] = { "sleep", "2", NULL };
+    CHECK(ut_exec_argv_both_timeout(av7, buf, sizeof(buf), 1) == 124,
+          "argv custom timeout kills child with 124");
+    const char *av8[] = { "echo", "fast", NULL };
+    CHECK(ut_exec_argv_both_timeout(av8, buf, sizeof(buf), 10) == 0 &&
+          strstr(buf, "fast") != NULL,
+          "argv custom timeout fast command ok");
+
+    /* RFC 4648 Base64 encoding (used for Event Log OSC 52 copy) */
+    char b64[32];
+    CHECK(ut_base64_encode("", 0, b64, sizeof(b64)) == 0 && b64[0] == '\0',
+          "base64 empty");
+    CHECK(ut_base64_encode("f", 1, b64, sizeof(b64)) == 4 && !strcmp(b64, "Zg=="),
+          "base64 1-byte");
+    CHECK(ut_base64_encode("fo", 2, b64, sizeof(b64)) == 4 && !strcmp(b64, "Zm8="),
+          "base64 2-byte");
+    CHECK(ut_base64_encode("foo", 3, b64, sizeof(b64)) == 4 && !strcmp(b64, "Zm9v"),
+          "base64 3-byte");
+    CHECK(ut_base64_encode("foobar", 6, b64, sizeof(b64)) == 8 && !strcmp(b64, "Zm9vYmFy"),
+          "base64 6-byte");
+    CHECK(ut_base64_encode("foobar", 6, b64, 8) == 0 && b64[0] == '\0',
+          "base64 rejects undersized dst");
 }
 
 static void check_mode_split(void)
@@ -942,13 +966,14 @@ static void check_progress_and_log(void)
     CHECK(!strcmp(t, "step 3 of 8") && pct == 42, "progress roundtrip");
 
     /* concurrent ring writes must not corrupt or exceed the ring */
+    CHECK(UT_LOG_ENTRIES == 64, "log ring capacity is 64 entries");
     pthread_t th;
     CHECK(pthread_create(&th, NULL, log_hammer, NULL) == 0, "hammer spawn");
     for (int i = 0; i < 200; i++)
         ut_log("main %d", i);
     pthread_join(th, NULL);
     int n = ut_log_count();
-    CHECK(n >= 1 && n <= 24, "log count within the ring");
+    CHECK(n >= 1 && n <= UT_LOG_ENTRIES, "log count within the ring");
     for (int i = 0; i < 3; i++) {
         char l[UT_LOG_LEN];
         CHECK(ut_log_get(i, l, sizeof(l)) == 0 && l[0] >= '0' && l[0] <= '9',

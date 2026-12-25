@@ -208,10 +208,11 @@ int ctrl_set_kbd(hw_state_t *hw, hw_kbd_t lvl)
         return -1;
     }
     int rc = -1;
+    char a_why[96] = "";
 
     if (hw->has_asusctl && ctrl_use_asusctl_first()) {
         const char *av[] = { "asusctl", "leds", "set", hw_kbd_name(lvl), NULL };
-        rc = ctrl_asusctl_exec_ok(av);
+        rc = ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, a_why, sizeof(a_why));
     }
     if (rc != 0) {
         /* the leds node takes an integer level, not the name — a
@@ -223,6 +224,8 @@ int ctrl_set_kbd(hw_state_t *hw, hw_kbd_t lvl)
     if (rc == 0) {
         hw->kbd = lvl;
         ut_log("kbd backlight: %s", hw_kbd_name(lvl));
+    } else if (a_why[0]) {
+        ut_log("kbd backlight: FAILED (asusctl: %.60s; sysfs unwritable)", a_why);
     } else {
         ut_log("kbd backlight: FAILED");
     }
@@ -397,11 +400,13 @@ int ctrl_set_aura_ex(hw_state_t *hw, int effect_idx, const char *hex)
     }
     av[n] = NULL;
 
-    int rc = ctrl_asusctl_exec_ok(av);
+    char a_why[96] = "";
+    int rc = ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, a_why, sizeof(a_why));
     if (rc != 0) {
         if (can_tuf_direct)
             return aura_write_tuf_sysfs(hw, effect, mode_num, hex);
-        ut_log("aura: %s #%s FAILED", effect, hex);
+        ut_log("aura: %s #%s FAILED%s%.56s%s", effect, hex,
+               a_why[0] ? " (" : "", a_why, a_why[0] ? ")" : "");
         return -1;
     }
     if (!hw->has_aura) {
@@ -564,6 +569,7 @@ int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep)
     int b = boot ? 1 : 0, a = awake ? 1 : 0, s = sleep ? 1 : 0;
 
     if (hw->has_asusctl && ctrl_use_asusctl_first()) {
+        char a_why[96] = "";
         const char *av[] = {
             "asusctl", "aura", "power-tuf", "--keyboard",
             "--boot",  b ? "true" : "false",
@@ -571,7 +577,8 @@ int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep)
             "--sleep", s ? "true" : "false",
             NULL
         };
-        if (ctrl_asusctl_exec_ok(av) == 0) {
+        if (ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S,
+                                 a_why, sizeof(a_why)) == 0) {
             hw->aura_pwr_boot = b;
             hw->aura_pwr_awake = a;
             hw->aura_pwr_sleep = s;
@@ -582,8 +589,9 @@ int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep)
         }
         if (hw->has_kbd_rgb_state)
             return aura_write_tuf_state_sysfs(hw, boot, awake, sleep);
-        ut_log("aura power: boot=%s awake=%s sleep=%s FAILED (asusctl)",
-               b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+        ut_log("aura power: boot=%s awake=%s sleep=%s FAILED (asusctl%s%.48s)",
+               b ? "on" : "off", a ? "on" : "off", s ? "on" : "off",
+               a_why[0] ? ": " : "", a_why);
         return -1;
     }
 
@@ -591,6 +599,7 @@ int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep)
         return aura_write_tuf_state_sysfs(hw, boot, awake, sleep);
 
     if (hw->has_asusctl) {
+        char a_why[96] = "";
         const char *av[] = {
             "asusctl", "aura", "power-tuf", "--keyboard",
             "--boot",  b ? "true" : "false",
@@ -598,7 +607,8 @@ int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep)
             "--sleep", s ? "true" : "false",
             NULL
         };
-        if (ctrl_asusctl_exec_ok(av) == 0) {
+        if (ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S,
+                                 a_why, sizeof(a_why)) == 0) {
             hw->aura_pwr_boot = b;
             hw->aura_pwr_awake = a;
             hw->aura_pwr_sleep = s;
@@ -607,8 +617,9 @@ int ctrl_set_aura_power(hw_state_t *hw, bool boot, bool awake, bool sleep)
                    b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
             return 0;
         }
-        ut_log("aura power: boot=%s awake=%s sleep=%s FAILED (asusctl)",
-               b ? "on" : "off", a ? "on" : "off", s ? "on" : "off");
+        ut_log("aura power: boot=%s awake=%s sleep=%s FAILED (asusctl%s%.48s)",
+               b ? "on" : "off", a ? "on" : "off", s ? "on" : "off",
+               a_why[0] ? ": " : "", a_why);
         return -1;
     }
 
@@ -702,13 +713,16 @@ static void fan_verify_hw8(const char *base,
 static int fan_write_asusctl(const hw_state_t *hw,
                              const fan_curve_t *cpu8,
                              const fan_curve_t *gpu8,
-                             const fan_curve_t *mid8)
+                             const fan_curve_t *mid8,
+                             char *why, size_t why_n)
 {
     const char *prof = hw_profile_name(hw->profile);
     char data[256];
+    if (why && why_n > 0)
+        why[0] = '\0';
 
     /* Fail fast on the first failed/timed-out asusctl call: right after a
-     * power profile switch asusd may stall on D-Bus, and burning 4-6 x 4 s
+     * power profile switch asusd may stall on D-Bus, and burning 4-6 sequential
      * timeouts in a row is pointless when ctrl_fan_write() falls back to
      * direct sysfs whenever a_ok != 1. */
     if (!hw->fan_cpu_on || !hw->fan_gpu_on ||
@@ -721,7 +735,7 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "false", "--fan", "cpu", NULL
         };
-        if (ctrl_asusctl_exec_ok(av) != 0)
+        if (ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
     }
     if (!hw->fan_gpu_on) {
@@ -729,7 +743,7 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "false", "--fan", "gpu", NULL
         };
-        if (ctrl_asusctl_exec_ok(av) != 0)
+        if (ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
     }
     if (hw->has_fan_mid && !hw->fan_mid_on) {
@@ -737,7 +751,7 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "false", "--fan", "mid", NULL
         };
-        if (ctrl_asusctl_exec_ok(av) != 0)
+        if (ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
     }
 
@@ -748,13 +762,13 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "cpu", "--data", data, NULL
         };
-        if (ctrl_asusctl_exec_ok(av1) != 0)
+        if (ctrl_asusctl_exec_ex(av1, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
         const char *av2[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "true", "--fan", "cpu", NULL
         };
-        if (ctrl_asusctl_exec_ok(av2) != 0)
+        if (ctrl_asusctl_exec_ex(av2, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
     }
     if (hw->fan_gpu_on) {
@@ -764,13 +778,13 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "gpu", "--data", data, NULL
         };
-        if (ctrl_asusctl_exec_ok(av3) != 0)
+        if (ctrl_asusctl_exec_ex(av3, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
         const char *av4[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "true", "--fan", "gpu", NULL
         };
-        if (ctrl_asusctl_exec_ok(av4) != 0)
+        if (ctrl_asusctl_exec_ex(av4, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
     }
     if (hw->has_fan_mid && hw->fan_mid_on) {
@@ -780,13 +794,13 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "mid", "--data", data, NULL
         };
-        if (ctrl_asusctl_exec_ok(av5) != 0)
+        if (ctrl_asusctl_exec_ex(av5, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
         const char *av6[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "true", "--fan", "mid", NULL
         };
-        if (ctrl_asusctl_exec_ok(av6) != 0)
+        if (ctrl_asusctl_exec_ex(av6, CTRL_ASUSCTL_TIMEOUT_S, why, why_n) != 0)
             return 0;
     }
     return 1;
@@ -916,6 +930,7 @@ int ctrl_fan_write(hw_state_t *hw)
     int enable_bad = 0;
     int vok_cpu = -1, vok_gpu = -1, vok_mid = -1; /* -1: no hwmon, not verified */
     int a_ok = -1;                                /* -1: not attempted */
+    char a_why[96] = "";
     bool sysfs_ok = false;
 
     /* Always target the real live platform_profile so asusctl --mod-profile
@@ -937,7 +952,7 @@ int ctrl_fan_write(hw_state_t *hw)
      * then direct/sudo sysfs fallback when asusctl is absent, disabled by
      * preference, or fails. */
     if (hw->has_asusctl && ctrl_use_asusctl_first())
-        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8, &mid8);
+        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8, &mid8, a_why, sizeof(a_why));
 
     if (have_hwmon && !hw->fan_sysfs_dead && a_ok != 1) {
         ut_progress("fan curves: writing sysfs");
@@ -946,7 +961,7 @@ int ctrl_fan_write(hw_state_t *hw)
     }
 
     if (hw->has_asusctl && a_ok < 0)
-        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8, &mid8);
+        a_ok = fan_write_asusctl(hw, &cpu8, &gpu8, &mid8, a_why, sizeof(a_why));
 
     /* Rule 4: whenever asus_custom_fan_curve hwmon exists, read back all
      * enable flags and curve points — whether written via sysfs OR via
@@ -1015,6 +1030,8 @@ int ctrl_fan_write(hw_state_t *hw)
             ut_log("fan curves written (cpu %s, gpu %s) · verified %d/%d + %d/%d pts, enable ok",
                    hw->fan_cpu_on ? "on" : "off", hw->fan_gpu_on ? "on" : "off",
                    vok_cpu, FAN_POINTS, vok_gpu, FAN_POINTS);
+        if (a_ok == 0 && sysfs_ok && a_why[0])
+            ut_log("note: asusctl failed (%.64s) — wrote via sysfs", a_why);
         if (!hw->fan_cpu_on && hw->fan_gpu_on)
             ut_log("note: CPU custom off with GPU on — ASUS EC keeps both on auto until both are enabled");
         else if (hw->fan_cpu_on && !hw->fan_gpu_on)
@@ -1046,6 +1063,8 @@ int ctrl_fan_write(hw_state_t *hw)
             hw->fan_custom_preserved = false;
         hw->fan_staged = false;
         ut_log("fan curves applied via asusctl/asusd (no fan hwmon; unverified)");
+        if (a_ok == 0 && sysfs_ok && a_why[0])
+            ut_log("note: asusctl failed (%.64s) — wrote via sysfs", a_why);
         if (!hw->fan_cpu_on && hw->fan_gpu_on)
             ut_log("note: CPU custom off with GPU on — ASUS EC keeps both on auto until both are enabled");
         else if (hw->fan_cpu_on && !hw->fan_gpu_on)
@@ -1058,12 +1077,18 @@ int ctrl_fan_write(hw_state_t *hw)
             if (enable_bad) {
                 /* enable read-back already logged its failure */
             } else if (a_ok == 0) {
-                ut_log("fan curves: FAILED (asusctl errored and sysfs unwritable)");
+                if (a_why[0])
+                    ut_log("fan curves: FAILED (asusctl: %.60s; sysfs unwritable)", a_why);
+                else
+                    ut_log("fan curves: FAILED (asusctl errored and sysfs unwritable)");
             } else {
                 ut_log("fan curves: sysfs write FAILED (needs root; no passwordless sudo)");
             }
         } else if (a_ok == 0) {
-            ut_log("fan curves: FAILED (no fan hwmon AND asusctl errored)");
+            if (a_why[0])
+                ut_log("fan curves: FAILED (no fan hwmon; asusctl: %.60s)", a_why);
+            else
+                ut_log("fan curves: FAILED (no fan hwmon AND asusctl errored)");
         } else {
             ut_log("fan curves: no write path (no fan hwmon, no asusctl) — curve kept staged");
         }

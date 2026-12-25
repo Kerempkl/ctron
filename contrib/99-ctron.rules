@@ -54,9 +54,9 @@ ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", ATTR{charge_con
   RUN+="/usr/bin/systemd-tmpfiles --create --prefix=/sys/class/power_supply"
 
 # Platform profile on other vendors (kernels with the platform-profile
-# class, 6.15 and newer).
+# class, 6.14 and newer).
 SUBSYSTEM=="platform-profile", \
-  RUN+="/usr/bin/systemd-tmpfiles --create --prefix=/sys/firmware"
+  RUN+="/usr/bin/systemd-tmpfiles --create --prefix=/sys/firmware --prefix=/sys/class/platform-profile"
 
 # Intel TCC Offset CPU thermal ceiling: grant only the "TCC Offset"
 # cooling device's cur_state (never other thermal cooling devices), plus

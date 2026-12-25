@@ -41,13 +41,78 @@ int ctrl_asusctl_out_ok(int rc, const char *out)
     return 0;
 }
 
+void ctrl_asusctl_err_fmt(int rc, int timeout_s, const char *out,
+                          char *why, size_t why_n)
+{
+    if (!why || why_n == 0)
+        return;
+    why[0] = '\0';
+    int tmo = timeout_s > 0 ? timeout_s : 3;
+    if (rc == 124 || rc == 137) {
+        snprintf(why, why_n, "timed out (>%ds)", tmo);
+        return;
+    }
+    if (out && out[0]) {
+        const char *p = out;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            p++;
+        /* Strip leading "[ERROR asusctl] " style prefix for concise log lines */
+        if (*p == '[') {
+            const char *rb = strchr(p, ']');
+            if (rb && (size_t)(rb - p) < 28) {
+                p = rb + 1;
+                while (*p == ' ' || *p == '\t')
+                    p++;
+            }
+        }
+        size_t w = 0;
+        bool sp = false;
+        for (; *p && w + 1 < why_n; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '\r' || c == '\n') {
+                if (w > 0)
+                    break; /* keep first meaningful line */
+                continue;
+            }
+            if (c < 0x20 || c == 0x7f)
+                c = ' ';
+            if (c == ' ' || c == '\t') {
+                if (w > 0 && !sp) {
+                    why[w++] = ' ';
+                    sp = true;
+                }
+            } else {
+                why[w++] = (char)c;
+                sp = false;
+            }
+        }
+        while (w > 0 && why[w - 1] == ' ')
+            w--;
+        why[w] = '\0';
+        if (w > 0)
+            return;
+    }
+    snprintf(why, why_n, "exit %d", rc);
+}
+
 /* asusctl 6.x prints "[ERROR asusctl] ..." or D-Bus error strings while
  * STILL exiting 0 — inspect combined stdout+stderr before claiming ok. */
+int ctrl_asusctl_exec_ex(const char *const argv[], int timeout_s,
+                         char *why, size_t why_n)
+{
+    if (why && why_n > 0)
+        why[0] = '\0';
+    char out[384] = {0};
+    int rc = ut_exec_argv_both_timeout(argv, out, sizeof(out), timeout_s);
+    if (ctrl_asusctl_out_ok(rc, out) == 0)
+        return 0;
+    ctrl_asusctl_err_fmt(rc, timeout_s, out, why, why_n);
+    return -1;
+}
+
 int ctrl_asusctl_exec_ok(const char *const argv[])
 {
-    char out[384] = {0};
-    int rc = ut_exec_argv_both(argv, out, sizeof(out));
-    return ctrl_asusctl_out_ok(rc, out);
+    return ctrl_asusctl_exec_ex(argv, CTRL_ASUSCTL_TIMEOUT_S, NULL, 0);
 }
 
 /* amd-pstate gives every CPU its own cpufreq policy (related_cpus holds a
@@ -405,10 +470,11 @@ int ctrl_set_profile(hw_state_t *hw, hw_profile_t p)
         return -1;
     const char *name = hw_profile_name(p);
     int rc = -1;
+    char a_why[96] = "";
 
     if (hw->has_asusctl && ctrl_use_asusctl_first()) {
         const char *av[] = { "asusctl", "profile", "set", name, NULL };
-        rc = ctrl_asusctl_exec_ok(av);
+        rc = ctrl_asusctl_exec_ex(av, CTRL_ASUSCTL_TIMEOUT_S, a_why, sizeof(a_why));
     }
     if (rc != 0) {
         char choices[128] = {0};
@@ -424,6 +490,8 @@ int ctrl_set_profile(hw_state_t *hw, hw_profile_t p)
         hw->pl_set_valid = false;
         hw->cpu_temp_set_valid = false;
         ut_log("profile: %s", name);
+    } else if (a_why[0]) {
+        ut_log("profile: FAILED (asusctl: %.60s; sysfs unwritable)", a_why);
     } else {
         ut_log("profile: FAILED (need asusctl or passwordless sudo)");
     }
@@ -873,12 +941,15 @@ int ctrl_set_asusd_auto(hw_state_t *hw, int ac, int bat)
             continue;
         }
         if (mode >= 0) {
+            char a_why[96] = "";
             const char *aav[] = {
                 "asusctl", "profile", "set", opt,
                 hw_profile_name((hw_profile_t)mode), NULL
             };
-            if (ctrl_asusctl_exec_ok(aav) != 0) {
-                ut_log("asusd %s auto-profile: asusctl FAILED", which);
+            if (ctrl_asusctl_exec_ex(aav, CTRL_ASUSCTL_TIMEOUT_S,
+                                     a_why, sizeof(a_why)) != 0) {
+                ut_log("asusd %s auto-profile: asusctl FAILED%s%.56s%s",
+                       which, a_why[0] ? " (" : "", a_why, a_why[0] ? ")" : "");
                 rc = -1;
             }
         }
@@ -890,17 +961,20 @@ int ctrl_set_asusd_auto(hw_state_t *hw, int ac, int bat)
     if (prev_active >= 0) {
         int now = ctrl_active_profile_read();
         if (now >= 0 && now != prev_active) {
+            char a_why[96] = "";
             const char *rav[] = {
                 "asusctl", "profile", "set",
                 hw_profile_name((hw_profile_t)prev_active), NULL
             };
-            if (ctrl_asusctl_exec_ok(rav) == 0) {
+            if (ctrl_asusctl_exec_ex(rav, CTRL_ASUSCTL_TIMEOUT_S,
+                                     a_why, sizeof(a_why)) == 0) {
                 hw->profile = (hw_profile_t)prev_active;
                 ut_log("asusd auto-profile: active mode restored to %s",
                        hw_profile_name((hw_profile_t)prev_active));
             } else {
-                ut_log("asusd auto-profile: restore to %s FAILED",
-                       hw_profile_name((hw_profile_t)prev_active));
+                ut_log("asusd auto-profile: restore to %s FAILED%s%.52s%s",
+                       hw_profile_name((hw_profile_t)prev_active),
+                       a_why[0] ? " (" : "", a_why, a_why[0] ? ")" : "");
             }
         }
     }

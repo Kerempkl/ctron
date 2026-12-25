@@ -46,6 +46,10 @@ bool ctrl_thermal_qos_latched(int req_khz, int info_khz,
 /* Pure: asusctl 6.x prints "[ERROR ...]" / D-Bus error strings while still
  * exiting 0; returns 0 only when rc == 0 and output carries no error markers. */
 int ctrl_asusctl_out_ok(int rc, const char *out);
+/* Pure: format a concise single-line failure reason for an asusctl call
+ * (distinguishes timeout rc=124/137 from D-Bus/CLI errors). Unit-tested. */
+void ctrl_asusctl_err_fmt(int rc, int timeout_s, const char *out,
+                          char *why, size_t why_n);
 
 /* ---- power ------------------------------------------------------------ */
 

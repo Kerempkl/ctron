@@ -9,6 +9,27 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [0.18.3] — 2026-12-25
+
+### Fixed
+- **Resilient `asusctl` timeout & honest failure-reason logging across all write paths (`src/util.{h,c}`, `src/control.{h,c,_power.c,_periph.c}`, `src/control_internal.h`):**
+  - Added `ut_exec_argv_both_timeout()` and raised `ctrl_asusctl_exec_ex()`'s timeout ceiling from `3 s` to `10 s` (`CTRL_ASUSCTL_TIMEOUT_S = 10`) while keeping fast poll probes at `3 s`. Diagnosed live on ASUS TUF A-series while gaming with a Bluetooth Xbox Wireless Controller connected: `asusd` can stall for `6.0 s` (`2 × 3 s` kernel `HIDP GET_REPORT` timeouts) before handling a D-Bus `fan-curve` request, causing the old `3 s` timeout to kill `asusctl` mid-flight on every write.
+  - Added pure `ctrl_asusctl_err_fmt()` and propagated exact `asusctl` failure reasons (`timed out (>10s)` or the first D-Bus/CLI error line) across `fan-curve`, `profile`, `asusd` auto-profile, `battery limit`/`oneshot`, `kbd`, `aura`, and `aura-power`.
+- **Reset `fan_sysfs_dead` when switching write preference (`src/ui/panel_settings.c`):** changing `Write method` in `,` Preferences now clears any prior session sysfs lockout so switching back to `sysfs first` re-probes cleanly without restarting `ctron`.
+- **Kernel 6.14+/7.x `platform-profile` group-write rule (`contrib/ctron.tmpfiles.conf`, `contrib/99-ctron.rules`):**
+  - Added `/sys/class/platform-profile/platform-profile-*/profile` alongside legacy `/sys/firmware/acpi/platform_profile` so least-privilege `sysfs first` installs work rootlessly on kernels 6.14+/7.x as well.
+
+### Added
+- **Event Log (`L`) 64-entry ring, mouse scroll, clipboard copy (`y`) & file export (`s`) (`src/util.{h,c}`, `src/ui/{ui.c,ui_internal.h}`):**
+  - Expanded `UT_LOG_ENTRIES` from `24` to `64`, enabled mouse wheel scrolling inside the `EVENT LOG` overlay, added RFC 4648 `ut_base64_encode()`, wired `y` to copy all logged lines to the clipboard (`wl-copy` / KDE Klipper `qdbus6` / `xclip` / `xsel` when live, plus terminal OSC 52 zero-dependency delivery), and wired `s` to save them atomically to `<config_dir>/event.log`.
+- **`2 Fans` double-press `yy` curve copy (`src/ui/{editor_fan.c,ui.c,ui_internal.h}`):**
+  - Pressing `y` once in `2 Fans` arms copy confirmation (`COPY ARMED: press y again to copy CPU → GPU · Esc cancels`, preventing accidental overwrites); confirming with a second `y` copies the active curve to the other fan(s) and pushes onto the `Ctrl+Z` undo stack.
+- **`--doctor` rootless `sysfs write` diagnostics (`src/cli_status.c`):**
+  - Added read-only `W_OK` probing across `fan`, `profile`, `cpufreq`, `battery`, and `panel_od` sysfs targets, surfaced as `sysfs write : ...` in `--doctor` and `"sysfs_write": {...}` in `--doctor --json` so users can immediately verify `99-ctron.rules` + `ctron` group membership.
+  - Added unit, mock-sysfs, and PTY smoke coverage (`1727` unit/mock checks; `21/21` offline TUI smoke flows, `123` checks).
+
+---
+
 ## [0.18.2] — 2026-12-25
 
 ### Fixed

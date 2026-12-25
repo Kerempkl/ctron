@@ -688,7 +688,7 @@ static void strip_ansi_inplace(char *s)
  * stream. stdin is /dev/null. Returns the child's exit status, or -1
  * when it could not be started/reaped. */
 static int argv_run(const char *const argv[], char *out, size_t n,
-                    bool raw, bool both)
+                    bool raw, bool both, int timeout_s)
 {
     if (!argv || !argv[0])
         return -1;
@@ -697,12 +697,15 @@ static int argv_run(const char *const argv[], char *out, size_t n,
         argc++;
     if (argv[argc] || argc + 3 > 24)
         return -1;
+    int tmo = timeout_s > 0 ? ut_clamp_i(timeout_s, 1, 30) : 3;
+    char tbuf[16];
+    snprintf(tbuf, sizeof(tbuf), "%d", tmo);
     char *full[26];
     full[0] = (char *)"timeout";
-    full[1] = (char *)"-k1"; /* TERM at 3 s, KILL at 4 s — a child
+    full[1] = (char *)"-k1"; /* TERM at tmo s, KILL at tmo+1 s — a child
                               * stuck past its ceiling must not hold
                               * the caller's waitpid hostage */
-    full[2] = (char *)"3";
+    full[2] = tbuf;
     for (int i = 0; i < argc; i++)
         full[3 + i] = (char *)argv[i];
     full[3 + argc] = NULL;
@@ -780,17 +783,23 @@ static int argv_run(const char *const argv[], char *out, size_t n,
 
 int ut_exec_argv(const char *const argv[], char *out, size_t n)
 {
-    return argv_run(argv, out, n, false, false);
+    return argv_run(argv, out, n, false, false, 3);
 }
 
 int ut_exec_argv_raw(const char *const argv[], char *out, size_t n)
 {
-    return argv_run(argv, out, n, true, false);
+    return argv_run(argv, out, n, true, false, 3);
 }
 
 int ut_exec_argv_both(const char *const argv[], char *out, size_t n)
 {
-    return argv_run(argv, out, n, true, true);
+    return argv_run(argv, out, n, true, true, 3);
+}
+
+int ut_exec_argv_both_timeout(const char *const argv[], char *out, size_t n,
+                              int timeout_s)
+{
+    return argv_run(argv, out, n, true, true, timeout_s);
 }
 
 /* ---- single-instance guard ------------------------------------------- */
@@ -1057,6 +1066,35 @@ void ut_cell_join(char *dst, size_t n, const char *left, int cells,
     if (pad < 0)
         pad = 0;
     snprintf(dst, n, "%s%*s%s", left, pad, "", right);
+}
+
+size_t ut_base64_encode(const void *src, size_t len, char *dst, size_t dst_n)
+{
+    static const char B64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!dst || dst_n == 0)
+        return 0;
+    dst[0] = '\0';
+    if (!src || len == 0)
+        return 0;
+    size_t need = ((len + 2) / 3) * 4;
+    if (need + 1 > dst_n)
+        return 0;
+    const unsigned char *in = (const unsigned char *)src;
+    size_t j = 0;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < len)
+            v |= (unsigned)in[i + 1] << 8;
+        if (i + 2 < len)
+            v |= (unsigned)in[i + 2];
+        dst[j++] = B64[(v >> 18) & 0x3fu];
+        dst[j++] = B64[(v >> 12) & 0x3fu];
+        dst[j++] = (i + 1 < len) ? B64[(v >> 6) & 0x3fu] : '=';
+        dst[j++] = (i + 2 < len) ? B64[v & 0x3fu] : '=';
+    }
+    dst[j] = '\0';
+    return j;
 }
 
 /* ---- ring log -------------------------------------------------------- */

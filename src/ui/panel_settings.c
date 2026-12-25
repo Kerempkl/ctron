@@ -109,6 +109,10 @@ static void row_apply(int row, int dir)
     }
     case SET_WRITE:
         g_prefs.write_pref = (g_prefs.write_pref + dir + 3) % 3;
+        if (g_ui.hw) {
+            g_ui.hw->fan_sysfs_dead = false;
+            g_ui.hw->cache.fan_sysfs_dead_logged = false;
+        }
         ut_log("write method: %s", WRITE_OPTS[g_prefs.write_pref]);
         break;
     case SET_GPUTEMP:
