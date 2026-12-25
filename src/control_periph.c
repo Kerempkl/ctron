@@ -706,7 +706,14 @@ static int fan_write_asusctl(const hw_state_t *hw,
 {
     const char *prof = hw_profile_name(hw->profile);
     char data[256];
-    int ok = 1;
+
+    /* Fail fast on the first failed/timed-out asusctl call: right after a
+     * power profile switch asusd may stall on D-Bus, and burning 4-6 x 4 s
+     * timeouts in a row is pointless when ctrl_fan_write() falls back to
+     * direct sysfs whenever a_ok != 1. */
+    if (!hw->fan_cpu_on || !hw->fan_gpu_on ||
+        (hw->has_fan_mid && !hw->fan_mid_on))
+        ut_progress("fan curves: asusctl (disable)");
 
     /* Disable off fans first so EC auto-reset cannot clear an active fan. */
     if (!hw->fan_cpu_on) {
@@ -715,7 +722,7 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "--enable-fan-curve", "false", "--fan", "cpu", NULL
         };
         if (ctrl_asusctl_exec_ok(av) != 0)
-            ok = 0;
+            return 0;
     }
     if (!hw->fan_gpu_on) {
         const char *av[] = {
@@ -723,7 +730,7 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "--enable-fan-curve", "false", "--fan", "gpu", NULL
         };
         if (ctrl_asusctl_exec_ok(av) != 0)
-            ok = 0;
+            return 0;
     }
     if (hw->has_fan_mid && !hw->fan_mid_on) {
         const char *av[] = {
@@ -731,55 +738,58 @@ static int fan_write_asusctl(const hw_state_t *hw,
             "--enable-fan-curve", "false", "--fan", "mid", NULL
         };
         if (ctrl_asusctl_exec_ok(av) != 0)
-            ok = 0;
+            return 0;
     }
 
     if (hw->fan_cpu_on) {
+        ut_progress("fan curves: asusctl (CPU)");
         fan_curve_data_str(cpu8, data, sizeof(data));
         const char *av1[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "cpu", "--data", data, NULL
         };
         if (ctrl_asusctl_exec_ok(av1) != 0)
-            ok = 0;
+            return 0;
         const char *av2[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "true", "--fan", "cpu", NULL
         };
         if (ctrl_asusctl_exec_ok(av2) != 0)
-            ok = 0;
+            return 0;
     }
     if (hw->fan_gpu_on) {
+        ut_progress("fan curves: asusctl (GPU)");
         fan_curve_data_str(gpu8, data, sizeof(data));
         const char *av3[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "gpu", "--data", data, NULL
         };
         if (ctrl_asusctl_exec_ok(av3) != 0)
-            ok = 0;
+            return 0;
         const char *av4[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "true", "--fan", "gpu", NULL
         };
         if (ctrl_asusctl_exec_ok(av4) != 0)
-            ok = 0;
+            return 0;
     }
     if (hw->has_fan_mid && hw->fan_mid_on) {
+        ut_progress("fan curves: asusctl (MID)");
         fan_curve_data_str(mid8, data, sizeof(data));
         const char *av5[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--fan", "mid", "--data", data, NULL
         };
         if (ctrl_asusctl_exec_ok(av5) != 0)
-            ok = 0;
+            return 0;
         const char *av6[] = {
             "asusctl", "fan-curve", "--mod-profile", prof,
             "--enable-fan-curve", "true", "--fan", "mid", NULL
         };
         if (ctrl_asusctl_exec_ok(av6) != 0)
-            ok = 0;
+            return 0;
     }
-    return ok;
+    return 1;
 }
 
 static int fan_write_sysfs(hw_state_t *hw, const char *base,
@@ -930,6 +940,7 @@ int ctrl_fan_write(hw_state_t *hw)
         a_ok = fan_write_asusctl(hw, &cpu8, &gpu8, &mid8);
 
     if (have_hwmon && !hw->fan_sysfs_dead && a_ok != 1) {
+        ut_progress("fan curves: writing sysfs");
         if (fan_write_sysfs(hw, base, &cpu8, &gpu8, &mid8) == 0)
             sysfs_ok = true;
     }
@@ -941,6 +952,7 @@ int ctrl_fan_write(hw_state_t *hw)
      * enable flags and curve points — whether written via sysfs OR via
      * asusctl/asusd. Retry briefly in case asusd is still flushing. */
     if (have_hwmon) {
+        ut_progress("fan curves: verifying EC");
         int en_cpu = 0, en_gpu = 0, en_mid = 1;
         bool wrote_any = (a_ok == 1 || sysfs_ok);
         int tries = wrote_any ? 3 : 1;
@@ -1119,6 +1131,7 @@ static int fan_read_factory_asusctl(hw_state_t *hw, const char *base,
                                   prev_gpu.n <= 0 ? &prev_gpu : NULL,
                                   (hw->has_fan_mid && prev_mid.n <= 0) ? &prev_mid : NULL);
 
+    ut_progress("BIOS EC: reading via asusctl");
     const char *av_def[] = {
         "asusctl", "fan-curve", "--mod-profile", prof, "--default", NULL
     };
@@ -1148,7 +1161,9 @@ static int fan_read_factory_asusctl(hw_state_t *hw, const char *base,
     /* Restore preserved custom curve data back into fan_curves.ron so
      * --default never destroys the user's stored custom curve, then force
      * enabled=false because asusctl --data auto-enables curves in asusd 6.x. */
+    ut_progress("BIOS EC: restoring custom data");
     bool restored_any = false;
+    bool restore_ok = true;
     char data[256];
     fan_curve_t p8;
     if (prev_cpu.n > 0 && !fan_curves_equal(&prev_cpu, fc_cpu)) {
@@ -1160,8 +1175,10 @@ static int fan_read_factory_asusctl(hw_state_t *hw, const char *base,
         };
         if (ctrl_asusctl_exec_ok(av) == 0)
             restored_any = true;
+        else
+            restore_ok = false;
     }
-    if (prev_gpu.n > 0 && !fan_curves_equal(&prev_gpu, fc_gpu)) {
+    if (restore_ok && prev_gpu.n > 0 && !fan_curves_equal(&prev_gpu, fc_gpu)) {
         fan_to_hw8(&prev_gpu, &p8);
         fan_curve_data_str(&p8, data, sizeof(data));
         const char *av[] = {
@@ -1170,8 +1187,11 @@ static int fan_read_factory_asusctl(hw_state_t *hw, const char *base,
         };
         if (ctrl_asusctl_exec_ok(av) == 0)
             restored_any = true;
+        else
+            restore_ok = false;
     }
-    if (hw->has_fan_mid && prev_mid.n > 0 && !fan_curves_equal(&prev_mid, fc_mid)) {
+    if (restore_ok && hw->has_fan_mid && prev_mid.n > 0 &&
+        !fan_curves_equal(&prev_mid, fc_mid)) {
         fan_to_hw8(&prev_mid, &p8);
         fan_curve_data_str(&p8, data, sizeof(data));
         const char *av[] = {

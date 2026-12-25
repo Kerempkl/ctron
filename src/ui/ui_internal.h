@@ -141,6 +141,21 @@ typedef struct ui_ctx {
     bool fe_pr_target_cpu;
     bool fe_pr_target_gpu;
     bool fe_pr_target_mid;
+    /* async 2 Fans apply state (written by apply_worker while apply_busy) */
+    int fe_op_arg;
+    bool fe_op_next;
+    bool fe_op_fac_ok;
+    bool fe_op_was_on;
+    bool fe_op_was_cpu;
+    bool fe_op_was_gpu;
+    bool fe_op_was_mid;
+    int fe_op_restore_rc;
+    bool fe_op_t_cpu;
+    bool fe_op_t_gpu;
+    bool fe_op_t_mid;
+    fan_curve_t fe_op_c_cpu;
+    fan_curve_t fe_op_c_gpu;
+    fan_curve_t fe_op_c_mid;
 
     /* power view (VIEW_POWER) */
     int pw_sel;
@@ -376,6 +391,8 @@ void editor_fan_presets_open(void);
 void editor_fan_presets_draw(struct ncplane *n, const rect_t *r);
 void editor_fan_presets_key(uint32_t key);
 void editor_fan_presets_act(int id);
+void editor_fan_run_apply(int kind, hw_state_t *hw);
+void editor_fan_finish_apply(int kind);
 #define ACT_FE_BASE 100
 #define ACT_FE_END  160
 const rect_t *editor_fan_graph(void);
@@ -383,9 +400,18 @@ const rect_t *editor_fan_graph(void);
 /* Cached saved fan curve accessor shared with editor_fan presets modal */
 const fcurve_meta_t *panel_profiles_fcurve_meta(int idx);
 
-void ui_flash(const char *msg);
-
-enum { APPLY_SNAPSHOT, APPLY_FAN_CURVE, APPLY_POWER, APPLY_SYSTEM, APPLY_MODE };
+enum {
+    APPLY_SNAPSHOT,
+    APPLY_FAN_CURVE,
+    APPLY_POWER,
+    APPLY_SYSTEM,
+    APPLY_MODE,
+    APPLY_FAN_WRITE,
+    APPLY_FAN_TOGGLE,
+    APPLY_FAN_READ_EC,
+    APPLY_FAN_FETCH_EC,
+    APPLY_FAN_PRESET,
+};
 void ui_spawn_apply(int kind, const char *what, const char *arg);
 
 #endif /* CTRON_UI_INTERNAL_H */

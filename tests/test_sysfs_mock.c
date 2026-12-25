@@ -2994,6 +2994,42 @@ static void check_mock_bios_factory_cache(void)
 
             chmod(p1, 0644);
             chmod(p2, 0644);
+
+            /* Fail-fast regression: when asusctl errors/stalls (e.g. mid
+             * profile switch), fan_write_asusctl() must bail on call #1 and
+             * fall straight back to direct sysfs instead of burning 4 timeouts. */
+            {
+                char flog[320];
+                snprintf(flog, sizeof flog, "%s/asusctl-fail.log", bindir);
+                FILE *sf2 = fopen(script, "w");
+                if (sf2) {
+                    fprintf(sf2,
+                            "#!/bin/sh\n"
+                            "printf '%%s\\n' \"$*\" >> '%s'\n"
+                            "echo '[ERROR asusctl] DBus.Error busy'\n"
+                            "exit 1\n",
+                            flog);
+                    fclose(sf2);
+                    chmod(script, 0755);
+                }
+                ahw.fan_cpu_on = true;
+                ahw.fan_gpu_on = true;
+                ahw.fan_staged = true;
+                ahw.fan_sysfs_dead = false;
+                CHECK(ctrl_fan_write(&ahw) == 0 && !ahw.fan_staged,
+                      "fan_write fail-fast: falls back cleanly to direct sysfs");
+                char fbuf[512] = "";
+                int lines = 0;
+                if (ut_read_file_all(flog, fbuf, sizeof fbuf) == 0 && fbuf[0]) {
+                    lines = 1;
+                    for (const char *q = fbuf; *q; q++)
+                        if (*q == '\n')
+                            lines++;
+                }
+                CHECK(lines == 1,
+                      "fan_write fail-fast: bails after 1st failed asusctl call (not 4)");
+            }
+
             if (old_path_copy[0])
                 setenv("PATH", old_path_copy, 1);
             else

@@ -21,25 +21,9 @@ const char *const VIEW_NAMES[VIEW_COUNT] = {
     "Power", "Fans", "Display & Light", "Snapshots", "Telemetry"
 };
 
-/* ---- footer flash -------------------------------------------------------- */
+/* ---- modal draw flag ----------------------------------------------------- */
 
-static struct notcurses *s_nc;
-static struct ncplane *s_stdn;
 static bool s_in_modal;
-
-void ui_flash(const char *msg)
-{
-    if (!s_nc || !s_stdn)
-        return;
-    unsigned dimy = 0, dimx = 0;
-    ncplane_dim_yx(s_stdn, &dimy, &dimx);
-    if (dimy < 4 || dimx < 12)
-        return;
-    const palette_t *pal = ui_palette(g_prefs.theme);
-    s_in_modal = false;
-    ui_putln(s_stdn, 1, (int)dimy - 2, (int)dimx - 2, msg, pal->accent, true);
-    notcurses_render(s_nc);
-}
 
 /* ---- palette ----------------------------------------------------------- */
 
@@ -1233,6 +1217,13 @@ static void *apply_worker(void *arg)
         hw_refresh_live(hw);
         break;
     }
+    case APPLY_FAN_WRITE:
+    case APPLY_FAN_TOGGLE:
+    case APPLY_FAN_READ_EC:
+    case APPLY_FAN_FETCH_EC:
+    case APPLY_FAN_PRESET:
+        editor_fan_run_apply(g_ui.apply_kind, hw);
+        break;
     default:
         break;
     }
@@ -1276,6 +1267,10 @@ void ui_spawn_apply(int kind, const char *what, const char *arg)
 
 static void finalize_apply(void)
 {
+    if (g_ui.apply_spawned) {
+        pthread_join(g_ui.apply_tid, NULL);
+        g_ui.apply_spawned = false;
+    }
     g_ui.hw = g_ui.apply_hw;
     long took = (ut_mono_ms() - g_ui.apply_start_ms) / 100;
     switch (g_ui.apply_kind) {
@@ -1357,6 +1352,13 @@ static void finalize_apply(void)
         settings_save(g_ui.hw);
         break;
     }
+    case APPLY_FAN_WRITE:
+    case APPLY_FAN_TOGGLE:
+    case APPLY_FAN_READ_EC:
+    case APPLY_FAN_FETCH_EC:
+    case APPLY_FAN_PRESET:
+        editor_fan_finish_apply(g_ui.apply_kind);
+        break;
     default:
         break;
     }
@@ -1720,8 +1722,6 @@ int ui_run(hw_state_t *hw)
     }
     notcurses_mice_enable(nc, NCMICE_BUTTON_EVENT | NCMICE_DRAG_EVENT);
     struct ncplane *stdn = notcurses_stdplane(nc);
-    s_nc = nc;
-    s_stdn = stdn;
 
     memset(&g_ui, 0, sizeof(g_ui));
     editor_fan_drag_end();
@@ -1763,7 +1763,6 @@ int ui_run(hw_state_t *hw)
 
     ut_log("TUI ready (%d snapshots, %d modes)", g_ui.prof_n, g_ui.mode_n);
 
-    bool apply_prev = false;
     int err_streak = 0;
     s_term_flag = 0;
     signal(SIGTERM, ui_on_term);
@@ -1773,9 +1772,8 @@ int ui_run(hw_state_t *hw)
         if (s_term_flag)
             g_ui.running = false;
         bool busy = atomic_load(&g_ui.apply_busy);
-        if (apply_prev && !busy)
+        if (g_ui.apply_spawned && !busy)
             finalize_apply();
-        apply_prev = busy;
         if (atomic_load(&g_ui.quit_pending) && !busy)
             g_ui.running = false;
 
@@ -1840,7 +1838,7 @@ int ui_run(hw_state_t *hw)
 
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
-        ut_ts_add_ms(&ts, g_prefs.poll_ms);
+        ut_ts_add_ms(&ts, busy ? 60 : g_prefs.poll_ms);
 
         struct ncinput ni = {0};
         uint32_t key = notcurses_get(nc, &ts, &ni);
@@ -1911,8 +1909,6 @@ int ui_run(hw_state_t *hw)
 
     editor_daeboard_close();
     settings_save(hw);
-    s_nc = NULL;
-    s_stdn = NULL;
     notcurses_stop(nc);
     if (have_old_tstp)
         (void)sigaction(SIGTSTP, &sa_old_tstp, NULL);

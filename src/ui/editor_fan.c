@@ -355,47 +355,8 @@ static int parse_pwm_str(const char *s)
 
 static void do_write_ec(void)
 {
-    ui_flash("applying fan curve...");
-    int rc = ctrl_fan_write(g_ui.hw);
-    if (rc == 0) {
-        s_pre_ec_saved = false;
-        editor_fan_undo_clear();
-    }
-    fill_xy_bufs();
-    if (rc == 0) {
-        const hw_state_t *hw = g_ui.hw;
-        if (hw->has_fan_mid) {
-            if (hw->fan_cpu_on && hw->fan_gpu_on && hw->fan_mid_on)
-                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                         "✓ fan curves written (CPU+GPU+MID custom ON)");
-            else if (!hw->fan_cpu_on && !hw->fan_gpu_on && !hw->fan_mid_on)
-                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                         "✓ fan curves written (CPU+GPU+MID factory auto)");
-            else
-                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                         "✓ fan curves written (cpu %s, gpu %s, mid %s)",
-                         hw->fan_cpu_on ? "on" : "auto",
-                         hw->fan_gpu_on ? "on" : "auto",
-                         hw->fan_mid_on ? "on" : "auto");
-        } else if (hw->fan_cpu_on && hw->fan_gpu_on) {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ fan curves written (CPU+GPU custom ON)");
-        } else if (!hw->fan_cpu_on && !hw->fan_gpu_on) {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ fan curves written (CPU+GPU factory auto)");
-        } else {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ fan curves written (cpu %s, gpu %s)",
-                     hw->fan_cpu_on ? "on" : "auto",
-                     hw->fan_gpu_on ? "on" : "auto");
-        }
-        g_ui.pw_msg_fail = false;
-    } else {
-        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                 "⚠ fan curve write FAILED (press L for log)");
-        g_ui.pw_msg_fail = true;
-    }
-    g_ui.pw_msg_ms = ut_mono_ms();
+    editor_fan_drag_end();
+    ui_spawn_apply(APPLY_FAN_WRITE, "fan write", "");
 }
 
 /* ASUS EC / asus-wmi controls custom fan mode globally across fans:
@@ -405,60 +366,20 @@ static void do_write_ec(void)
  * active when the EC has turned it off. */
 static void do_toggle_custom(void)
 {
-    hw_state_t *hw = g_ui.hw;
-    bool cur = cur_fan_on();
-    bool next = !cur;
-    const char *grp = hw->has_fan_mid ? "CPU+GPU+MID" : "CPU+GPU";
-    char fl[80];
-    snprintf(fl, sizeof(fl), "%s custom fan curves (%s)...",
-             next ? "enabling" : "disabling & reading BIOS EC", grp);
-    ui_flash(fl);
-
-    int rc;
-    bool fac_ok = false;
-    if (next) {
-        rc = ctrl_fan_set_enabled_ex(hw, true, true,
-                                     hw->has_fan_mid ? true : hw->fan_mid_on);
-    } else {
-        rc = ctrl_fan_disable_with_factory(hw, &fac_ok);
-    }
-    if (rc == 0) {
-        s_pre_ec_saved = false;
-        editor_fan_undo_clear();
-        if (fac_ok)
-            settings_save(hw);
-    }
-    fill_xy_bufs();
-    if (rc == 0) {
-        if (next) {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ custom fans ON (%s curves active)", grp);
-        } else if (fac_ok) {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ custom fans OFF (%s BIOS EC auto · %s curve loaded · o restores custom)",
-                     grp, hw_profile_name(hw->profile));
-        } else if (cur_factory_curve() != NULL) {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ custom fans OFF (%s BIOS EC auto · cached %s curve · o restores custom)",
-                     grp, hw_profile_name(hw->profile));
-        } else {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ custom fans OFF (%s factory auto · press b to read BIOS curve)",
-                     grp);
-        }
-        g_ui.pw_msg_fail = false;
-    } else {
-        if (!hw->fan_staged)
-            hw_refresh_live(hw);
-        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                 "⚠ custom fan toggle FAILED (press L for log)");
-        g_ui.pw_msg_fail = true;
-    }
-    g_ui.pw_msg_ms = ut_mono_ms();
+    if (atomic_load(&g_ui.apply_busy))
+        return;
+    bool next = !cur_fan_on();
+    g_ui.fe_op_next = next;
+    g_ui.fe_op_fac_ok = false;
+    editor_fan_drag_end();
+    ui_spawn_apply(APPLY_FAN_TOGGLE,
+                   next ? "fan custom ON" : "fan custom OFF", "");
 }
 
 static void do_read_ec_factory(void)
 {
+    if (atomic_load(&g_ui.apply_busy))
+        return;
     hw_state_t *hw = g_ui.hw;
     if (hw->fan_staged) {
         snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
@@ -467,45 +388,221 @@ static void do_read_ec_factory(void)
         g_ui.pw_msg_ms = ut_mono_ms();
         return;
     }
-    bool was_cpu = hw->fan_cpu_on;
-    bool was_gpu = hw->fan_gpu_on;
-    bool was_mid = hw->fan_mid_on;
-    bool was_on = was_cpu || was_gpu || (hw->has_fan_mid && was_mid);
+    g_ui.fe_op_was_cpu = hw->fan_cpu_on;
+    g_ui.fe_op_was_gpu = hw->fan_gpu_on;
+    g_ui.fe_op_was_mid = hw->fan_mid_on;
+    g_ui.fe_op_was_on = hw->fan_cpu_on || hw->fan_gpu_on ||
+                        (hw->has_fan_mid && hw->fan_mid_on);
+    g_ui.fe_op_restore_rc = 0;
+    editor_fan_drag_end();
+    ui_spawn_apply(APPLY_FAN_READ_EC, "BIOS EC read", "");
+}
 
-    ui_flash("reading active BIOS factory curve from EC...");
-    if (ctrl_fan_read_factory_ex(hw, NULL, NULL, NULL) != 0) {
-        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                 "⚠ BIOS EC read FAILED (needs asusctl or fan hwmon write access · L log)");
-        g_ui.pw_msg_fail = true;
-        g_ui.pw_msg_ms = ut_mono_ms();
-        return;
+void editor_fan_run_apply(int kind, hw_state_t *hw)
+{
+    switch (kind) {
+    case APPLY_FAN_WRITE:
+        g_ui.apply_ok = (ctrl_fan_write(hw) == 0);
+        break;
+    case APPLY_FAN_TOGGLE: {
+        int rc;
+        bool fac_ok = false;
+        if (g_ui.fe_op_next) {
+            ut_progress("enabling custom fan curves");
+            rc = ctrl_fan_set_enabled_ex(hw, true, true,
+                                         hw->has_fan_mid ? true : hw->fan_mid_on);
+        } else {
+            ut_progress("disabling custom & reading BIOS EC");
+            rc = ctrl_fan_disable_with_factory(hw, &fac_ok);
+        }
+        if (rc != 0 && !hw->fan_staged)
+            hw_refresh_live(hw);
+        g_ui.fe_op_fac_ok = fac_ok;
+        g_ui.apply_ok = (rc == 0);
+        break;
     }
-    editor_fan_undo_clear();
-    if (was_on) {
-        int rrc = ctrl_fan_set_enabled_ex(hw, was_cpu, was_gpu,
-                                          hw->has_fan_mid ? was_mid : false);
-        settings_save(hw);
+    case APPLY_FAN_READ_EC:
+        ut_progress("reading active BIOS factory curve");
+        if (ctrl_fan_read_factory_ex(hw, NULL, NULL, NULL) != 0) {
+            g_ui.apply_ok = false;
+            break;
+        }
+        g_ui.apply_ok = true;
+        if (g_ui.fe_op_was_on) {
+            ut_progress("BIOS EC: restoring custom ON");
+            g_ui.fe_op_restore_rc =
+                ctrl_fan_set_enabled_ex(hw, g_ui.fe_op_was_cpu,
+                                        g_ui.fe_op_was_gpu,
+                                        hw->has_fan_mid ? g_ui.fe_op_was_mid : false);
+        } else {
+            g_ui.fe_op_restore_rc = 0;
+        }
+        break;
+    case APPLY_FAN_FETCH_EC:
+        memset(&g_ui.fe_op_c_cpu, 0, sizeof(g_ui.fe_op_c_cpu));
+        memset(&g_ui.fe_op_c_gpu, 0, sizeof(g_ui.fe_op_c_gpu));
+        memset(&g_ui.fe_op_c_mid, 0, sizeof(g_ui.fe_op_c_mid));
+        ut_progress("reading BIOS factory curve from EC");
+        g_ui.apply_ok =
+            (ctrl_fan_read_factory_ex(hw,
+                                      g_ui.fe_op_t_cpu ? &g_ui.fe_op_c_cpu : NULL,
+                                      g_ui.fe_op_t_gpu ? &g_ui.fe_op_c_gpu : NULL,
+                                      g_ui.fe_op_t_mid ? &g_ui.fe_op_c_mid : NULL) == 0);
+        break;
+    case APPLY_FAN_PRESET:
+        ut_progress("applying fan preset");
+        g_ui.apply_ok = (ctrl_fan_preset(hw, g_ui.fe_op_arg) == 0);
+        break;
+    default:
+        break;
+    }
+}
+
+void editor_fan_finish_apply(int kind)
+{
+    hw_state_t *hw = g_ui.hw;
+    switch (kind) {
+    case APPLY_FAN_WRITE:
+        if (g_ui.apply_ok) {
+            s_pre_ec_saved = false;
+            editor_fan_undo_clear();
+        }
         fill_xy_bufs();
-        if (rrc == 0) {
-            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "✓ BIOS EC factory curve cached (%s · shown as ○ ghost ref · Custom ON)",
-                     hw_profile_name(hw->profile));
+        if (g_ui.apply_ok) {
+            if (hw->has_fan_mid) {
+                if (hw->fan_cpu_on && hw->fan_gpu_on && hw->fan_mid_on)
+                    snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                             "✓ fan curves written (CPU+GPU+MID custom ON)");
+                else if (!hw->fan_cpu_on && !hw->fan_gpu_on && !hw->fan_mid_on)
+                    snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                             "✓ fan curves written (CPU+GPU+MID factory auto)");
+                else
+                    snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                             "✓ fan curves written (cpu %s, gpu %s, mid %s)",
+                             hw->fan_cpu_on ? "on" : "auto",
+                             hw->fan_gpu_on ? "on" : "auto",
+                             hw->fan_mid_on ? "on" : "auto");
+            } else if (hw->fan_cpu_on && hw->fan_gpu_on) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ fan curves written (CPU+GPU custom ON)");
+            } else if (!hw->fan_cpu_on && !hw->fan_gpu_on) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ fan curves written (CPU+GPU factory auto)");
+            } else {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ fan curves written (cpu %s, gpu %s)",
+                         hw->fan_cpu_on ? "on" : "auto",
+                         hw->fan_gpu_on ? "on" : "auto");
+            }
             g_ui.pw_msg_fail = false;
         } else {
             snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                     "⚠ BIOS EC cached (%s), but restoring Custom ON failed (press w)",
-                     hw_profile_name(hw->profile));
+                     "⚠ fan curve write FAILED (press L for log)");
             g_ui.pw_msg_fail = true;
         }
-    } else {
+        g_ui.pw_msg_ms = ut_mono_ms();
+        break;
+    case APPLY_FAN_TOGGLE: {
+        const char *grp = hw->has_fan_mid ? "CPU+GPU+MID" : "CPU+GPU";
+        if (g_ui.apply_ok) {
+            s_pre_ec_saved = false;
+            editor_fan_undo_clear();
+            if (g_ui.fe_op_fac_ok)
+                settings_save(hw);
+        }
+        fill_xy_bufs();
+        if (g_ui.apply_ok) {
+            if (g_ui.fe_op_next) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ custom fans ON (%s curves active)", grp);
+            } else if (g_ui.fe_op_fac_ok) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ custom fans OFF (%s BIOS EC auto · %s curve loaded · o restores custom)",
+                         grp, hw_profile_name(hw->profile));
+            } else if (cur_factory_curve() != NULL) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ custom fans OFF (%s BIOS EC auto · cached %s curve · o restores custom)",
+                         grp, hw_profile_name(hw->profile));
+            } else {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ custom fans OFF (%s factory auto · press b to read BIOS curve)",
+                         grp);
+            }
+            g_ui.pw_msg_fail = false;
+        } else {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "⚠ custom fan toggle FAILED (press L for log)");
+            g_ui.pw_msg_fail = true;
+        }
+        g_ui.pw_msg_ms = ut_mono_ms();
+        break;
+    }
+    case APPLY_FAN_READ_EC:
+        if (!g_ui.apply_ok) {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "⚠ BIOS EC read FAILED (needs asusctl or fan hwmon write access · L log)");
+            g_ui.pw_msg_fail = true;
+            g_ui.pw_msg_ms = ut_mono_ms();
+            break;
+        }
+        editor_fan_undo_clear();
+        settings_save(hw);
+        fill_xy_bufs();
+        if (g_ui.fe_op_was_on) {
+            if (g_ui.fe_op_restore_rc == 0) {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "✓ BIOS EC factory curve cached (%s · shown as ○ ghost ref · Custom ON)",
+                         hw_profile_name(hw->profile));
+                g_ui.pw_msg_fail = false;
+            } else {
+                snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                         "⚠ BIOS EC cached (%s), but restoring Custom ON failed (press w)",
+                         hw_profile_name(hw->profile));
+                g_ui.pw_msg_fail = true;
+            }
+        } else {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "✓ active BIOS EC factory curve loaded (%s · cached for auto view)",
+                     hw_profile_name(hw->profile));
+            g_ui.pw_msg_fail = false;
+        }
+        g_ui.pw_msg_ms = ut_mono_ms();
+        break;
+    case APPLY_FAN_FETCH_EC:
+        if (!g_ui.apply_ok) {
+            snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
+                     "⚠ BIOS EC fetch FAILED (needs asusctl or fan hwmon write access)");
+            g_ui.pw_msg_fail = true;
+            g_ui.pw_msg_ms = ut_mono_ms();
+            break;
+        }
+        if (g_ui.fe_op_t_cpu && g_ui.fe_op_c_cpu.n > 0)
+            hw->fan_cpu = g_ui.fe_op_c_cpu;
+        if (g_ui.fe_op_t_gpu && g_ui.fe_op_c_gpu.n > 0)
+            hw->fan_gpu = g_ui.fe_op_c_gpu;
+        if (g_ui.fe_op_t_mid && g_ui.fe_op_c_mid.n > 0)
+            hw->fan_mid = g_ui.fe_op_c_mid;
+        hw->fan_custom_preserved = false;
+        s_pre_ec_saved = false;
+        g_ui.fe_loaded[0] = '\0';
+        hw->fan_staged = false;
+        editor_fan_undo_clear();
         settings_save(hw);
         fill_xy_bufs();
         snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                 "✓ active BIOS EC factory curve loaded (%s · cached for auto view)",
+                 "✓ BIOS factory curve read from EC (%s · auto; w to customize)",
                  hw_profile_name(hw->profile));
         g_ui.pw_msg_fail = false;
+        g_ui.pw_msg_ms = ut_mono_ms();
+        break;
+    case APPLY_FAN_PRESET:
+        if (g_ui.apply_ok)
+            editor_fan_undo_clear();
+        fill_xy_bufs();
+        break;
+    default:
+        break;
     }
-    g_ui.pw_msg_ms = ut_mono_ms();
 }
 
 static void do_toggle_all_mode(void)
@@ -1452,10 +1549,11 @@ void editor_fan_act(int id, int mx, int my)
             return;
         default:
             if (id >= ACT_FE_PRESET_BASE && id < ACT_FE_PRESET_BASE + 4) {
-                ui_flash("applying fan preset...");
-                if (ctrl_fan_preset(g_ui.hw, id - ACT_FE_PRESET_BASE) == 0)
-                    editor_fan_undo_clear();
-                fill_xy_bufs();
+                if (atomic_load(&g_ui.apply_busy))
+                    return;
+                g_ui.fe_op_arg = id - ACT_FE_PRESET_BASE;
+                editor_fan_drag_end();
+                ui_spawn_apply(APPLY_FAN_PRESET, "fan preset", "");
                 return;
             }
             if (id >= ACT_FE_NODE_BASE && id < ACT_FE_NODE_BASE + FAN_POINTS) {
@@ -1839,41 +1937,17 @@ static void apply_selected_preset(void)
 
 static void fetch_bios_ec_factory(void)
 {
+    if (atomic_load(&g_ui.apply_busy))
+        return;
     bool t_mid = g_ui.hw->has_fan_mid && g_ui.fe_pr_target_mid;
     if (!g_ui.fe_pr_target_cpu && !g_ui.fe_pr_target_gpu && !t_mid)
         return;
-    fan_curve_t c_cpu = {0}, c_gpu = {0}, c_mid = {0};
-    ui_flash("reading BIOS factory curve from EC...");
-    if (ctrl_fan_read_factory_ex(g_ui.hw,
-                                 g_ui.fe_pr_target_cpu ? &c_cpu : NULL,
-                                 g_ui.fe_pr_target_gpu ? &c_gpu : NULL,
-                                 t_mid ? &c_mid : NULL) != 0) {
-        snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-                 "⚠ BIOS EC fetch FAILED (needs asusctl or fan hwmon write access)");
-        g_ui.pw_msg_fail = true;
-        g_ui.pw_msg_ms = ut_mono_ms();
-        g_ui.fe_presets_overlay = false;
-        return;
-    }
-    if (g_ui.fe_pr_target_cpu && c_cpu.n > 0)
-        g_ui.hw->fan_cpu = c_cpu;
-    if (g_ui.fe_pr_target_gpu && c_gpu.n > 0)
-        g_ui.hw->fan_gpu = c_gpu;
-    if (t_mid && c_mid.n > 0)
-        g_ui.hw->fan_mid = c_mid;
-    g_ui.hw->fan_custom_preserved = false;
-    s_pre_ec_saved = false;
-    g_ui.fe_loaded[0] = '\0';
-    g_ui.hw->fan_staged = false;
-    editor_fan_undo_clear();
-    settings_save(g_ui.hw);
-    fill_xy_bufs();
+    g_ui.fe_op_t_cpu = g_ui.fe_pr_target_cpu;
+    g_ui.fe_op_t_gpu = g_ui.fe_pr_target_gpu;
+    g_ui.fe_op_t_mid = t_mid;
     g_ui.fe_presets_overlay = false;
-    snprintf(g_ui.pw_msg, sizeof(g_ui.pw_msg),
-             "✓ BIOS factory curve read from EC (%s · auto; w to customize)",
-             hw_profile_name(g_ui.hw->profile));
-    g_ui.pw_msg_fail = false;
-    g_ui.pw_msg_ms = ut_mono_ms();
+    editor_fan_drag_end();
+    ui_spawn_apply(APPLY_FAN_FETCH_EC, "BIOS EC fetch", "");
 }
 
 static void fmt_curve_summary(const fan_curve_t *fc, char *out, size_t n)

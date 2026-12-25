@@ -8,7 +8,22 @@
 
 ---
 
-## Latest session — 2026-12-25 (Release `v0.18.1` — `Ctrl+Z`/`Ctrl+C`/`Ctrl+S` TUI Fix & 24-Step Fan Curve Undo)
+## Latest session — 2026-12-25 (Release `v0.18.2` — Async `2 Fans` EC Worker & Fail-Fast `asusctl`)
+
+**Antigravity / ASUS TUF A-series** — resolved transient UI stalls when pressing `Write` (`w`) in `2 Fans` immediately after a power-profile switch:
+
+- **Root cause:** Unlike `1 Power`, `3 Display & Light`, and `4 Snapshots`, all 5 `2 Fans` hardware operations (`w`, `o`, `b`, `m → b`, presets) still executed synchronously on the main UI thread via `ui_flash()`. Moreover, `fan_write_asusctl()` did not bail on the first failed/timed-out `asusctl` call — so when `asusd` stalled on D-Bus mid-profile-switch, it burned up to 4–6 × 4 s timeouts (16–24 s) synchronously before falling back to sysfs.
+- **Fix (`src/ui/{editor_fan.c,ui.c,ui_internal.h}`, `src/control_periph.c`, `tests/test_sysfs_mock.c`):**
+  - Moved all 5 `2 Fans` EC operations onto the shared `apply_worker` (`APPLY_FAN_WRITE`, `APPLY_FAN_TOGGLE`, `APPLY_FAN_READ_EC`, `APPLY_FAN_FETCH_EC`, `APPLY_FAN_PRESET`), removed dead `ui_flash()`, capped `notcurses_get()` wait to `60 ms` while `apply_busy`, switched completion check to `g_ui.apply_spawned && !busy` (closing a sub-ms completion race), and added `pthread_join()` in `finalize_apply()` (preventing per-apply thread leaks).
+  - Made `fan_write_asusctl()` fail fast on the first failed `asusctl` call with granular `ut_progress()` updates (`asusctl`, `sysfs`, `verifying EC`), and short-circuited remaining `--data` restores on `asusd` error in `fan_read_factory_asusctl()`.
+  - Added mock regression test in `tests/test_sysfs_mock.c` verifying `fan_write_asusctl()` bails after call #1 and falls back cleanly to direct sysfs (`1693 + 19 = 1712` checks).
+- **Verification:** GCC `HARDEN=1 LTO=1 -Werror -Wframe-larger-than=8192`, `make test` (`1712` checks), `HARDEN=1 make check-security` (`48 checks, elf=1`), `clang --analyze` (0 findings), `make check-version`, `make check-help`, `LANG=C.UTF-8 make tuitest-offline` (`21/21` flows, `120` checks), and `make install`: ALL PASS.
+
+Signed: **Antigravity** — `2 Fans` EC ops moved to async worker with fail-fast `asusctl`.
+
+---
+
+## Previous session — 2026-12-25 (Release `v0.18.1` — `Ctrl+Z`/`Ctrl+C`/`Ctrl+S` TUI Fix & 24-Step Fan Curve Undo)
 
 **Antigravity / ASUS TUF A-series** — diagnosed a live TUI freeze while editing fan curves (`konsole -e ~/.local/bin/ctron` stuck in `T<sl+` / `do_signal_stop`) down to `notcurses`'s internal Kitty keyboard protocol signal synthesis and hardened `ui_run()` + `2 Fans`:
 

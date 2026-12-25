@@ -9,6 +9,16 @@ see [docs/history/changelog-2026-09-11.md](docs/history/changelog-2026-09-11.md)
 
 ---
 
+## [0.18.2] — 2026-12-25
+
+### Fixed
+- **Non-blocking `2 Fans` EC writes/reads, fail-fast `asusctl` & worker-thread cleanup (`src/ui/{editor_fan.c,ui.c,ui_internal.h}`, `src/control_periph.c`, `tests/test_sysfs_mock.c`):**
+  - Moved all 5 `2 Fans` hardware actions (`w` Write, `o` Custom ON/OFF, `b` Read EC, `m → b` Fetch BIOS EC, legacy presets) off the UI thread onto the shared `apply_worker` (`APPLY_FAN_WRITE`..`APPLY_FAN_PRESET`), removing dead synchronous `ui_flash()`. Even if `asusd` or the ASUS EC pauses for seconds right after a power-profile switch, the TUI keeps rendering a live spinner + progress step + elapsed timer, caps `notcurses_get()` wait to `60 ms` while busy, and ignores duplicate keypresses instead of freezing or piling up writes.
+  - Made `fan_write_asusctl()` fail fast on the first failed/timed-out `asusctl` call instead of burning 4–6 sequential 3–4 s timeouts (`16–24 s` stall) before falling back to direct sysfs, and short-circuited remaining `--data` restores in `fan_read_factory_asusctl()` on `asusd` error.
+  - Fixed `finalize_apply()` in `ui.c` to trigger cleanly on `g_ui.apply_spawned && !busy` (closing a sub-millisecond completion race) and call `pthread_join()` immediately (fixing joinable worker thread stack leaks across repeated applies).
+
+---
+
 ## [0.18.1] — 2026-12-25
 
 ### Fixed
